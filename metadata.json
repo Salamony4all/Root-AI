@@ -1,0 +1,6 @@
+{
+  "name": "Mīzān — Arabic Syntactic Verification Engine",
+  "description": "100% deterministic, zero-LLM Classical Arabic root-pattern morphological analyzer, guarded syntactic verifier, tropical semiring scorer, and SHA-256 proof sealer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

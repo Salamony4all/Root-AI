@@ -1,0 +1,1462 @@
+import { useEffect, useState } from 'react';
+import {
+  Check,
+  CheckCircle2,
+  Database,
+  Download,
+  FileJson,
+  FileText,
+  Gauge,
+  Layers,
+  Network,
+  Package,
+  Play,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  ArabicOntologyPack,
+  DEFAULT_ARABIC_ONTOLOGY,
+  exportOntologyJson,
+  importOntologyJson,
+} from '../engine/arabicOntology';
+import { GoldenRegressionReport, runGoldenRegressionSuite } from '../engine/coverageRunner';
+import { DialogueMessage, ParagraphSentenceSummary } from '../engine/dialogue';
+import {
+  DOMAIN_PACK_CATALOG,
+  DomainPackId,
+  exportDomainPackJson,
+} from '../engine/domainPacks';
+import { VerifiedFact } from '../engine/factStore';
+import { FstRoundTripReport, verifyFstRoundTrip } from '../engine/fstMorphology';
+import { HornRule, InferenceClosureResult } from '../engine/generalReasoner';
+import { DEFAULT_LEXICON, LexiconCorpus } from '../engine/lexicon';
+import {
+  exportBulkRootPackJson,
+  generate500RootStressPack,
+  getOrBuildLexiconIndex,
+  validateAndImportBulkRootPack,
+} from '../engine/lexiconIndex';
+import { exportMizanStateBundle } from '../engine/mizanCore';
+import { MultiClauseMemory } from '../engine/multiClause';
+import { QuantTemporalStore } from '../engine/quantTemporal';
+import {
+  InstalledMarkdownSkill,
+  parseMarkdownSkill,
+  STARTER_MODERN_MD_SKILLS,
+} from '../engine/skillMdAdapter';
+import { BottleneckStressReport, runBottleneckStressSuite } from '../engine/stressSuite';
+import type { DrawerSection } from './MinimalHeader';
+
+function BidiText({ text }: { text: string }) {
+  const parts = text.split(
+    /([\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]+(?:[\s\-]+[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]+)*)/g
+  );
+  return (
+    <span dir="ltr">
+      {parts.map((part, idx) =>
+        /[\u0600-\u06FF]/.test(part) ? (
+          <bdi key={idx} dir="rtl" lang="ar" className="font-arabic">
+            {part}
+          </bdi>
+        ) : (
+          <span key={idx}>
+            {'\u200E'}
+            {part}
+            {'\u200E'}
+          </span>
+        )
+      )}
+    </span>
+  );
+}
+
+interface TestsKbDrawerProps {
+  open: boolean;
+  initialSection?: DrawerSection;
+  onClose: () => void;
+  activePacks: DomainPackId[];
+  onApplyDomainPacks: (packIds: DomainPackId[]) => Promise<{ valid: boolean; errors: string[] }>;
+  corpus: LexiconCorpus;
+  onUpdateCorpus: (next: LexiconCorpus) => void;
+  ontology: ArabicOntologyPack;
+  onUpdateOntology: (next: ArabicOntologyPack) => void;
+  installedSkills: InstalledMarkdownSkill[];
+  onUpdateInstalledSkills: (next: InstalledMarkdownSkill[]) => void;
+  facts: VerifiedFact[];
+  rules: HornRule[];
+  closure: InferenceClosureResult | null;
+  quantStore: QuantTemporalStore;
+  multiClauseMemory: MultiClauseMemory;
+  proofChain: string[];
+  onToggleRule: (ruleId: string) => void;
+  onSeedFacts: () => Promise<void>;
+  onClearMemory: () => void;
+  onResetChat: () => void;
+  onRunParagraph: (paragraph: string) => Promise<{
+    merkleRoot: string;
+    sentences: ParagraphSentenceSummary[];
+    status: DialogueMessage['status'];
+  }>;
+}
+
+const SAMPLE_PARAGRAPH =
+  'إذا قرأ الطالب الدرس فهمه.\nقرأ الطالب الدرس.\nالطالب الذي كتب الدرس مجتهد.';
+
+export function TestsKbDrawer({
+  open,
+  initialSection = 'tests',
+  onClose,
+  activePacks,
+  onApplyDomainPacks,
+  corpus,
+  onUpdateCorpus,
+  ontology,
+  onUpdateOntology,
+  installedSkills,
+  onUpdateInstalledSkills,
+  facts,
+  rules,
+  closure,
+  quantStore,
+  multiClauseMemory,
+  proofChain,
+  onToggleRule,
+  onSeedFacts,
+  onClearMemory,
+  onResetChat,
+  onRunParagraph,
+}: TestsKbDrawerProps) {
+  const [section, setSection] = useState<DrawerSection>(initialSection);
+
+  useEffect(() => {
+    if (open) {
+      setSection(initialSection);
+    }
+  }, [open, initialSection]);
+  const [goldenReport, setGoldenReport] = useState<GoldenRegressionReport | null>(null);
+  const [fstReport, setFstReport] = useState<FstRoundTripReport | null>(null);
+  const [stressReport, setStressReport] = useState<BottleneckStressReport | null>(null);
+  const [runningTests, setRunningTests] = useState(false);
+  const [runningStress, setRunningStress] = useState(false);
+
+  const [paragraphDraft, setParagraphDraft] = useState(SAMPLE_PARAGRAPH);
+  const [runningParagraph, setRunningParagraph] = useState(false);
+  const [paragraphOutput, setParagraphOutput] = useState<{
+    merkleRoot: string;
+    sentences: ParagraphSentenceSummary[];
+    status: DialogueMessage['status'];
+  } | null>(null);
+
+  const [bundleExportStatus, setBundleExportStatus] = useState<string | null>(null);
+  const [packStatusMsg, setPackStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [copiedPackId, setCopiedPackId] = useState<DomainPackId | null>(null);
+
+  const [showImportEditor, setShowImportEditor] = useState(false);
+  const [importDraft, setImportDraft] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
+  const [copiedOntology, setCopiedOntology] = useState(false);
+
+  const [showRootPackEditor, setShowRootPackEditor] = useState(false);
+  const [rootPackDraft, setRootPackDraft] = useState('');
+  const [rootPackMessage, setRootPackMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [copiedRootPack, setCopiedRootPack] = useState(false);
+
+  const [showSkillEditor, setShowSkillEditor] = useState(false);
+  const [skillDraft, setSkillDraft] = useState('');
+  const [skillStatusMsg, setSkillStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const handleRunParagraph = async () => {
+    const clean = paragraphDraft.trim();
+    if (!clean) return;
+    setRunningParagraph(true);
+    try {
+      const res = await onRunParagraph(clean);
+      setParagraphOutput(res);
+    } finally {
+      setRunningParagraph(false);
+    }
+  };
+
+  const handleExportStateBundle = async () => {
+    const bundle = await exportMizanStateBundle({
+      activePacks,
+      corpus,
+      ontology,
+      facts,
+      rules,
+      quantStore,
+      multiClauseMemory,
+      proofChain,
+    });
+    const json = JSON.stringify(bundle, null, 2);
+    void navigator.clipboard?.writeText(json).catch(() => {});
+    try {
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `mizan-proof-bundle-${bundle.bundleSha256.slice(0, 8)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch {
+      // Fallback already copied to clipboard
+    }
+    setBundleExportStatus(`Exported SHA-256 ${bundle.bundleSha256.slice(0, 12)}…`);
+    window.setTimeout(() => setBundleExportStatus(null), 3200);
+  };
+
+  const handleToggleDomainPack = async (packId: DomainPackId) => {
+    if (packId === 'general') {
+      const res = await onApplyDomainPacks(['general']);
+      setPackStatusMsg({
+        ok: res.valid,
+        text: res.valid
+          ? 'Active Pack: General Classical/MSA Core.'
+          : `Gatekeeper Rejected: ${res.errors.join(' ')}`,
+      });
+      return;
+    }
+    const exists = activePacks.includes(packId);
+    const nextIds: DomainPackId[] = exists
+      ? activePacks.filter((id) => id !== packId)
+      : [...activePacks, packId];
+    const res = await onApplyDomainPacks(nextIds.length > 0 ? nextIds : ['general']);
+    setPackStatusMsg({
+      ok: res.valid,
+      text: res.valid
+        ? `${exists ? 'Unloaded' : 'Loaded & Gatekeeper-verified'} ${DOMAIN_PACK_CATALOG[packId].name} pack.`
+        : `Gatekeeper Rejected: ${res.errors.join(' ')}`,
+    });
+  };
+
+  const handleCopyDomainPackJson = (packId: DomainPackId) => {
+    void navigator.clipboard?.writeText(exportDomainPackJson(packId)).catch(() => {});
+    setCopiedPackId(packId);
+    window.setTimeout(() => setCopiedPackId(null), 1600);
+  };
+
+  const handleRunStressSuite = async () => {
+    setRunningStress(true);
+    try {
+      const report = await runBottleneckStressSuite(corpus, ontology);
+      setStressReport(report);
+    } finally {
+      setRunningStress(false);
+    }
+  };
+
+  const handleRunAllSuites = async () => {
+    setRunningTests(true);
+    try {
+      const [golden, fst] = await Promise.all([
+        runGoldenRegressionSuite(corpus),
+        verifyFstRoundTrip(corpus),
+      ]);
+      setGoldenReport(golden);
+      setFstReport(fst);
+    } finally {
+      setRunningTests(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open && (!goldenReport || !fstReport)) {
+      void handleRunAllSuites();
+    }
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const activeRuleCount = rules.filter((r) => r.enabled).length;
+
+  const handleExportOntology = () => {
+    const json = exportOntologyJson(ontology);
+    void navigator.clipboard?.writeText(json).catch(() => {});
+    setCopiedOntology(true);
+    window.setTimeout(() => setCopiedOntology(false), 1800);
+  };
+
+  const handleOpenImport = () => {
+    setImportDraft(exportOntologyJson(ontology));
+    setImportError(null);
+    setShowImportEditor(true);
+  };
+
+  const handleApplyImport = () => {
+    const res = importOntologyJson(importDraft);
+    if (!res.valid || !res.ontology) {
+      setImportError(res.errors.join(' '));
+      return;
+    }
+    onUpdateOntology(res.ontology);
+    setImportError(null);
+    setShowImportEditor(false);
+  };
+
+  const indexStats = getOrBuildLexiconIndex(corpus);
+
+  const handleLoad500StressPack = () => {
+    const pack = generate500RootStressPack(corpus, ontology, 500);
+    onUpdateCorpus(pack.corpus);
+    onUpdateOntology(pack.ontology);
+    const idx = getOrBuildLexiconIndex(pack.corpus);
+    setRootPackMessage({
+      ok: true,
+      text: `Loaded ${idx.indexedRootCount} roots (${idx.totalIndexedSkeletons.toLocaleString()} O(1) skeletons built in ${idx.buildMs.toFixed(2)} ms · Sound ${pack.classBreakdown.sound} · Hollow ${pack.classBreakdown.hollow} · Defective ${pack.classBreakdown.defective} · Assim ${pack.classBreakdown.assimilated} · Doubled ${pack.classBreakdown.doubled}).`,
+    });
+  };
+
+  const handleResetSeedRoots = () => {
+    onUpdateCorpus(DEFAULT_LEXICON);
+    onUpdateOntology(DEFAULT_ARABIC_ONTOLOGY);
+    setRootPackMessage({
+      ok: true,
+      text: `Restored ${DEFAULT_LEXICON.roots.length} curated Classical/MSA seed roots.`,
+    });
+  };
+
+  const handleExportRootPack = () => {
+    const json = exportBulkRootPackJson(corpus, ontology);
+    void navigator.clipboard?.writeText(json).catch(() => {});
+    setCopiedRootPack(true);
+    window.setTimeout(() => setCopiedRootPack(false), 1800);
+  };
+
+  const handleOpenRootPackImport = () => {
+    setRootPackDraft(
+      JSON.stringify(
+        [
+          {
+            root: 'س-ف-ر',
+            class: 'sound',
+            bitmask10: 7,
+            gloss: 'travel / journey',
+            human: false,
+            ontologyLinks: [{ kind: 'ENTAILS', target: 'ذ-ه-ب', label: 'Traveling entails departing' }],
+          },
+        ],
+        null,
+        2
+      )
+    );
+    setRootPackMessage(null);
+    setShowRootPackEditor(true);
+  };
+
+  const handleApplyRootPackImport = () => {
+    const res = validateAndImportBulkRootPack(rootPackDraft, corpus, ontology);
+    if (!res.valid || !res.corpus || !res.ontology) {
+      setRootPackMessage({
+        ok: false,
+        text: `Gatekeeper Rejected: ${res.errors.join(' ')}`,
+      });
+      return;
+    }
+    onUpdateCorpus(res.corpus);
+    onUpdateOntology(res.ontology);
+    setRootPackMessage({
+      ok: true,
+      text: `Imported +${res.addedRoots} root(s) and +${res.addedOntologyLinks} ontology link(s) (${res.indexStats?.indexedRootCount ?? res.corpus.roots.length} roots indexed in ${res.indexStats?.buildMs.toFixed(2) ?? '0.00'} ms).`,
+    });
+    setShowRootPackEditor(false);
+  };
+
+  const handleLoadStarterMdSkills = async () => {
+    const parsedList = await Promise.all(
+      STARTER_MODERN_MD_SKILLS.map((item) =>
+        parseMarkdownSkill(item.markdown, {
+          corpus,
+          ontology,
+          sourceKind: 'BUILTIN',
+        })
+      )
+    );
+    const bySlug = new Map(installedSkills.map((s) => [s.slug, s]));
+    for (const sk of parsedList) {
+      bySlug.set(sk.slug, sk);
+    }
+    const merged = Array.from(bySlug.values());
+    onUpdateInstalledSkills(merged);
+    setSkillStatusMsg({
+      ok: true,
+      text: `Loaded ${parsedList.length} modern .md skill preset(s) (${merged.filter((s) => s.enabled).length} active).`,
+    });
+  };
+
+  const handleInstallPastedSkill = async () => {
+    const clean = skillDraft.trim();
+    if (!clean) {
+      setSkillStatusMsg({ ok: false, text: 'Paste a SKILL.md or .mdc specification before installing.' });
+      return;
+    }
+    const parsed = await parseMarkdownSkill(clean, {
+      corpus,
+      ontology,
+      sourceKind: 'USER_MD',
+    });
+    const next = [...installedSkills.filter((s) => s.slug !== parsed.slug), parsed];
+    onUpdateInstalledSkills(next);
+    setSkillDraft('');
+    setShowSkillEditor(false);
+    setSkillStatusMsg({
+      ok: true,
+      text: `Installed "${parsed.name}" (${parsed.directives.length} rules, ${parsed.activeRoots.length} Arabic roots).`,
+    });
+  };
+
+  const handleUploadMdSkillFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const bySlug = new Map(installedSkills.map((s) => [s.slug, s]));
+    let added = 0;
+    for (const file of Array.from(files)) {
+      const content = await file.text();
+      if (!content.trim()) continue;
+      const parsed = await parseMarkdownSkill(content, {
+        corpus,
+        ontology,
+        sourceKind: 'USER_MD',
+      });
+      bySlug.set(parsed.slug, parsed);
+      added++;
+    }
+    const merged = Array.from(bySlug.values());
+    onUpdateInstalledSkills(merged);
+    setSkillStatusMsg({
+      ok: added > 0,
+      text:
+        added > 0
+          ? `Uploaded & grounded ${added} .md skill file(s) (${merged.filter((s) => s.enabled).length} active).`
+          : 'No valid Markdown skill content found in uploaded file(s).',
+    });
+  };
+
+  const handleToggleInstalledSkill = (slug: string) => {
+    onUpdateInstalledSkills(
+      installedSkills.map((s) => (s.slug === slug ? { ...s, enabled: !s.enabled } : s))
+    );
+  };
+
+  const handleRemoveInstalledSkill = (slug: string) => {
+    onUpdateInstalledSkills(installedSkills.filter((s) => s.slug !== slug));
+    setSkillStatusMsg({ ok: true, text: `Removed skill "${slug}".` });
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Tests and Knowledge Base"
+    >
+      {/* Backdrop */}
+      <button
+        type="button"
+        aria-label="Close drawer backdrop"
+        onClick={onClose}
+        className="fixed inset-0 bg-slate-950/35 backdrop-blur-[2px]"
+      />
+
+      {/* Slide-Over Panel */}
+      <aside className="relative z-10 flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0B1120]">
+        {/* Drawer Header */}
+        <div className="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 px-5 dark:border-slate-800">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Tests &amp; Knowledge Base
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close drawer"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Drawer Segmented Switch */}
+        <div className="shrink-0 border-b border-slate-200 px-5 py-2.5 dark:border-slate-800">
+          <div className="grid grid-cols-4 gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setSection('tests')}
+              className={`whitespace-nowrap rounded-md px-2 py-1.5 text-xs font-medium tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                section === 'tests'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-50'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              Tests ({goldenReport ? `${goldenReport.passed}/${goldenReport.total}` : '26'})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('kb')}
+              className={`whitespace-nowrap rounded-md px-2 py-1.5 text-xs font-medium tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                section === 'kb'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-50'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              KB ({facts.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('skills')}
+              className={`whitespace-nowrap rounded-md px-2 py-1.5 text-xs font-medium tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                section === 'skills'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-50'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              Skills ({installedSkills.filter((s) => s.enabled).length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('ontology')}
+              className={`whitespace-nowrap rounded-md px-2 py-1.5 text-xs font-medium tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                section === 'ontology'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-50'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              Roots ({corpus.roots.length})
+            </button>
+          </div>
+        </div>
+
+        {/* Drawer Body */}
+        <div className="flex-1 overflow-y-auto px-5 py-4">
+          {section === 'tests' ? (
+            <div className="space-y-4">
+              {/* Golden Suite Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-900/60">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-base font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                      {goldenReport
+                        ? `${goldenReport.passed} / ${goldenReport.total} PASS`
+                        : 'Ready'}
+                    </span>
+                    {goldenReport?.allPassed && (
+                      <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                    )}
+                  </div>
+                  {goldenReport && (
+                    <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      Golden Arabic Suite · {goldenReport.totalExecutionMs.toFixed(2)} ms · SHA-256{' '}
+                      {goldenReport.suiteSha256.slice(0, 12)}…
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={runningTests}
+                  onClick={() => void handleRunAllSuites()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  {runningTests ? 'Running…' : 'Run All Suites'}
+                </button>
+              </div>
+
+              {/* 8-Part General Deductive & Stress-Test Suite Card */}
+              <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <Gauge className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Deductive &amp; Stress Suite
+                        {stressReport ? ` (${stressReport.passed}/${stressReport.total} PASS)` : ' (8 Tests)'}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      {stressReport
+                        ? `Sealed in ${stressReport.totalDurationMs.toFixed(2)} ms · SHA-256 ${stressReport.suiteSha256.slice(0, 14)}…`
+                        : 'Plurals · Bitmask/OPPOSES · Unvoweled · 500-Root · Maqṣūr Tie · Self-Taught · Relative · Temporal Cycle'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={runningStress}
+                    onClick={() => void handleRunStressSuite()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600/30 bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    {runningStress ? 'Running…' : 'Run 8-Test Stress Suite'}
+                  </button>
+                </div>
+
+                {stressReport && (
+                  <div className="mt-3 divide-y divide-slate-200/80 rounded-lg border border-slate-200/80 dark:divide-slate-800 dark:border-slate-800">
+                    {stressReport.tests.map((st) => (
+                      <div key={st.id} className="px-3 py-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              {st.id}
+                            </span>
+                            <span className="font-medium text-slate-900 dark:text-slate-100">
+                              {st.name}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-[11px] tabular-nums text-slate-400">
+                              {st.durationMs.toFixed(2)} ms
+                            </span>
+                            {st.passed ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                            ) : (
+                              <XCircle className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
+                            )}
+                          </div>
+                        </div>
+                        <p className="mt-0.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                          {st.summary}
+                        </p>
+                        {st.metrics.map((m, idx) => (
+                          <div
+                            key={`${st.id}-m-${idx}`}
+                            className="mt-0.5 font-mono text-[10px] text-slate-500 dark:text-slate-400"
+                          >
+                            • {m}
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Multi-Sentence Paragraph Runner Card */}
+              <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <FileText className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Multi-Sentence Paragraph Runner
+                      </span>
+                    </div>
+                    <p className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      Splits by periods/newlines, executes sequentially, and seals under 1 Merkle Root SHA-256.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setParagraphDraft(SAMPLE_PARAGRAPH)}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      Sample
+                    </button>
+                    <button
+                      type="button"
+                      disabled={runningParagraph}
+                      onClick={() => void handleRunParagraph()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
+                    >
+                      <Play className="h-3 w-3" />
+                      {runningParagraph ? 'Running…' : 'Run Paragraph'}
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  dir="auto"
+                  rows={3}
+                  value={paragraphDraft}
+                  onChange={(e) => setParagraphDraft(e.target.value)}
+                  placeholder="Enter multi-sentence Arabic or English text separated by periods or newlines…"
+                  className="font-arabic mt-2.5 w-full rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+                />
+
+                {paragraphOutput && (
+                  <div className="mt-2.5 rounded-lg border border-slate-200/80 bg-slate-50/50 p-2.5 dark:border-slate-800 dark:bg-slate-900/50">
+                    <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        Merkle Root ({paragraphOutput.sentences.length} sentences)
+                      </span>
+                      <span className="tabular-nums text-emerald-700 dark:text-emerald-400">
+                        SHA-256 {paragraphOutput.merkleRoot.slice(0, 14)}…
+                      </span>
+                    </div>
+                    <div className="mt-1.5 space-y-1">
+                      {paragraphOutput.sentences.map((s) => (
+                        <div
+                          key={`para-${s.index}`}
+                          className="flex items-start justify-between gap-2 text-[11px]"
+                        >
+                          <span className="min-w-0 flex-1 font-mono text-slate-600 dark:text-slate-300">
+                            #{s.index} [{s.status}] {s.restoredArabic ?? s.input}
+                          </span>
+                          <span className="shrink-0 font-mono text-[10px] tabular-nums text-slate-400">
+                            {s.proofHash.slice(0, 8)}…
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Bidirectional FST Round-Trip Self-Check Strip */}
+              {fstReport && (
+                <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Bidirectional FST Round-Trip: {fstReport.passedCases} /{' '}
+                        {fstReport.totalCases} PASS
+                      </span>
+                      {fstReport.allPassed ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                      ) : (
+                        <XCircle className="h-4 w-4 text-rose-600 dark:text-rose-400" />
+                      )}
+                    </div>
+                    <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      {fstReport.durationMs.toFixed(2)} ms
+                    </span>
+                  </div>
+                  <p className="mt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    Invariant: analyze(generate(r, m)) ≡ (r, m) across sound, hollow, defective,
+                    assimilated, doubled roots + Forms I–X + clitics.
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {fstReport.cases.slice(0, 8).map((c, idx) => (
+                      <span
+                        key={`${c.root}-${c.form}-${idx}`}
+                        dir="rtl"
+                        lang="ar"
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs ${
+                          c.recovered
+                            ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200'
+                            : 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200'
+                        }`}
+                      >
+                        <span className="font-arabic text-sm">{c.generatedSurface}</span>
+                        <span dir="ltr" className="font-mono text-[10px] opacity-75">
+                          {c.form}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Golden 26 Case List */}
+              {goldenReport && (
+                <div className="divide-y divide-slate-200/80 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                  {goldenReport.results.map((item) => (
+                    <div
+                      key={item.testCase.id}
+                      className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            {item.testCase.id}
+                          </span>
+                          <span className="font-medium text-slate-900 dark:text-slate-100">
+                            <BidiText text={item.testCase.name} />
+                          </span>
+                        </div>
+                        <div
+                          dir="rtl"
+                          lang="ar"
+                          className="font-arabic mt-0.5 text-base text-slate-800 dark:text-slate-200"
+                        >
+                          {item.testCase.arabic}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          {item.diagnostics}
+                        </div>
+                      </div>
+                      <div className="shrink-0 pt-0.5">
+                        {item.passed ? (
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <XCircle className="h-4 w-4 text-rose-600 dark:text-rose-400" />
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : section === 'kb' ? (
+            <div className="space-y-5">
+              {/* Quick Actions + Export Proof Bundle */}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onSeedFacts()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  Seed Demo Facts
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExportStateBundle()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
+                >
+                  <FileJson className="h-3.5 w-3.5" />
+                  {bundleExportStatus ?? 'Export Engine State & Proof Bundle'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onResetChat}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Clear Chat
+                </button>
+                <button
+                  type="button"
+                  onClick={onClearMemory}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 dark:border-slate-800 dark:bg-slate-900 dark:text-rose-400 dark:hover:bg-rose-950/30"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Clear KB
+                </button>
+              </div>
+
+              {/* Quantitative, Temporal & Multi-Clause Summary Strip */}
+              {(quantStore.quantFacts.length > 0 ||
+                quantStore.temporalEdges.length > 0 ||
+                multiClauseMemory.epistemicLinks.length > 0 ||
+                multiClauseMemory.causalLinks.length > 0 ||
+                multiClauseMemory.relativeBindings.length > 0) && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 font-mono text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-300">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span>Quant Facts: {quantStore.quantFacts.length}</span>
+                    <span>Temporal Edges: {quantStore.temporalEdges.length}</span>
+                    <span>Epistemic (أَنَّ): {multiClauseMemory.epistemicLinks.length}</span>
+                    <span>Causal (لِأَنَّ): {multiClauseMemory.causalLinks.length}</span>
+                    <span>Relative Bindings: {multiClauseMemory.relativeBindings.length}</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Verified Arabic Fact Store */}
+              <div>
+                <div className="mb-2 flex items-center justify-between">
+                  <h3 className="flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <Database className="h-3.5 w-3.5" />
+                    Verified Arabic Fact Store ({facts.length})
+                  </h3>
+                  {closure && closure.derivedFacts.length > 0 && (
+                    <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
+                      +{closure.derivedFacts.length} entailed
+                    </span>
+                  )}
+                </div>
+
+                {facts.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-slate-200 px-4 py-5 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    No facts committed yet. Send a statement in Chat or click &ldquo;Seed Demo
+                    Facts&rdquo;.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-200/80 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                    {facts.map((fact) => (
+                      <div key={fact.id} className="px-3.5 py-2.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            {fact.id} · {fact.clauseType}
+                          </span>
+                          <span className="font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500">
+                            {fact.proofHash.slice(0, 12)}…
+                          </span>
+                        </div>
+                        <div
+                          dir="rtl"
+                          lang="ar"
+                          className="font-arabic mt-0.5 text-base text-slate-900 dark:text-slate-100"
+                        >
+                          {fact.sentence}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Active Horn Rules */}
+              <div>
+                <h3 className="mb-2 font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Horn-Clause Datalog Rules ({activeRuleCount}/{rules.length})
+                </h3>
+                <div className="divide-y divide-slate-200/80 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                  {rules.map((rule) => (
+                    <div
+                      key={rule.id}
+                      className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            {rule.id}
+                          </span>
+                          <span className="font-medium text-slate-900 dark:text-slate-100">
+                            {rule.name}
+                          </span>
+                          {rule.source === 'ontology' && (
+                            <span className="rounded bg-blue-100 px-1.5 py-0.5 font-mono text-[10px] text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                              Ontology
+                            </span>
+                          )}
+                          {rule.source === 'self_taught' && (
+                            <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[10px] text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                              Self-Taught
+                            </span>
+                          )}
+                          {rule.source === 'domain_pack' && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                              Domain Pack
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          {rule.formalNotation}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onToggleRule(rule.id)}
+                        className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-[11px] font-medium transition-colors ${
+                          rule.enabled
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                        }`}
+                      >
+                        {rule.enabled ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : section === 'skills' ? (
+            <div className="space-y-4">
+              {/* Plug-and-Play Modern AI Markdown (.md / .mdc) Skills Card */}
+              <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      <FileText className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      Plug-and-Play .md Skills ({installedSkills.filter((s) => s.enabled).length}/
+                      {installedSkills.length})
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Ingest SKILL.md or Cursor .mdc files to steer code generation, `/audit-code`, and `/loop develop` on CPU.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadStarterMdSkills()}
+                    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Load 3 Modern Presets
+                  </button>
+                  <label className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800">
+                    <Upload className="h-3 w-3" />
+                    Upload .md / .mdc
+                    <input
+                      type="file"
+                      accept=".md,.mdc,.txt"
+                      multiple
+                      className="sr-only"
+                      onChange={(e) => {
+                        void handleUploadMdSkillFiles(e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowSkillEditor((prev) => !prev)}
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    {showSkillEditor ? 'Close Editor' : 'Paste SKILL.md'}
+                  </button>
+                </div>
+
+                {skillStatusMsg && (
+                  <p
+                    className={`mt-2.5 font-mono text-[11px] ${
+                      skillStatusMsg.ok
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {skillStatusMsg.text}
+                  </p>
+                )}
+
+                {showSkillEditor && (
+                  <div className="mt-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+                    <label
+                      htmlFor="skill-md-paste-input"
+                      className="mb-1.5 block font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+                    >
+                      Paste SKILL.md or Cursor .mdc (with YAML frontmatter + directives)
+                    </label>
+                    <textarea
+                      id="skill-md-paste-input"
+                      value={skillDraft}
+                      onChange={(e) => setSkillDraft(e.target.value)}
+                      placeholder={`---\nname: my-api-skill\ndescription: Validates inputs and rejects any casts\nglobs: ["**/*.ts"]\n---\n- NEVER use eval() or any casts\n- MUST validate request input`}
+                      rows={6}
+                      className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2.5 font-mono text-[11px] text-slate-800 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                    />
+                    <div className="mt-2 flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowSkillEditor(false)}
+                        className="rounded-lg px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleInstallPastedSkill()}
+                        className="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950"
+                      >
+                        Install .md Skill
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {installedSkills.length === 0 ? (
+                  <div className="mt-3 rounded-lg border border-dashed border-slate-200 px-4 py-5 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    No `.md` skills installed yet. Load the 3 modern engineering/security presets above or upload any `SKILL.md` file.
+                  </div>
+                ) : (
+                  <div className="mt-3 divide-y divide-slate-200/80 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                    {installedSkills.map((sk) => (
+                      <div
+                        key={sk.slug}
+                        className="flex items-start justify-between gap-2 px-3 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-baseline gap-2">
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">
+                              {sk.name}
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500">
+                              {sk.format}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+                            {sk.directives.length} rule(s) · {sk.checklistItems.length} check(s)
+                            {sk.activeRoots.length > 0 ? (
+                              <>
+                                {' · '}
+                                <BidiText text={`roots ${sk.activeRoots.slice(0, 3).join(', ')}`} />
+                              </>
+                            ) : (
+                              ''
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleInstalledSkill(sk.slug)}
+                            className={`whitespace-nowrap rounded-md px-2 py-0.5 font-mono text-[11px] font-medium transition-colors ${
+                              sk.enabled
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                            }`}
+                          >
+                            {sk.enabled ? 'ON' : 'OFF'}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${sk.name}`}
+                            onClick={() => handleRemoveInstalledSkill(sk.slug)}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {/* Swappable Domain Ontology Packs Card */}
+              <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      <Package className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      Domain Ontology Packs ({activePacks.length} active)
+                    </div>
+                    <p className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      Load or stack domain roots, ontology bridges, and numeric/penalty rules in 1 click.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-2.5 grid grid-cols-1 gap-2">
+                  {(['general', 'contracts', 'engineering'] as DomainPackId[]).map((pid) => {
+                    const pack = DOMAIN_PACK_CATALOG[pid];
+                    const isActive = activePacks.includes(pid);
+                    return (
+                      <div
+                        key={pid}
+                        className={`flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors ${
+                          isActive
+                            ? 'border-emerald-300 bg-emerald-50/50 dark:border-emerald-900/70 dark:bg-emerald-950/20'
+                            : 'border-slate-200 bg-slate-50/40 dark:border-slate-800 dark:bg-slate-900/40'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">
+                              {pack.name}
+                            </span>
+                            <span
+                              dir="rtl"
+                              lang="ar"
+                              className="font-arabic text-xs text-slate-500 dark:text-slate-400"
+                            >
+                              {pack.arabicName}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                            {pack.description}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyDomainPackJson(pid)}
+                            className="rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                          >
+                            {copiedPackId === pid ? 'Copied' : 'JSON'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleDomainPack(pid)}
+                            className={`rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition-colors ${
+                              isActive
+                                ? 'bg-emerald-600 text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950'
+                                : 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950'
+                            }`}
+                          >
+                            {pid === 'general'
+                              ? 'Base ON'
+                              : isActive
+                                ? 'Active ✓'
+                                : 'Load Pack'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {packStatusMsg && (
+                  <p
+                    className={`mt-2 font-mono text-[11px] ${
+                      packStatusMsg.ok
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {packStatusMsg.text}
+                  </p>
+                )}
+              </div>
+
+              {/* Bulk Root & O(1) Index Scaling Card */}
+              <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      <Layers className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      Bulk Root &amp; O(1) Skeleton Index ({indexStats.indexedRootCount} roots)
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      {indexStats.totalIndexedSkeletons.toLocaleString()} O(1) skeletons · built in{' '}
+                      {indexStats.buildMs.toFixed(2)} ms · 10-bit bitmask precompiled
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleLoad500StressPack}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Load 500-Root Stress Pack
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenRootPackImport}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <Upload className="h-3 w-3" />
+                    Import Root Pack JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportRootPack}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    {copiedRootPack ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-600" />
+                        Copied Pack
+                      </>
+                    ) : (
+                      <>
+                        <Download className="h-3 w-3" />
+                        Export Pack
+                      </>
+                    )}
+                  </button>
+                  {corpus.roots.length > DEFAULT_LEXICON.roots.length && (
+                    <button
+                      type="button"
+                      onClick={handleResetSeedRoots}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Reset ({DEFAULT_LEXICON.roots.length})
+                    </button>
+                  )}
+                </div>
+
+                {rootPackMessage && (
+                  <p
+                    className={`mt-2 font-mono text-[11px] ${
+                      rootPackMessage.ok
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {rootPackMessage.text}
+                  </p>
+                )}
+
+                {showRootPackEditor && (
+                  <div className="mt-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-900/60">
+                    <label className="mb-1 block font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Paste Bulk Root Pack JSON (validated by Cycle &amp; Contradiction Gatekeeper)
+                    </label>
+                    <textarea
+                      value={rootPackDraft}
+                      onChange={(e) => setRootPackDraft(e.target.value)}
+                      rows={6}
+                      className="w-full rounded-lg border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-800 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
+                    />
+                    <div className="mt-2 flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowRootPackEditor(false)}
+                        className="rounded-lg px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleApplyRootPackImport}
+                        className="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950"
+                      >
+                        Validate &amp; Index Pack
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Ontology JSON Actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/60">
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    <Network className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                    {ontology.name}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    {ontology.subsumptions.length} IS_A edges ·{' '}
+                    {ontology.verbBridges.filter((b) => b.kind === 'ENTAILS').length} ENTAILS ·{' '}
+                    {ontology.verbBridges.filter((b) => b.kind === 'OPPOSES').length} OPPOSES
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleExportOntology}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    {copiedOntology ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-600" />
+                        Copied JSON
+                      </>
+                    ) : (
+                      <>
+                        <Download className="h-3 w-3" />
+                        Export JSON
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenImport}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <Upload className="h-3 w-3" />
+                    Import JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateOntology(DEFAULT_ARABIC_ONTOLOGY)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Reset
+                  </button>
+                </div>
+              </div>
+
+              {showImportEditor && (
+                <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                  <label className="mb-1.5 block font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Paste Arabic Ontology JSON
+                  </label>
+                  <textarea
+                    value={importDraft}
+                    onChange={(e) => setImportDraft(e.target.value)}
+                    rows={8}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 font-mono text-[11px] text-slate-800 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                  />
+                  {importError && (
+                    <p className="mt-1 font-mono text-[11px] text-rose-600 dark:text-rose-400">
+                      {importError}
+                    </p>
+                  )}
+                  <div className="mt-2 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowImportEditor(false)}
+                      className="rounded-lg px-3 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleApplyImport}
+                      className="rounded-lg bg-slate-900 px-3 py-1 text-xs font-medium text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950"
+                    >
+                      Apply &amp; Recompile Rules
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Nominal Subsumption IS_A */}
+              <div>
+                <h3 className="mb-2 font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Nominal Subsumption (IS_A ⊑)
+                </h3>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {ontology.subsumptions.map((edge) => (
+                    <div
+                      key={edge.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/80 px-3 py-1.5 text-xs dark:border-slate-800"
+                    >
+                      <span
+                        dir="rtl"
+                        lang="ar"
+                        className="font-arabic text-base text-slate-900 dark:text-slate-100"
+                      >
+                        {edge.childArabic} ⊑ {edge.parentArabic}
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500">
+                        {edge.childGloss} ⊑ {edge.parentGloss}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Cross-Root Verb Bridges */}
+              <div>
+                <h3 className="mb-2 font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Cross-Root Verb Bridges (ENTAILS → / OPPOSES ⊥)
+                </h3>
+                <div className="divide-y divide-slate-200/80 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                  {ontology.verbBridges.map((bridge) => (
+                    <div
+                      key={bridge.id}
+                      className="flex items-start justify-between gap-3 px-3.5 py-2 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                              bridge.kind === 'ENTAILS'
+                                ? 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+                                : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                            }`}
+                          >
+                            {bridge.kind}
+                          </span>
+                          <span className="font-medium text-slate-900 dark:text-slate-100">
+                            {bridge.name}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          {bridge.formalNotation}
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-mono text-[10px] text-slate-400 dark:text-slate-500">
+                        {bridge.id}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}

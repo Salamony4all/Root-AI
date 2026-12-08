@@ -1,0 +1,826 @@
+import {
+  CaseMarkingType,
+  computeCorpusSignature,
+  extractRadicals,
+  Gender,
+  GrammaticalCase,
+  LexiconCorpus,
+  PartOfSpeech,
+  PatternEntry,
+  RootEntry,
+} from './lexicon';
+import { CliticSegmentation } from './clitics';
+import { deriveHumannessFromOntology } from './arabicOntology';
+import { analyzeTokenMorphology, GrammaticalNumber } from './morphology';
+import { PhonologyRuleTrace, VerbFormId } from './phonology';
+
+export interface ArabicCharUnit {
+  letter: string;
+  vowel: string | null;
+  shadda: boolean;
+}
+
+export interface CandidateTuple {
+  surface: string;
+  root: string;
+  pattern: string;
+  pos: PartOfSpeech;
+  gender: Gender;
+  case: GrammaticalCase;
+  case_type: CaseMarkingType;
+  definite: boolean;
+  role: string;
+  gloss: string;
+  /** Grammatical number (defaults to 'SG' when omitted) */
+  number?: GrammaticalNumber;
+  /** True when explicit tanwīn (ٌ / ً / ٍ) was detected on surface */
+  hasTanwin?: boolean;
+  /** Arabic Verb Form I–X when derived via morphological engine */
+  verbForm?: VerbFormId;
+  /** Case-flipping nominal operator family (KANA / INNA) */
+  operatorFamily?: 'KANA' | 'INNA';
+  /** Attached proclitics & enclitic pronoun metadata */
+  clitics?: CliticSegmentation;
+  /** Step-by-step phonological rewrite trace (iʿlāl / ibdāl / idghām) */
+  phonologyTrace?: PhonologyRuleTrace[];
+  /** True when derived from one of the 7 Classical Arabic broken plural templates (جمع التكسير) */
+  isBrokenPlural?: boolean;
+  /** Humanness feature ([+human] / [-human]) derived from Arabic Ontology IS_A ⊑ إِنْسَان */
+  isHuman?: boolean;
+}
+
+export interface UnzippedToken {
+  index: number;
+  surface: string;
+  strippedDefinite: boolean;
+  isMaqsurSurface: boolean;
+  candidates: CandidateTuple[];
+}
+
+export interface SynthesisResult {
+  word: string;
+  root: string;
+  radicals: [string, string, string];
+  pattern: string;
+  vowel_template: string;
+  pos: PartOfSpeech;
+  gender: Gender;
+  role: string;
+  is_maqsur: boolean;
+  structural_meaning: string;
+  slots: Array<{ slot: 'C1' | 'C2' | 'C3'; radical: string; patternLetter: 'ف' | 'ع' | 'ل' }>;
+}
+
+const SHADDA = '\u0651';
+const VOWEL_MARKS = new Set<string>([
+  '\u064B', // Fathatan ً
+  '\u064C', // Dammatan ٌ
+  '\u064D', // Kasratan ٍ
+  '\u064E', // Fatha َ
+  '\u064F', // Damma ُ
+  '\u0650', // Kasra ِ
+  '\u0652', // Sukun ْ
+]);
+const OTHER_DIACRITICS = new Set<string>([
+  '\u0653', // Maddah
+  '\u0654', // Hamza above
+  '\u0655', // Hamza below
+  '\u0670', // Dagger alif
+  '\u0640', // Tatweel
+]);
+
+// The 14 classical Arabic sun letters (ḥurūf shamsiyyah) that assimilate ل of الـ
+const SUN_LETTERS = new Set<string>([
+  'ت', 'ث', 'د', 'ذ', 'ر', 'ز', 'س', 'ش', 'ص', 'ض', 'ط', 'ظ', 'ل', 'ن',
+]);
+
+/**
+ * Parses an Arabic word into base consonant/long-vowel units with normalized
+ * diacritic metadata so combining order (shadda+vowel vs vowel+shadda) never causes false mismatches.
+ */
+export function parseArabicUnits(word: string): ArabicCharUnit[] {
+  const units: ArabicCharUnit[] = [];
+  for (const ch of word.trim()) {
+    if (ch === SHADDA) {
+      if (units.length > 0) {
+        units[units.length - 1].shadda = true;
+      }
+      continue;
+    }
+    if (VOWEL_MARKS.has(ch)) {
+      if (units.length > 0) {
+        units[units.length - 1].vowel = ch;
+      }
+      continue;
+    }
+    if (OTHER_DIACRITICS.has(ch)) {
+      continue;
+    }
+    units.push({
+      letter: ch,
+      vowel: null,
+      shadda: false,
+    });
+  }
+  return units;
+}
+
+/**
+ * Strips all tashkeel diacritics from an Arabic string.
+ */
+export function stripDiacritics(word: string): string {
+  return parseArabicUnits(word)
+    .map((u) => u.letter)
+    .join('');
+}
+
+/**
+ * Deterministic structural meaning generator for any (Root, Pattern) pair.
+ */
+export function buildStructuralMeaning(rootEntry: RootEntry, patternEntry: PatternEntry): string {
+  const core = rootEntry.core_meaning;
+  switch (patternEntry.role) {
+    case 'past_verb':
+    case 'past_verb_fa3ila':
+      return patternEntry.gender === 'M'
+        ? `Past verb (3rd masc. sg.): to ${core}`
+        : `Past verb (3rd fem. sg.): to ${core}`;
+    case 'jussive_verb_i':
+    case 'jussive_verb_u':
+    case 'jussive_verb_a':
+      return patternEntry.gender === 'M'
+        ? `Jussive verb (3rd masc. sg.): to ${core}`
+        : `Jussive verb (3rd fem. sg.): to ${core}`;
+    case 'doer':
+      return `Active agent / doer associated with "${core}"`;
+    case 'action':
+      return `Verbal noun / act of "${core}"`;
+    case 'result':
+      return `Manifest result / concrete entity of "${core}"`;
+    case 'patient':
+      return `Passive patient / object undergoing "${core}"`;
+    case 'maqsur':
+      return `Feminine Maqsur nominal/attribute derived from "${core}" (implicit Nom/Acc)`;
+    default:
+      return `${patternEntry.role} form derived from "${core}" (${patternEntry.pos}, ${patternEntry.gender})`;
+  }
+}
+
+/**
+ * Deterministically synthesizes a vocalized Arabic surface form from any (Root, Pattern) pair.
+ * Example: (ف-ل-ق, فَعْل [C1َC2ْC3]) -> فَلْق
+ */
+export function synthesizeWord(rootEntry: RootEntry, patternEntry: PatternEntry): SynthesisResult {
+  const radicals = extractRadicals(rootEntry.root);
+  if (!radicals) {
+    throw new Error(`Invalid triliteral root: "${rootEntry.root}"`);
+  }
+  const [c1, c2, c3] = radicals;
+  let word = patternEntry.vowel_template
+    .replaceAll('C1', c1)
+    .replaceAll('C2', c2)
+    .replaceAll('C3', c3);
+
+  // Classical Arabic defective verb (نَاقِص) adjustment for final-ى roots (e.g. أ-ذ-ى -> أَذَى / أَذَتْ)
+  if (patternEntry.pos === 'V' && c3 === 'ى') {
+    word = word
+      .replace(/ى[\u064E\u0650\u064F]تْ$/, 'تْ')
+      .replace(/ى[\u064E\u0650\u064F]$/, 'ى');
+  }
+
+  const isMaqsur = Boolean(patternEntry.is_maqsur || word.endsWith('ى'));
+
+  return {
+    word,
+    root: rootEntry.root,
+    radicals,
+    pattern: patternEntry.pattern,
+    vowel_template: patternEntry.vowel_template,
+    pos: patternEntry.pos,
+    gender: patternEntry.gender,
+    role: patternEntry.role,
+    is_maqsur: isMaqsur,
+    structural_meaning: buildStructuralMeaning(rootEntry, patternEntry),
+    slots: [
+      { slot: 'C1', radical: c1, patternLetter: 'ف' },
+      { slot: 'C2', radical: c2, patternLetter: 'ع' },
+      { slot: 'C3', radical: c3, patternLetter: 'ل' },
+    ],
+  };
+}
+
+/**
+ * Checks whether an input Arabic character sequence is compatible with a synthesized target sequence.
+ * Consonants must match 100% strictly; any vowel explicitly written by the user must agree with the target.
+ */
+function unitsCompatible(input: ArabicCharUnit[], target: ArabicCharUnit[]): boolean {
+  if (input.length !== target.length) {
+    return false;
+  }
+  for (let i = 0; i < input.length; i++) {
+    if (input[i].letter !== target[i].letter) {
+      return false;
+    }
+    if (input[i].vowel !== null) {
+      if (target[i].vowel === null || input[i].vowel !== target[i].vowel) {
+        return false;
+      }
+    }
+    if (input[i].shadda !== target[i].shadda) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Extracts explicit inflectional case from a final Arabic vowel/tanwīn mark.
+ */
+function decodeFinalCase(vowel: string | null): {
+  grammaticalCase: GrammaticalCase;
+  hasTanwin: boolean;
+} {
+  switch (vowel) {
+    case '\u064F': // ُ Damma
+      return { grammaticalCase: 'Nom', hasTanwin: false };
+    case '\u064C': // ٌ Dammatan
+      return { grammaticalCase: 'Nom', hasTanwin: true };
+    case '\u064E': // َ Fatha
+      return { grammaticalCase: 'Acc', hasTanwin: false };
+    case '\u064B': // ً Fathatan
+      return { grammaticalCase: 'Acc', hasTanwin: true };
+    case '\u0650': // ِ Kasra
+      return { grammaticalCase: 'Gen', hasTanwin: false };
+    case '\u064D': // ٍ Kasratan
+      return { grammaticalCase: 'Gen', hasTanwin: true };
+    default:
+      return { grammaticalCase: 'None', hasTanwin: false };
+  }
+}
+
+/**
+ * Strips definite article الـ (and sun-letter shadda on the initial stem consonant) if present.
+ */
+function peelDefiniteArticle(units: ArabicCharUnit[]): {
+  stemUnits: ArabicCharUnit[];
+  definite: boolean;
+} {
+  if (
+    units.length >= 5 &&
+    (units[0].letter === 'ا' || units[0].letter === 'ٱ') &&
+    units[1].letter === 'ل' &&
+    (units[1].vowel === null || units[1].vowel === '\u0652')
+  ) {
+    const rest = units.slice(2).map((u) => ({ ...u }));
+    if (rest.length > 0 && rest[0].shadda && SUN_LETTERS.has(rest[0].letter)) {
+      rest[0].shadda = false;
+    }
+    return { stemUnits: rest, definite: true };
+  }
+  return {
+    stemUnits: units.map((u) => ({ ...u })),
+    definite: false,
+  };
+}
+
+/**
+ * Prepares a noun stem by stripping trailing case vowels (including accusative tanwīn alif ًا).
+ */
+function peelNounCaseEnding(units: ArabicCharUnit[]): {
+  stemUnits: ArabicCharUnit[];
+  grammaticalCase: GrammaticalCase;
+  hasTanwin: boolean;
+  caseType: CaseMarkingType;
+} {
+  const copy = units.map((u) => ({ ...u }));
+  if (copy.length === 0) {
+    return {
+      stemUnits: copy,
+      grammaticalCase: 'None',
+      hasTanwin: false,
+      caseType: 'unmarked',
+    };
+  }
+
+  // Handle accusative tanwīn with trailing orthographic alif (e.g. دَرْسًا or دَرْساً)
+  if (copy.length >= 2 && copy[copy.length - 1].letter === 'ا') {
+    const lastVowel = copy[copy.length - 1].vowel;
+    const prevVowel = copy[copy.length - 2].vowel;
+    if (lastVowel === '\u064B' || prevVowel === '\u064B') {
+      copy.pop();
+      copy[copy.length - 1].vowel = null;
+      return {
+        stemUnits: copy,
+        grammaticalCase: 'Acc',
+        hasTanwin: true,
+        caseType: 'explicit',
+      };
+    }
+  }
+
+  const last = copy[copy.length - 1];
+  const { grammaticalCase, hasTanwin } = decodeFinalCase(last.vowel);
+  if (grammaticalCase !== 'None') {
+    last.vowel = null;
+    return {
+      stemUnits: copy,
+      grammaticalCase,
+      hasTanwin,
+      caseType: 'explicit',
+    };
+  }
+
+  return {
+    stemUnits: copy,
+    grammaticalCase: 'None',
+    hasTanwin: false,
+    caseType: 'unmarked',
+  };
+}
+
+interface ClassicIndexedEntry {
+  rootEntry: RootEntry;
+  patternEntry: PatternEntry;
+  synth: SynthesisResult;
+  targetUnits: ArabicCharUnit[];
+}
+
+interface ClassicPatternIndex {
+  signature: string;
+  verbBySkeleton: Map<string, ClassicIndexedEntry[]>;
+  nounBySkeleton: Map<string, ClassicIndexedEntry[]>;
+  maqsurBySkeleton: Map<string, ClassicIndexedEntry[]>;
+}
+
+let cachedClassicIndex: ClassicPatternIndex | null = null;
+
+function pushClassicEntry(
+  map: Map<string, ClassicIndexedEntry[]>,
+  skeleton: string,
+  entry: ClassicIndexedEntry
+) {
+  const list = map.get(skeleton);
+  if (list) {
+    list.push(entry);
+  } else {
+    map.set(skeleton, [entry]);
+  }
+}
+
+export function clearClassicPatternIndexCache(): void {
+  cachedClassicIndex = null;
+}
+
+export function getOrBuildClassicPatternIndex(corpus: LexiconCorpus): ClassicPatternIndex {
+  const sig = computeCorpusSignature(corpus);
+  if (cachedClassicIndex && cachedClassicIndex.signature === sig) {
+    return cachedClassicIndex;
+  }
+
+  const verbBySkeleton = new Map<string, ClassicIndexedEntry[]>();
+  const nounBySkeleton = new Map<string, ClassicIndexedEntry[]>();
+  const maqsurBySkeleton = new Map<string, ClassicIndexedEntry[]>();
+
+  for (const rootEntry of corpus.roots) {
+    for (const patternEntry of corpus.patterns) {
+      const synth = synthesizeWord(rootEntry, patternEntry);
+      const targetUnits = parseArabicUnits(synth.word);
+      const skeleton = targetUnits.map((u) => u.letter).join('');
+      const item: ClassicIndexedEntry = { rootEntry, patternEntry, synth, targetUnits };
+      if (patternEntry.pos === 'V') {
+        pushClassicEntry(verbBySkeleton, skeleton, item);
+      } else if (synth.is_maqsur) {
+        pushClassicEntry(maqsurBySkeleton, skeleton, item);
+      } else {
+        pushClassicEntry(nounBySkeleton, skeleton, item);
+      }
+    }
+  }
+
+  cachedClassicIndex = {
+    signature: sig,
+    verbBySkeleton,
+    nounBySkeleton,
+    maqsurBySkeleton,
+  };
+  return cachedClassicIndex;
+}
+
+/**
+ * Deterministically unzips a single Arabic token into all valid morphological candidate tuples
+ * supported by the active lexicon corpus.
+ */
+export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken {
+  const cleanSurface = surface.trim();
+  const rawUnits = parseArabicUnits(cleanSurface);
+  const { stemUnits: afterDefinite, definite } = peelDefiniteArticle(rawUnits);
+  const isMaqsurSurface =
+    afterDefinite.length > 0 && afterDefinite[afterDefinite.length - 1].letter === 'ى';
+
+  const candidates: CandidateTuple[] = [];
+  const seenKeys = new Map<string, number>();
+
+  const registerCandidate = (candidate: CandidateTuple, preferReplace = false) => {
+    // Deduplicate structurally identical syntactic tuples (e.g. سَلْمَى matching both
+    // proper_noun entry and root س-ل-م + pattern فَعْلَى) to avoid spurious equal-cost ties.
+    const key = `${candidate.pos}|${candidate.gender}|${candidate.case}|${candidate.case_type}`;
+    const existingIdx = seenKeys.get(key);
+    if (existingIdx === undefined) {
+      seenKeys.set(key, candidates.length);
+      candidates.push(candidate);
+    } else if (preferReplace) {
+      candidates[existingIdx] = candidate;
+    }
+  };
+
+  // 0. Closed-class grammatical particles (Prepositions, Negation, Kāna & Inna sisters)
+  const strippedRaw = stripDiacritics(cleanSurface);
+  const normalizedBareOp = strippedRaw.replace(/[أإآٱ]/g, 'ا');
+
+  const STANDALONE_PREPS: Record<string, { root: string; gloss: string }> = {
+    في: { root: 'IN', gloss: 'Preposition "in" (جار — requires Genitive)' },
+    على: { root: 'ON', gloss: 'Preposition "on/upon" (جار — requires Genitive)' },
+    الى: { root: 'TO', gloss: 'Preposition "to/toward" (جار — requires Genitive)' },
+    من: { root: 'FROM', gloss: 'Preposition "from" (جار — requires Genitive)' },
+    عن: { root: 'ABOUT', gloss: 'Preposition "about/from" (جار — requires Genitive)' },
+  };
+
+  const KANA_SISTERS: Record<string, { root: string; gender: Gender; gloss: string }> = {
+    كان: { root: 'ك-و-ن', gender: 'M', gloss: 'Kāna operator (كان — Nom subj, Acc pred)' },
+    كانت: { root: 'ك-و-ن', gender: 'F', gloss: 'Kānat operator (كانت — Nom subj, Acc pred)' },
+    اصبح: { root: 'ص-ب-ح', gender: 'M', gloss: 'Aṣbaḥa (أصبح — Kāna sister: Nom subj, Acc pred)' },
+    اصبحت: { root: 'ص-ب-ح', gender: 'F', gloss: 'Aṣbaḥat (أصبحت — Kāna sister: Nom subj, Acc pred)' },
+    صار: { root: 'ص-ي-ر', gender: 'M', gloss: 'Ṣāra (صار — Kāna sister: Nom subj, Acc pred)' },
+    صارت: { root: 'ص-ي-ر', gender: 'F', gloss: 'Ṣārat (صارت — Kāna sister: Nom subj, Acc pred)' },
+    ليس: { root: 'ل-ي-س', gender: 'M', gloss: 'Laysa (ليس — Kāna negation sister: Nom subj, Acc pred)' },
+    ليست: { root: 'ل-ي-س', gender: 'F', gloss: 'Laysat (ليست — Kāna negation sister: Nom subj, Acc pred)' },
+    ظل: { root: 'ظ-ل-ل', gender: 'M', gloss: 'Ẓalla (ظل — Kāna sister: Nom subj, Acc pred)' },
+    ظلت: { root: 'ظ-ل-ل', gender: 'F', gloss: 'Ẓallat (ظلت — Kāna sister: Nom subj, Acc pred)' },
+  };
+
+  const INNA_SISTERS: Record<string, { root: string; gloss: string }> = {
+    ان: { root: 'INNA', gloss: 'Inna operator (إنّ — Acc subj, Nom pred)' },
+    لكن: { root: 'LAKINNA', gloss: 'Lākinna (لكنّ — Inna sister: Acc subj, Nom pred)' },
+    لعل: { root: 'LAALLA', gloss: 'Laʿalla (لعلّ — Inna sister: Acc subj, Nom pred)' },
+    ليت: { root: 'LAYTA', gloss: 'Layta (ليت — Inna sister: Acc subj, Nom pred)' },
+  };
+
+  if (!definite && normalizedBareOp in STANDALONE_PREPS) {
+    // Disambiguate مِنْ (preposition) vs مَنْ (interrogative) when fatha is explicit
+    if (!(normalizedBareOp === 'من' && cleanSurface.includes('\u064E'))) {
+      const prep = STANDALONE_PREPS[normalizedBareOp];
+      registerCandidate({
+        surface: cleanSurface,
+        root: prep.root,
+        pattern: 'PREP',
+        pos: 'P',
+        gender: 'M',
+        case: 'None',
+        case_type: 'unmarked',
+        definite: false,
+        role: 'preposition',
+        gloss: prep.gloss,
+      });
+    }
+  } else if (!definite && (strippedRaw === 'لم' || strippedRaw === 'لا')) {
+    registerCandidate({
+      surface: cleanSurface,
+      root: 'NOT',
+      pattern: 'NEG_PARTICLE',
+      pos: 'NEG',
+      gender: 'M',
+      case: 'None',
+      case_type: 'unmarked',
+      definite: false,
+      role: 'negation',
+      gloss: strippedRaw === 'لم' ? 'Jussive negation particle (لَمْ)' : 'Negation particle (لَا)',
+    });
+  } else if (!definite && normalizedBareOp in KANA_SISTERS) {
+    const k = KANA_SISTERS[normalizedBareOp];
+    const morphHits = analyzeTokenMorphology(cleanSurface, corpus);
+    const hollowTrace = morphHits.find((m) => m.root === k.root)?.phonologyTrace;
+    registerCandidate({
+      surface: cleanSurface,
+      root: k.root,
+      pattern: 'KANA_OP',
+      pos: 'OP',
+      gender: k.gender,
+      number: 'SG',
+      case: 'None',
+      case_type: 'unmarked',
+      definite: false,
+      role: 'kana_operator',
+      gloss: k.gloss,
+      operatorFamily: 'KANA',
+      verbForm: 'I',
+      ...(hollowTrace && hollowTrace.length > 0 ? { phonologyTrace: hollowTrace } : {}),
+    });
+  } else if (!definite && normalizedBareOp in INNA_SISTERS) {
+    // Require shadda or explicit إِنَّ/أَنَّ for ان so conditional إِنْ doesn't collide
+    const isInnaForm =
+      normalizedBareOp !== 'ان' ||
+      cleanSurface.includes('\u0651') ||
+      cleanSurface.startsWith('إ') ||
+      cleanSurface.startsWith('أ');
+    if (isInnaForm) {
+      const inn = INNA_SISTERS[normalizedBareOp];
+      registerCandidate({
+        surface: cleanSurface,
+        root: inn.root,
+        pattern: 'INNA_OP',
+        pos: 'OP',
+        gender: 'M',
+        number: 'SG',
+        case: 'None',
+        case_type: 'unmarked',
+        definite: false,
+        role: 'inna_operator',
+        gloss: inn.gloss,
+        operatorFamily: 'INNA',
+      });
+    }
+  }
+
+  // 1. Check Non-Derived, Maqsur, Diptote Location, & Common Nouns
+  const peeledNoun = peelNounCaseEnding(afterDefinite);
+
+  for (const pn of corpus.proper_nouns) {
+    const targetUnits = parseArabicUnits(pn.surface);
+
+    // Common triptote nouns (e.g. إِنْسَانٌ / الإِنْسَانُ) allow الـ and explicit Nom/Acc/Gen case endings
+    if (pn.category === 'common') {
+      if (unitsCompatible(peeledNoun.stemUnits, targetUnits)) {
+        if (peeledNoun.grammaticalCase !== 'None') {
+          registerCandidate({
+            surface: cleanSurface,
+            root: pn.root ?? 'NON-DERIVED',
+            pattern: 'COMMON_NOUN',
+            pos: 'N',
+            gender: pn.gender,
+            case: peeledNoun.grammaticalCase,
+            case_type: peeledNoun.caseType,
+            definite,
+            role: 'common_noun',
+            gloss: pn.gloss ?? pn.surface,
+            number: 'SG',
+            hasTanwin: peeledNoun.hasTanwin,
+          });
+        } else {
+          for (const implicitCase of pn.implicit_cases) {
+            registerCandidate({
+              surface: cleanSurface,
+              root: pn.root ?? 'NON-DERIVED',
+              pattern: 'COMMON_NOUN',
+              pos: 'N',
+              gender: pn.gender,
+              case: implicitCase,
+              case_type: 'taqdiri',
+              definite,
+              role: 'common_noun',
+              gloss: pn.gloss ?? pn.surface,
+            });
+          }
+        }
+      }
+      continue;
+    }
+
+    // Diptote proper/location nouns (ممنوع من الصرف: e.g. مَسْقَطُ Nom, مَسْقَطَ Acc/Gen, عُمَانَ Acc/Gen)
+    if (pn.diptote) {
+      if (!definite && unitsCompatible(peeledNoun.stemUnits, targetUnits)) {
+        if (peeledNoun.grammaticalCase === 'Nom') {
+          registerCandidate({
+            surface: cleanSurface,
+            root: pn.root ?? 'NON-DERIVED',
+            pattern: 'DIPTOTE',
+            pos: 'N',
+            gender: pn.gender,
+            case: 'Nom',
+            case_type: 'explicit',
+            definite: true,
+            role: pn.category === 'location' ? 'location' : 'proper_noun',
+            gloss: pn.gloss ?? pn.surface,
+          });
+        } else if (peeledNoun.grammaticalCase === 'Acc') {
+          // Classical Arabic diptote: fatha َ marks BOTH Accusative and Genitive!
+          for (const dipCase of ['Acc', 'Gen'] as GrammaticalCase[]) {
+            registerCandidate({
+              surface: cleanSurface,
+              root: pn.root ?? 'NON-DERIVED',
+              pattern: 'DIPTOTE',
+              pos: 'N',
+              gender: pn.gender,
+              case: dipCase,
+              case_type: 'explicit',
+              definite: true,
+              role: pn.category === 'location' ? 'location' : 'proper_noun',
+              gloss: pn.gloss ?? pn.surface,
+            });
+          }
+        } else if (peeledNoun.grammaticalCase === 'Gen') {
+          registerCandidate({
+            surface: cleanSurface,
+            root: pn.root ?? 'NON-DERIVED',
+            pattern: 'DIPTOTE',
+            pos: 'N',
+            gender: pn.gender,
+            case: 'Gen',
+            case_type: 'explicit',
+            definite: true,
+            role: pn.category === 'location' ? 'location' : 'proper_noun',
+            gloss: pn.gloss ?? pn.surface,
+          });
+        } else {
+          for (const implicitCase of pn.implicit_cases) {
+            registerCandidate({
+              surface: cleanSurface,
+              root: pn.root ?? 'NON-DERIVED',
+              pattern: 'DIPTOTE',
+              pos: 'N',
+              gender: pn.gender,
+              case: implicitCase,
+              case_type: 'taqdiri',
+              definite: true,
+              role: pn.category === 'location' ? 'location' : 'proper_noun',
+              gloss: pn.gloss ?? pn.surface,
+            });
+          }
+        }
+      }
+      continue;
+    }
+
+    // Standard Maqsur / Proper Nouns (cannot take الـ)
+    if (!definite && unitsCompatible(rawUnits, targetUnits)) {
+      const pnIsMaqsur = pn.surface.endsWith('ى');
+      for (const implicitCase of pn.implicit_cases) {
+        registerCandidate({
+          surface: cleanSurface,
+          root: pn.root ?? 'NON-DERIVED',
+          pattern: pnIsMaqsur ? 'MAQSUR' : 'PROPER_NOUN',
+          pos: 'N',
+          gender: pn.gender,
+          case: implicitCase,
+          case_type: 'taqdiri',
+          definite: true,
+          role: 'proper_noun',
+          gloss: pn.gloss ?? pn.surface,
+        });
+      }
+    }
+  }
+
+  // 2. O(1) Consonant-Skeleton Indexed Root × Pattern Morphological Unzipping
+  const classicIdx = getOrBuildClassicPatternIndex(corpus);
+
+  if (!definite && !peeledNoun.hasTanwin) {
+    const rawSkeleton = rawUnits.map((u) => u.letter).join('');
+    const verbEntries = classicIdx.verbBySkeleton.get(rawSkeleton);
+    if (verbEntries) {
+      for (const item of verbEntries) {
+        if (unitsCompatible(rawUnits, item.targetUnits)) {
+          registerCandidate({
+            surface: cleanSurface,
+            root: item.rootEntry.root,
+            pattern: item.patternEntry.pattern,
+            pos: 'V',
+            gender: item.patternEntry.gender,
+            case: 'None',
+            case_type: 'unmarked',
+            definite: false,
+            role: item.patternEntry.role,
+            gloss: item.synth.structural_meaning,
+          });
+        }
+      }
+    }
+  }
+
+  const afterDefSkeleton = afterDefinite.map((u) => u.letter).join('');
+  const maqsurEntries = classicIdx.maqsurBySkeleton.get(afterDefSkeleton);
+  if (maqsurEntries) {
+    for (const item of maqsurEntries) {
+      if (unitsCompatible(afterDefinite, item.targetUnits)) {
+        const implicitCases: GrammaticalCase[] = ['Nom', 'Acc'];
+        for (const c of implicitCases) {
+          registerCandidate(
+            {
+              surface: cleanSurface,
+              root: item.rootEntry.root,
+              pattern: item.patternEntry.pattern,
+              pos: 'N',
+              gender: item.patternEntry.gender,
+              case: c,
+              case_type: 'taqdiri',
+              definite,
+              role: item.patternEntry.role,
+              gloss: item.synth.structural_meaning,
+            },
+            true
+          );
+        }
+      }
+    }
+  }
+
+  const peeledSkeleton = peeledNoun.stemUnits.map((u) => u.letter).join('');
+  const nounEntries = classicIdx.nounBySkeleton.get(peeledSkeleton);
+  if (nounEntries) {
+    for (const item of nounEntries) {
+      if (unitsCompatible(peeledNoun.stemUnits, item.targetUnits)) {
+        registerCandidate({
+          surface: cleanSurface,
+          root: item.rootEntry.root,
+          pattern: item.patternEntry.pattern,
+          pos: 'N',
+          gender: item.patternEntry.gender,
+          case: peeledNoun.grammaticalCase,
+          case_type: peeledNoun.caseType,
+          definite,
+          role: item.patternEntry.role,
+          gloss: item.synth.structural_meaning,
+          number: 'SG',
+          hasTanwin: peeledNoun.hasTanwin,
+        });
+      }
+    }
+  }
+
+  // 3. Extended Sprint 1–2 Morphological Engine (Forms I–X, Clitics, Weak/Doubled Phonology, Dual/Plural)
+  // Triggered whenever classic Step 0–2 produced no candidates, preserving 100% exact candidate counts
+  // for existing VSO/VOS/Maqsur benchmarks while seamlessly resolving all extended Classical/MSA forms.
+  if (candidates.length === 0) {
+    const extendedAnalyses = analyzeTokenMorphology(cleanSurface, corpus);
+    for (const m of extendedAnalyses) {
+      const extKey = [
+        m.root,
+        m.pattern,
+        m.pos,
+        m.gender,
+        m.number,
+        m.case,
+        m.case_type,
+        m.definite,
+        m.clitics.proclitics.map((p) => p.bare).join('+'),
+        m.clitics.enclitic?.bare ?? '',
+      ].join('|');
+
+      if (!seenKeys.has(extKey)) {
+        seenKeys.set(extKey, candidates.length);
+        const derivedHuman =
+          m.pos === 'N'
+            ? deriveHumannessFromOntology({
+                surface: cleanSurface,
+                stem: m.clitics.stem,
+                pattern: m.pattern,
+                role: m.slot,
+                isBrokenPlural: m.isBrokenPlural,
+                rootHumanHint: m.isHuman,
+              })
+            : undefined;
+        candidates.push({
+          surface: cleanSurface,
+          root: m.root,
+          pattern: m.pattern,
+          pos: m.pos,
+          gender: m.gender,
+          case: m.case,
+          case_type: m.case_type,
+          definite: m.definite,
+          role: m.slot,
+          gloss: `${m.inflectionLabel} (${m.root})`,
+          number: m.number,
+          hasTanwin: m.hasTanwin,
+          verbForm: m.verbForm,
+          clitics: m.clitics,
+          ...(m.phonologyTrace.length > 0 ? { phonologyTrace: m.phonologyTrace } : {}),
+          ...(m.isBrokenPlural ? { isBrokenPlural: true } : {}),
+          ...(typeof derivedHuman === 'boolean' ? { isHuman: derivedHuman } : {}),
+        });
+      }
+    }
+  }
+
+  return {
+    index: 0,
+    surface: cleanSurface,
+    strippedDefinite: definite || candidates.some((c) => c.clitics?.hasDefiniteArticle),
+    isMaqsurSurface,
+    candidates,
+  };
+}
+
+/**
+ * Tokenizes an Arabic sentence on whitespace and unzips each token deterministically.
+ */
+export function unzipSentence(sentence: string, corpus: LexiconCorpus): UnzippedToken[] {
+  const tokens = sentence
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length > 0);
+
+  return tokens.map((tok, index) => ({
+    ...unzipWord(tok, corpus),
+    index,
+  }));
+}
