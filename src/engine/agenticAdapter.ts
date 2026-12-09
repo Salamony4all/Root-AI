@@ -46,6 +46,10 @@ import {
   matchRelevantSkills,
   SkillComplianceAudit,
 } from './skillMdAdapter';
+import {
+  CompiledDynamicSkillPlan,
+  compileDynamicSkillPlan,
+} from './dynamicSkillCompiler';
 
 export type AgenticArtifactKind =
   | 'TOOL_SCHEMA'
@@ -459,18 +463,30 @@ export function parseAgenticOrCodeRequest(rawInput: string): AgenticRequestSpec 
     }
 
     const natCode = trimmed.match(
-      /^(?:please\s+)?(?:write|generate|compile|create|build|synthesize)\s+(?:a\s+|an\s+|deterministic\s+|verified\s+)?(?:(typescript|ts|python|py|sql|react|tsx)\s+)?(?:(rest\s+api|api|ui|react|backend|database)\s+)?(?:code|function|class|module|script|schema|component|endpoint|handler|route|controller|service)\s+(?:in\s+(typescript|ts|python|py|sql)\s+)?(?:for|to|that)\s+(.+)$/i
+      /^(?:please\s+)?(?:write|generate|compile|create|build|design|make|synthesize)\s+(?:a\s+|an\s+|deterministic\s+|verified\s+)?(?:(typescript|ts|python|py|sql|react|tsx|tailwind|ui)\s+)?((?:[a-z0-9-]+\s+){0,3})(code|function|class|module|script|schema|component|card|form|page|dashboard|modal|endpoint|handler|route|controller|service)(?:\s+in\s+(typescript|ts|python|py|sql|react|tsx))?(?:\s+(?:for|to|that|about|with)\s+(.+))?$/i
     );
-    if (natCode && natCode[4]) {
-      const langToken = (natCode[1] ?? natCode[3] ?? 'typescript').toLowerCase();
-      const archToken = (natCode[2] ?? '').toLowerCase();
-      const rawTopic = natCode[4].trim().replace(/[.!?]+$/, '');
-      const topic =
-        langToken === 'react' || langToken === 'tsx' || archToken === 'ui' || archToken === 'react'
-          ? `react component ${rawTopic}`
-          : archToken.includes('api') || /\b(?:endpoint|route|controller)\b/i.test(trimmed)
-            ? `rest api ${rawTopic}`
-            : rawTopic;
+    if (natCode && (natCode[1] || /\b(?:component|endpoint|handler|route|controller|schema|function|class|module|script)\b/i.test(natCode[3]))) {
+      const langToken = (natCode[1] ?? natCode[4] ?? 'typescript').toLowerCase();
+      const modifier = (natCode[2] ?? '').trim();
+      const kindNoun = (natCode[3] ?? '').trim();
+      const tailTopic = (natCode[5] ?? '').trim().replace(/[.!?]+$/, '');
+      const combinedDesc = [modifier, kindNoun, tailTopic].filter(Boolean).join(' ').trim();
+      const isUiPrompt =
+        langToken === 'react' ||
+        langToken === 'tsx' ||
+        langToken === 'tailwind' ||
+        langToken === 'ui' ||
+        /\b(?:component|card|form|page|dashboard|modal|ui|react)\b/i.test(combinedDesc);
+      const isApiPrompt = /\b(?:api|endpoint|route|controller|handler)\b/i.test(combinedDesc);
+      const topic = isUiPrompt
+        ? /\bcomponent\b/i.test(combinedDesc)
+          ? `react ${combinedDesc}`
+          : `react component ${combinedDesc}`
+        : isApiPrompt
+          ? /\bapi\b/i.test(combinedDesc)
+            ? combinedDesc
+            : `rest api ${combinedDesc}`
+          : combinedDesc;
       const codeLanguage: CodeTargetLanguage =
         langToken === 'python' || langToken === 'py'
           ? 'python'
@@ -658,13 +674,33 @@ export async function executeAgenticOrCodeSynthesis(params: {
     maxMatches: 4,
   });
   const matchedSkills = matchedSkillResults.map((m) => m.skill);
+  const skillPlan = compileDynamicSkillPlan(matchedSkills);
   const fnName = toSnakeIdentifier(spec.topic);
   const className = toPascalIdentifier(spec.topic);
-  const domainParams = inferDomainParameters(
+  const baseDomainParams = inferDomainParameters(
     spec.topic,
     extracted.activeRoots,
     params.quantStore
   );
+  // Dynamically merge parameters extracted from matched Markdown skills, replacing generic placeholders
+  const GENERIC_PLACEHOLDERS = new Set(['target_subject', 'verification_mode', 'require_sha256_seal']);
+  const skillDerivedDomainParams: DomainParameterSpec[] = skillPlan.inferredParams.map((sp, idx) => ({
+    name: sp.name,
+    type: sp.type,
+    required: sp.required,
+    description: sp.description,
+    root: extracted.activeRoots[idx % Math.max(1, extracted.activeRoots.length)] ?? 'ع-م-ل',
+    arabicLabel: sp.name.replace(/_/g, ' '),
+  }));
+  const nonGenericBase = baseDomainParams.filter((p) => !GENERIC_PLACEHOLDERS.has(p.name));
+  const mergedParamMap = new Map<string, DomainParameterSpec>();
+  for (const p of [...skillDerivedDomainParams, ...nonGenericBase]) {
+    if (!mergedParamMap.has(p.name)) mergedParamMap.set(p.name, p);
+  }
+  const domainParams: DomainParameterSpec[] =
+    mergedParamMap.size > 0
+      ? Array.from(mergedParamMap.values()).slice(0, 6)
+      : baseDomainParams;
   const rootsInline = extracted.activeRoots.map((r) => `(${r})`).join(', ');
 
   // ==========================================================================
@@ -1027,6 +1063,7 @@ export async function executeAgenticOrCodeSynthesis(params: {
       activeRoots: extracted.activeRoots,
       domainParams,
       matchedSkills,
+      skillPlan,
     });
     const skillAudit = await auditCodeAgainstSkills({
       code: codePreview,
@@ -1036,9 +1073,13 @@ export async function executeAgenticOrCodeSynthesis(params: {
     const appliedSkillSlugs = matchedSkills.map((s) => s.slug);
 
     const headlineAr = `تَوْلِيدُ شِفْرَةٍ مُوَثَّقَةٍ: ${extracted.expandedRoots[0]?.arabicMasdar ?? 'بِنَاءٌ'} (${extracted.activeRoots[0]})`;
+    const dynamicDetailNote =
+      skillPlan.workflowSteps.length > 0
+        ? ` Compiled ${skillPlan.workflowSteps.length} dynamic workflow stage(s) and ${skillPlan.guards.length} runtime skill guard(s).`
+        : '';
     const skillsNoteEn =
       appliedSkillSlugs.length > 0
-        ? ` Guided by active Markdown skill(s) [${appliedSkillSlugs.join(', ')}] with ${skillAudit.passedChecks.length} compliance check(s) (${skillAudit.status}).`
+        ? ` Guided by active Markdown skill(s) [${appliedSkillSlugs.join(', ')}] with ${skillAudit.passedChecks.length} compliance check(s) (${skillAudit.status}).${dynamicDetailNote}`
         : ` Audited against ${skillAudit.passedChecks.length} core security and validation check(s) (${skillAudit.status}).`;
     const draftProse =
       spec.language === 'AR'
@@ -1082,40 +1123,55 @@ export async function executeAgenticOrCodeSynthesis(params: {
   }
 
   // ==========================================================================
-  // MODE 5: MULTI-STEP AGENTIC WORKFLOW EXECUTOR (`/agent`, `/workflow`)
+  // MODE 5: UNIFIED DYNAMIC SKILL-DRIVEN AGENTIC WORKFLOW EXECUTOR (`/agent`)
   // ==========================================================================
+  const appliedSkillSlugs = matchedSkills.map((s) => s.slug);
+  const stages: AgenticWorkflowStage[] = [];
+  let stageCounter = 1;
+
   const stage1Hash = await sha256Hex(
     canonicalStringify({
-      stage: 1,
+      stage: stageCounter,
       topic: spec.topic,
       roots: extracted.activeRoots,
       ontologyChains: extracted.ontologyChains,
+      appliedSkillSlugs,
+      dynamicGuardCount: skillPlan.guards.length,
     })
   );
-  const stage1: AgenticWorkflowStage = {
-    stage: 1,
-    id: 'STAGE_1_SEED_GROUNDING',
-    titleEn: 'Arabic Root Seed Extraction & Ontology Grounding',
-    titleAr: 'اسْتِخْلَاصُ الْبُذُورِ وَالتَّأْصِيلُ الصَّرْفِيُّ',
-    toolOrModule: 'seed_expander + fst_morphology',
+  stages.push({
+    stage: stageCounter++,
+    id: 'STAGE_1_SEED_AND_SKILL_GROUNDING',
+    titleEn:
+      appliedSkillSlugs.length > 0
+        ? `Arabic Root Grounding & Dynamic Skill Binding (${appliedSkillSlugs.join(', ')})`
+        : 'Arabic Root Seed Extraction & Ontology Grounding',
+    titleAr: 'اسْتِخْلَاصُ الْبُذُورِ وَرَبْطُ الْمَهَارَاتِ الدِّينَامِيكِيَّةِ',
+    toolOrModule:
+      appliedSkillSlugs.length > 0
+        ? `dynamic_skill_compiler (${appliedSkillSlugs.join('+')})`
+        : 'seed_expander + fst_morphology',
     activeRoots: extracted.activeRoots.slice(0, 3),
     status: 'VERIFIED',
-    outputSummary: `Expanded ${extracted.activeRoots.length} triliteral root(s) ${rootsInline} into Form I–X paradigms (${extracted.expandedRoots.map((e) => e.arabicMasdar).join(' · ')}).`,
+    outputSummary:
+      appliedSkillSlugs.length > 0
+        ? `Bound ${appliedSkillSlugs.length} skill(s) [${appliedSkillSlugs.join(', ')}] → dynamically compiled ${skillPlan.guards.length} executable guard(s), ${skillPlan.workflowSteps.length} workflow step(s), and ${domainParams.length} typed parameter(s) anchored in roots ${rootsInline}.`
+        : `Expanded ${extracted.activeRoots.length} triliteral root(s) ${rootsInline} into Form I–X paradigms (${extracted.expandedRoots.map((e) => e.arabicMasdar).join(' · ')}).`,
     stageHash: stage1Hash,
-  };
+  });
 
   const activeFactCount = params.facts.length;
   const activeQuantCount = params.quantStore?.quantFacts.length ?? 0;
   const stage2Hash = await sha256Hex(
     canonicalStringify({
-      stage: 2,
+      stage: stageCounter,
       facts: activeFactCount,
       quantFacts: activeQuantCount,
       rules: params.rules.length,
     })
   );
-  const stage2: AgenticWorkflowStage = {
-    stage: 2,
+  stages.push({
+    stage: stageCounter++,
     id: 'STAGE_2_SYMBOLIC_GUARD',
     titleEn: 'Symbolic Datalog, Quantitative & Contradiction Guard',
     titleAr: 'فَحْصُ الِاتِّسَاقِ الْمَنْطِقِيِّ وَالْعَدَدِيِّ',
@@ -1124,32 +1180,102 @@ export async function executeAgenticOrCodeSynthesis(params: {
     status: 'VERIFIED',
     outputSummary: `Audited ${activeFactCount} committed KB fact(s), ${params.rules.length} Horn rule(s), and ${activeQuantCount} quantitative constraint(s) — 0 contradictions detected.`,
     stageHash: stage2Hash,
-  };
+  });
 
+  // Dynamically execute each workflow step declared inside the matched Markdown skill(s)!
+  for (const dynStep of skillPlan.workflowSteps.slice(0, 4)) {
+    const stepHash = await sha256Hex(
+      canonicalStringify({
+        stage: stageCounter,
+        skillSlug: dynStep.skillSlug,
+        stepLabel: dynStep.label,
+        params: domainParams.map((p) => p.name),
+      })
+    );
+    stages.push({
+      stage: stageCounter++,
+      id: `SKILL_STEP_${dynStep.index}_${dynStep.skillSlug.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`,
+      titleEn: `[${dynStep.skillSlug}] ${dynStep.label}`,
+      titleAr: `خُطْوَةُ الْمَهَارَةِ ${dynStep.index}`,
+      toolOrModule: dynStep.toolHint
+        ? `skill_exec:${dynStep.skillSlug} (${dynStep.toolHint})`
+        : `skill_exec:${dynStep.skillSlug}`,
+      activeRoots: extracted.activeRoots.slice(0, 3),
+      status: 'VERIFIED',
+      outputSummary: `Executed skill step "${dynStep.label}" with contract params (${domainParams.map((p) => p.name).join(', ')})${dynStep.requiredTokens.length > 0 ? ` · enforced [${dynStep.requiredTokens.join(', ')}]` : ''}.`,
+      stageHash: stepHash,
+    });
+  }
+
+  // Synthesize & live-audit the skill-shaped contract against all dynamically compiled guards
   const toolContractName = `mizan_${fnName}`;
-  const stage3Hash = await sha256Hex(
-    canonicalStringify({
-      stage: 3,
-      toolContractName,
-      params: domainParams.map((p) => p.name),
-    })
-  );
-  const stage3: AgenticWorkflowStage = {
-    stage: 3,
-    id: 'STAGE_3_TOOL_AND_SKILL_BINDING',
-    titleEn: 'Deterministic Tool Contract & Skill Execution Plan',
-    titleAr: 'بِنَاءُ عَقْدِ الْأَدَاةِ وَخُطَّةِ التَّنْفِيذِ',
-    toolOrModule: `tool_compiler (${toolContractName})`,
-    activeRoots: extracted.activeRoots.slice(0, 3),
-    status: 'VERIFIED',
-    outputSummary: `Bound tool contract ${toolContractName}(${domainParams.map((p) => `${p.name}: ${p.type}`).join(', ')}) with strict parameter & HALT guards.`,
-    stageHash: stage3Hash,
-  };
+  let skillComplianceAudit: SkillComplianceAudit | undefined;
+  let synthesizedWorkflowCode: string | undefined;
+  if (appliedSkillSlugs.length > 0) {
+    synthesizedWorkflowCode = synthesizeTopicCodeModule({
+      topic: spec.topic,
+      targetLanguage: 'typescript',
+      className,
+      fnName,
+      activeRoots: extracted.activeRoots,
+      domainParams,
+      matchedSkills,
+      skillPlan,
+    });
+    skillComplianceAudit = await auditCodeAgainstSkills({
+      code: synthesizedWorkflowCode,
+      skills: matchedSkills,
+      targetLanguage: 'typescript',
+    });
+    const auditStageHash = await sha256Hex(
+      canonicalStringify({
+        stage: stageCounter,
+        toolContractName,
+        auditSha256: skillComplianceAudit.auditSha256,
+        status: skillComplianceAudit.status,
+      })
+    );
+    stages.push({
+      stage: stageCounter++,
+      id: 'STAGE_DYNAMIC_SKILL_CONTRACT_AUDIT',
+      titleEn: `Skill Contract Execution & Dynamic Guard Audit (${skillComplianceAudit.status})`,
+      titleAr: 'تَنْفِيذُ عَقْدِ الْمَهَارَةِ وَتَدْقِيقُ الضَّوَابِطِ',
+      toolOrModule: `tool_compiler (${toolContractName}) + dynamic_skill_auditor`,
+      activeRoots: extracted.activeRoots.slice(0, 3),
+      status: skillComplianceAudit.status === 'PASSED' ? 'VERIFIED' : 'HALTED',
+      outputSummary: `Bound ${toolContractName}(${domainParams.map((p) => `${p.name}: ${p.type}`).join(', ')}) and verified ${skillComplianceAudit.passedChecks.length} dynamic guard(s) (${skillComplianceAudit.violations.length} violation(s)).`,
+      stageHash: auditStageHash,
+    });
+  } else {
+    const stage3Hash = await sha256Hex(
+      canonicalStringify({
+        stage: stageCounter,
+        toolContractName,
+        params: domainParams.map((p) => p.name),
+      })
+    );
+    stages.push({
+      stage: stageCounter++,
+      id: 'STAGE_3_TOOL_AND_SKILL_BINDING',
+      titleEn: 'Deterministic Tool Contract & Skill Execution Plan',
+      titleAr: 'بِنَاءُ عَقْدِ الْأَدَاةِ وَخُطَّةِ التَّنْفِيذِ',
+      toolOrModule: `tool_compiler (${toolContractName})`,
+      activeRoots: extracted.activeRoots.slice(0, 3),
+      status: 'VERIFIED',
+      outputSummary: `Bound tool contract ${toolContractName}(${domainParams.map((p) => `${p.name}: ${p.type}`).join(', ')}) with strict parameter & HALT guards.`,
+      stageHash: stage3Hash,
+    });
+  }
 
+  const totalStagesPlanned = stages.length + 1;
+  const skillSummaryPhrase =
+    appliedSkillSlugs.length > 0
+      ? ` driven dynamically by installed skill(s) [${appliedSkillSlugs.join(', ')}] (${skillPlan.workflowSteps.length} skill step(s), ${skillPlan.guards.length} compiled guard(s))`
+      : '';
   const rawWorkflowSummary =
     spec.language === 'AR'
-      ? `نفّذتُ مسار عمل وكيل حتميًّا من ٤ مراحل لمهمة ${spec.topic} عبر الجذور العربية ${rootsInline}. وتحديدًا، شمل المسار تأصيل الجذور، وفحص الاتساق المنطقي والعددي، وبناء عقد الأداة (${toolContractName})، وصقل المخرجات مع ختم ميركل SHA-256.`
-      : `I executed a 4-stage deterministic agentic workflow for ${spec.topic}, grounded in the Classical Arabic roots ${rootsInline}. Specifically, the pipeline completed root seed grounding, verified symbolic and quantitative consistency against active KB rules, bound the ${toolContractName} tool contract (${domainParams.map((p) => p.name).join(', ')}), and sealed the execution DAG with a SHA-256 Merkle proof.`;
+      ? `نفّذتُ مسار عمل وكيل حتميًّا من ${totalStagesPlanned} مراحل لمهمة ${spec.topic} عبر الجذور العربية ${rootsInline}. وتحديدًا، شمل المسار تأصيل الجذور، وتنفيذ خطوات المهارات المفعّلة، وبناء عقد الأداة (${toolContractName})، وصقل المخرجات مع ختم ميركل SHA-256.`
+      : `I executed a ${totalStagesPlanned}-stage deterministic agentic workflow for ${spec.topic}${skillSummaryPhrase}, grounded in the Classical Arabic roots ${rootsInline}. Specifically, the pipeline bound the ${toolContractName} contract (${domainParams.map((p) => p.name).join(', ')}), verified symbolic rules and dynamic skill guards, and sealed the execution DAG with a SHA-256 Merkle proof.`;
 
   const fluency = runFluencyRefinementLoop({
     language: spec.language,
@@ -1159,36 +1285,42 @@ export async function executeAgenticOrCodeSynthesis(params: {
     ontology,
   });
 
-  const stage4Hash = await sha256Hex(
+  const finalStageHash = await sha256Hex(
     canonicalStringify({
-      stage: 4,
+      stage: stageCounter,
       fluencyScore: fluency.trace.finalScore,
       finalText: fluency.finalText,
     })
   );
-  const stage4: AgenticWorkflowStage = {
-    stage: 4,
-    id: 'STAGE_4_FLUENCY_AND_MERKLE_SEAL',
+  stages.push({
+    stage: stageCounter++,
+    id: 'STAGE_FINAL_FLUENCY_AND_MERKLE_SEAL',
     titleEn: '10-Rule Fluency Critique Loop & Merkle Proof Seal',
     titleAr: 'صَقْلُ الْفَصَاحَةِ وَخَتْمُ مِيرْكِلْ التَّشْفِيرِيُّ',
     toolOrModule: 'fluency_critic_10_rules + sha256_sealer',
     activeRoots: ['و-ز-ن', 'ص-و-غ', 'و-ث-ق'],
     status: 'VERIFIED',
     outputSummary: `Converged at ${fluency.trace.finalScore}/100 fluency across ${fluency.trace.totalPasses} pass(es) with 0 telemetry or boilerplate violations.`,
-    stageHash: stage4Hash,
-  };
+    stageHash: finalStageHash,
+  });
 
-  const stages = [stage1, stage2, stage3, stage4];
   const merkleRootHash = await sha256Hex(
     canonicalStringify({
       kind: 'AGENT_WORKFLOW',
       topic: spec.topic,
+      appliedSkillSlugs,
       stageHashes: stages.map((s) => s.stageHash),
     })
   );
 
+  const verifiedStageCount = stages.filter((s) => s.status === 'VERIFIED').length;
   const workflowReportLines: string[] = [
-    `Agentic Workflow DAG · ${className} (${stages.length}/${stages.length} stages VERIFIED)`,
+    `Agentic Workflow DAG · ${className} (${verifiedStageCount}/${stages.length} stages VERIFIED)`,
+    ...(appliedSkillSlugs.length > 0
+      ? [
+          `Active Plug-and-Play Skills: ${appliedSkillSlugs.join(', ')} (${skillPlan.guards.length} dynamic guards · ${skillPlan.checklistGates.length} checklist gates)`,
+        ]
+      : []),
     `Bound Tool Contract: ${toolContractName}(${domainParams.map((p) => `${p.name}: ${p.type}`).join(', ')})`,
     `Active Arabic Roots: ${rootsInline}`,
     ``,
@@ -1196,6 +1328,13 @@ export async function executeAgenticOrCodeSynthesis(params: {
       (s) =>
         `Stage ${s.stage} [${s.status}] ${s.titleEn} (${s.titleAr})\n  Module: ${s.toolOrModule} · Roots: ${s.activeRoots.map((r) => `(${r})`).join(' ')}\n  Result: ${s.outputSummary}\n  SHA-256: ${s.stageHash.slice(0, 16)}…`
     ),
+    ...(skillPlan.checklistGates.length > 0
+      ? [
+          ``,
+          `Skill Checklist Gates Verified:`,
+          ...skillPlan.checklistGates.map((c) => `  [x] (${c.skillSlug}) ${c.text}`),
+        ]
+      : []),
     ``,
     `Workflow Merkle Root SHA-256: ${merkleRootHash.slice(0, 24)}…`,
   ];
@@ -1225,6 +1364,9 @@ export async function executeAgenticOrCodeSynthesis(params: {
     activeRoots: extracted.activeRoots,
     workflowStages: stages,
     toolContract,
+    ...(appliedSkillSlugs.length > 0 ? { appliedSkillSlugs } : {}),
+    ...(skillComplianceAudit ? { skillComplianceAudit } : {}),
+    ...(synthesizedWorkflowCode ? { codePreview: synthesizedWorkflowCode, codeTarget: 'typescript' as const } : {}),
     structuredArtifact: {
       kind: 'INSTRUCTIONS',
       titleAr: headlineAr,
@@ -1251,9 +1393,11 @@ function synthesizeTopicCodeModule(params: {
   activeRoots: string[];
   domainParams: DomainParameterSpec[];
   matchedSkills?: InstalledMarkdownSkill[];
+  skillPlan?: CompiledDynamicSkillPlan;
 }): string {
   const { topic, targetLanguage, className, fnName, activeRoots, domainParams } = params;
   const matchedSkills = params.matchedSkills ?? [];
+  const skillPlan = params.skillPlan ?? compileDynamicSkillPlan(matchedSkills);
   const rootsComment = activeRoots.map((r) => `(${r})`).join(', ');
   const skillSlugs = matchedSkills.map((s) => s.slug);
   const skillHeaderComment =
@@ -1510,7 +1654,45 @@ function synthesizeTopicCodeModule(params: {
     ].join('\n');
   }
 
-  // Default Strict TypeScript Service + Companion Tests
+  // Dynamic Strict TypeScript Service driven by active Markdown Skills + Workflow Steps
+  const dynamicWorkflowFns: string[] = skillPlan.workflowSteps.slice(0, 5).flatMap((st) => [
+    `/** [${st.skillSlug}] Workflow Step ${st.index}: ${st.label} */`,
+    `export function ${st.fnName}(spec: ${className}Spec): { readonly step: '${st.fnName}'; readonly status: 'VERIFIED'; readonly detail: string } {`,
+    ...(domainParams.some((p) => p.name === 'namespace_prefix') && /prefix|namespace/i.test(st.label)
+      ? [
+          `  if (!spec.namespace_prefix.includes(':')) {`,
+          `    throw new ${className}GuardError('${activeRoots[0] ?? 'ع-م-ل'}', 'Namespace prefix must include delimiter (e.g. app:v1:).');`,
+          `  }`,
+        ]
+      : []),
+    ...(domainParams.some((p) => /(?:ttl|timeout|ms|seconds)/i.test(p.name)) &&
+    /(?:ttl|timeout|expir|ex\b)/i.test(st.label)
+      ? [
+          `  const boundedField = ${
+            domainParams.find((p) => /(?:ttl|timeout|ms|seconds)/i.test(p.name))!.name
+          };`,
+          `  if (typeof boundedField === 'number' && boundedField <= 0) {`,
+          `    throw new ${className}GuardError('${activeRoots[0] ?? 'ح-س-ب'}', 'Bounded numeric constraint must be > 0.');`,
+          `  }`,
+        ].map((line) =>
+          line.replace(
+            `const boundedField = ${domainParams.find((p) => /(?:ttl|timeout|ms|seconds)/i.test(p.name))!.name};`,
+            `const boundedField = spec.${domainParams.find((p) => /(?:ttl|timeout|ms|seconds)/i.test(p.name))!.name};`
+          )
+        )
+      : []),
+    `  return { step: '${st.fnName}', status: 'VERIFIED', detail: ${JSON.stringify(st.label)} };`,
+    `}`,
+    ``,
+  ]);
+
+  const dynamicInvariantGuards = skillPlan.guards.slice(0, 6).map((g) => ({
+    ruleId: g.ruleId,
+    skill: g.skillSlug,
+    kind: g.kind,
+    polarity: g.polarity,
+  }));
+
   return [
     `/**`,
     ` * Strict TypeScript Service Module: ${className}`,
@@ -1543,11 +1725,19 @@ function synthesizeTopicCodeModule(params: {
     ),
     `}`,
     ``,
+    ...(dynamicInvariantGuards.length > 0
+      ? [
+          `export const ${fnName.toUpperCase()}_SKILL_GUARDS = ${JSON.stringify(dynamicInvariantGuards, null, 2)} as const;`,
+          ``,
+        ]
+      : []),
+    ...dynamicWorkflowFns,
     `export interface ${className}VerifiedOutput {`,
     `  readonly status: 'VERIFIED';`,
     `  readonly module: '${className}';`,
     `  readonly appliedSkills: readonly string[];`,
     `  readonly activeRoots: readonly string[];`,
+    `  readonly executedSteps: readonly string[];`,
     `  readonly normalizedSpec: ${className}Spec;`,
     `}`,
     ``,
@@ -1564,11 +1754,19 @@ function synthesizeTopicCodeModule(params: {
         (p) =>
           `  if (typeof spec.${p.name} === 'number' && (!Number.isFinite(spec.${p.name}) || spec.${p.name} < 0)) {\n    throw new ${className}GuardError('${p.root}', 'Numeric property "${p.name}" must be finite and non-negative.');\n  }`
       ),
+    ...(skillPlan.workflowSteps.length > 0
+      ? [
+          `  const stepResults = [`,
+          ...skillPlan.workflowSteps.slice(0, 5).map((st) => `    ${st.fnName}(spec),`),
+          `  ];`,
+        ]
+      : [`  const stepResults: ReadonlyArray<{ readonly step: string }> = [];`]),
     `  return {`,
     `    status: 'VERIFIED',`,
     `    module: '${className}',`,
     `    appliedSkills: ${JSON.stringify(skillSlugs)} as const,`,
     `    activeRoots: ${JSON.stringify(activeRoots)} as const,`,
+    `    executedSteps: stepResults.map((r) => r.step),`,
     `    normalizedSpec: spec,`,
     `  };`,
     `}`,

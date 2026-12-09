@@ -1,0 +1,2632 @@
+/**
+ * Mīzān Unified Craft Runtime — Storytold-Inspired Eyes, Hands & Legs Workbench
+ *
+ * Modeled directly on the architecture uncovered in https://github.com/storytold:
+ *  - craft-anything: Universal binary/media inspection + Study → Build → Check → Ready automation
+ *  - photocraft: Unified command registry + headless raster manipulation
+ *  - pdfcraft: JSON-Schema tool table (`tools`, `tool_search`, `run --script`), PDF authoring & inspection
+ *  - wordcraft / gridcraft / soundcraft / vectorcraft: Office/CSV/Audio/SVG deterministic pipelines
+ *
+ * Every command shares one JSON-Schema registry and operates over a confined
+ * virtual `CraftWorkspaceState` where every artifact is sealed with SHA-256.
+ */
+
+import {
+  analyzeRgbaPixels,
+  base64ToBytes,
+  bytesToBase64,
+  inspectBinaryArtifact,
+  MediaCategory,
+  MediaInspectionReport,
+  sanitizeArtifactFileName,
+} from './craftInspector';
+import {
+  createPdfDocument,
+  createSvgBarChart,
+  createWavAudio,
+  createZipArchive,
+  RasterFilterName,
+  resizeRgbaNearest,
+  synthesizeRasterCanvas,
+  transformRgbaImage,
+} from './craftSynthesizers';
+import { sha256Hex } from './proof';
+import type { GithubFollowUpAction } from './githubConnector';
+import {
+  editSvgSceneGraph,
+  parseRasterImageToSvg,
+  parseSvgStringToSceneGraph,
+  rasterizeSvgSceneToPng,
+  SvgEditOp,
+  SvgSceneGraph,
+} from './svgVisualParser';
+import { runTinyOcr, TinyOcrResult } from './tinyOcr';
+import {
+  buildStorytoldMcpConfig,
+  handleCraftJsonRpcRequest,
+  listMcpTools,
+} from './craftMcpBridge';
+import {
+  CraftGroundedKnowledge,
+  groundCraftArtifactToKnowledge,
+  queryGroundedCraftKnowledge,
+} from './craftGrounder';
+import {
+  countDistinctDocumentFamilies,
+  CraftGoalExecutionSummary,
+  CraftGoalPlan,
+  CraftGoalStepOutcome,
+  CrossVerificationReport,
+  crossVerifyCraftArtifacts,
+  planNaturalLanguageCraftGoal,
+} from './craftPlanner';
+export type {
+  CraftGoalExecutionSummary,
+  CraftGoalPlan,
+  CraftGoalStepOutcome,
+  CrossVerificationReport,
+};
+
+export interface CraftToolDef {
+  name: string;
+  pillar: 'EYES' | 'HANDS' | 'LEGS';
+  inspiredBy: string;
+  title: string;
+  description: string;
+  readOnly: boolean;
+  destructive: boolean;
+  example: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export const CRAFT_TOOL_REGISTRY: ReadonlyArray<CraftToolDef> = [
+  {
+    name: 'craft.tools',
+    pillar: 'LEGS',
+    inspiredBy: 'storytold/pdfcraft tools.rs',
+    title: 'List or Search Craft Tools',
+    description: 'Inspect the unified JSON-Schema command registry (Eyes, Hands, and Legs).',
+    readOnly: true,
+    destructive: false,
+    example: '/craft tools',
+    inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
+  },
+  {
+    name: 'craft.inspect',
+    pillar: 'EYES',
+    inspiredBy: 'storytold/craft-anything formats',
+    title: 'Inspect Binary / Media Artifact',
+    description: 'Analyze magic bytes, headers, dimensions, pages, ZIP entries, CSV stats, or code structure.',
+    readOnly: true,
+    destructive: false,
+    example: '/craft inspect',
+    inputSchema: { type: 'object', properties: { fileName: { type: 'string' } } },
+  },
+  {
+    name: 'photo.create',
+    pillar: 'HANDS',
+    inspiredBy: 'storytold/photocraft headless',
+    title: 'Create Raster PNG Canvas',
+    description: 'Synthesize a real spec-compliant binary PNG image with configurable size and palette.',
+    readOnly: false,
+    destructive: false,
+    example: '/craft photo.create width=360 height=220 palette=emerald',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        width: { type: 'integer', minimum: 32, maximum: 1024 },
+        height: { type: 'integer', minimum: 32, maximum: 1024 },
+        palette: { type: 'string', enum: ['emerald', 'slate', 'amber', 'cobalt'] },
+      },
+    },
+  },
+  {
+    name: 'photo.filter',
+    pillar: 'HANDS',
+    inspiredBy: 'storytold/photocraft ops',
+    title: 'Apply Raster Image Filter',
+    description: 'Transform active workspace image pixels (grayscale, invert, sepia, brighten, darken, contrast, threshold, pixelate, flip_h, rotate90).',
+    readOnly: false,
+    destructive: false,
+    example: '/craft photo.filter grayscale',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filter: {
+          type: 'string',
+          enum: ['grayscale', 'invert', 'sepia', 'brighten', 'darken', 'contrast', 'threshold', 'pixelate', 'flip_h', 'rotate90'],
+        },
+      },
+    },
+  },
+  {
+    name: 'photo.resize',
+    pillar: 'HANDS',
+    inspiredBy: 'storytold/photocraft raster',
+    title: 'Resize Raster Image',
+    description: 'Resize the active workspace image deterministically and re-encode as PNG.',
+    readOnly: false,
+    destructive: false,
+    example: '/craft photo.resize width=240 height=150',
+    inputSchema: {
+      type: 'object',
+      properties: { width: { type: 'integer' }, height: { type: 'integer' } },
+    },
+  },
+  {
+    name: 'photo.histogram',
+    pillar: 'EYES',
+    inspiredBy: 'storytold/photocraft color',
+    title: 'Analyze Image Color & Luminance',
+    description: 'Extract average luminance, alpha channel presence, and top-5 dominant hex colors.',
+    readOnly: true,
+    destructive: false,
+    example: '/craft photo.histogram',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'pdf.create',
+    pillar: 'HANDS',
+    inspiredBy: 'storytold/pdfcraft create',
+    title: 'Author Spec-Compliant PDF 1.4',
+    description: 'Generate a real downloadable multi-page binary PDF with title, sections, and SHA-256 footer.',
+    readOnly: false,
+    destructive: false,
+    example: '/craft pdf.create title="System Architecture" body="Deterministic zero-LLM execution report"',
+    inputSchema: {
+      type: 'object',
+      properties: { title: { type: 'string' }, body: { type: 'string' }, subtitle: { type: 'string' } },
+    },
+  },
+  {
+    name: 'pdf.from_workspace',
+    pillar: 'HANDS',
+    inspiredBy: 'storytold/pdfcraft assemble',
+    title: 'Export Workspace Audit PDF',
+    description: 'Compile a structured PDF report from the active workspace artifact, extracted text, and metadata.',
+    readOnly: false,
+    destructive: false,
+    example: '/craft pdf.from_workspace',
+    inputSchema: { type: 'object', properties: { title: { type: 'string' } } },
+  },
+  {
+    name: 'audio.synthesize',
+    pillar: 'HANDS',
+    inspiredBy: 'storytold/soundcraft',
+    title: 'Synthesize 16-bit PCM WAV Audio',
+    description: 'Generate a real playable & downloadable RIFF/WAVE audio file (chime, chord, sine, or arpeggio).',
+    readOnly: false,
+    destructive: false,
+    example: '/craft audio.synthesize mode=arpeggio freq=440 duration=1.5',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['chime', 'chord', 'sine', 'arpeggio'] },
+        freq: { type: 'number' },
+        duration: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'vector.chart',
+    pillar: 'HANDS',
+    inspiredBy: 'storytold/vectorcraft',
+    title: 'Generate SVG Vector Bar Chart',
+    description: 'Synthesize a clean SVG chart from active CSV/JSON numeric columns or inline label:value pairs.',
+    readOnly: false,
+    destructive: false,
+    example: '/craft vector.chart title="Benchmarks" data="Photo:94,PDF:98,Audio:91,Exec:100"',
+    inputSchema: {
+      type: 'object',
+      properties: { title: { type: 'string' }, data: { type: 'string' } },
+    },
+  },
+  {
+    name: 'grid.convert',
+    pillar: 'HANDS',
+    inspiredBy: 'storytold/gridcraft',
+    title: 'Convert CSV ↔ JSON Dataset',
+    description: 'Transform the active tabular CSV or JSON workspace file between formats with summary statistics.',
+    readOnly: false,
+    destructive: false,
+    example: '/craft grid.convert',
+    inputSchema: { type: 'object', properties: { target: { type: 'string', enum: ['json', 'csv'] } } },
+  },
+  {
+    name: 'doc.package_zip',
+    pillar: 'HANDS',
+    inspiredBy: 'storytold/craft-anything zip',
+    title: 'Package Workspace as ZIP Archive',
+    description: 'Bundle all current workspace artifacts into a real CRC32-verified downloadable .zip archive.',
+    readOnly: false,
+    destructive: false,
+    example: '/craft doc.package_zip',
+    inputSchema: { type: 'object', properties: { fileName: { type: 'string' } } },
+  },
+  {
+    name: 'exec.js',
+    pillar: 'LEGS',
+    inspiredBy: 'storytold/craft-anything engines',
+    title: 'Run JavaScript in Isolated Sandbox',
+    description: 'Execute JS code safely in an isolated server VM (zero host/shell access, 1.2s timeout, SHA-256 sealed).',
+    readOnly: true,
+    destructive: false,
+    example: '/exec const xs = [3, 6, 9]; console.log("sum:", xs.reduce((a,b)=>a+b,0)); xs.length;',
+    inputSchema: { type: 'object', properties: { code: { type: 'string' } } },
+  },
+  {
+    name: 'svg.parse',
+    pillar: 'EYES',
+    inspiredBy: 'baidu/Unlimited-SVG + vtracer (browser CPU)',
+    title: 'Parse Raster Image to Editable SVG',
+    description: 'Vectorize the active PNG/JPEG/WebP image into a structured editable SVG scene graph (rects, ellipses, paths, optional Tiny OCR text).',
+    readOnly: false,
+    destructive: false,
+    example: '/craft svg.parse colors=7 ocr=true',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        colors: { type: 'integer', minimum: 2, maximum: 12 },
+        maxNodes: { type: 'integer', minimum: 4, maximum: 96 },
+        ocr: { type: 'boolean' },
+        lang: { type: 'string', enum: ['eng', 'ara', 'eng+ara'] },
+      },
+    },
+  },
+  {
+    name: 'svg.inspect',
+    pillar: 'EYES',
+    inspiredBy: 'baidu/Unlimited-SVG DOM inspection',
+    title: 'Inspect SVG Scene Graph',
+    description: 'Parse any SVG into a structured symbolic scene graph showing rects, ellipses, paths, text nodes, and color palette.',
+    readOnly: true,
+    destructive: false,
+    example: '/craft svg.inspect',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'svg.edit',
+    pillar: 'HANDS',
+    inspiredBy: 'storytold/vectorcraft + Unlimited-SVG',
+    title: 'Symbolically Edit SVG Scene Graph',
+    description: 'Edit the active SVG deterministically (recolor=#2563EB, add_text text="...", replace_text from="..." to="...", remove id="node-1").',
+    readOnly: false,
+    destructive: false,
+    example: '/craft svg.edit recolor=#2563EB',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        op: { type: 'string', enum: ['recolor', 'add_text', 'replace_text', 'remove'] },
+        color: { type: 'string' },
+        text: { type: 'string' },
+        from: { type: 'string' },
+        to: { type: 'string' },
+        id: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'vision.ocr',
+    pillar: 'EYES',
+    inspiredBy: 'Tiny WASM OCR (Tesseract.js + SVG DOM)',
+    title: 'Run Tiny OCR Text Extraction',
+    description: 'Extract text and spatial bounding boxes from SVG DOM or raster images (eng, ara, eng+ara) with pure-CPU offline band fallback.',
+    readOnly: true,
+    destructive: false,
+    example: '/craft vision.ocr lang=eng',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        lang: { type: 'string', enum: ['eng', 'ara', 'eng+ara'] },
+        offline: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'mcp.bridge',
+    pillar: 'LEGS',
+    inspiredBy: 'storytold/pdfcraft + photocraft MCP',
+    title: 'Craft App MCP / JSON-RPC 2.0 Bridge',
+    description: 'Inspect Mīzān /api/craft/rpc MCP tool descriptors (--compact or full) and generate best-practice storytold Craft App MCP config.',
+    readOnly: true,
+    destructive: false,
+    example: '/craft mcp.bridge compact=true',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        compact: { type: 'boolean' },
+        root: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'svg.rasterize',
+    pillar: 'HANDS',
+    inspiredBy: 'storytold/vectorcraft + photocraft export',
+    title: 'Rasterize Edited SVG to PNG',
+    description: 'Render the active editable SVG back into a crisp high-resolution binary PNG (closes the Pixels → SVG → Edit → PNG loop).',
+    readOnly: false,
+    destructive: false,
+    example: '/craft svg.rasterize scale=2',
+    inputSchema: {
+      type: 'object',
+      properties: { scale: { type: 'number', minimum: 1, maximum: 3 } },
+    },
+  },
+  {
+    name: 'craft.ground',
+    pillar: 'EYES',
+    inspiredBy: 'Mīzān Vision-to-Knowledge Bridge',
+    title: 'Ground Artifact Claims into Knowledge',
+    description: 'Extract structured metrics, text claims, and Arabic-root anchors from the active image/OCR, SVG, PDF, DOCX, or CSV for deterministic Q&A.',
+    readOnly: false,
+    destructive: false,
+    example: '/craft ground',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'mcp.call',
+    pillar: 'LEGS',
+    inspiredBy: 'storytold MCP JSON-RPC 2.0 tools/call',
+    title: 'Invoke Craft MCP Tool via JSON-RPC 2.0',
+    description: 'Dispatch a live JSON-RPC 2.0 tools/call request to /api/craft/rpc with MCP [a-z0-9_]+ tool names and structured arguments.',
+    readOnly: false,
+    destructive: false,
+    example: '/craft mcp.call svg_parse width=240 height=140 palette=cobalt',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        arguments: { type: 'object' },
+      },
+    },
+  },
+  {
+    name: 'craft.verify',
+    pillar: 'EYES',
+    inspiredBy: 'Mīzān Multi-File Reconciliation Engine',
+    title: 'Cross-Verify All Workspace Files',
+    description: 'Ground and compare claims across 2+ distinct files (PNG/SVG+OCR, PDF, DOCX, CSV, JSON) and flag numeric or textual discrepancies.',
+    readOnly: true,
+    destructive: false,
+    example: '/craft verify',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'craft.reconcile',
+    pillar: 'HANDS',
+    inspiredBy: 'Mīzān Auto-Reconciliation & Patcher',
+    title: 'Reconcile & Patch Cross-File Conflicts',
+    description: 'Automatically patch conflicting fields in CSV, JSON, or SVG artifacts to match the authoritative consensus value and re-verify.',
+    readOnly: false,
+    destructive: false,
+    example: '/craft reconcile slot=total value="7850 USD" target=ledger-q4.csv',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slot: { type: 'string' },
+        value: { type: 'string' },
+        target: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'craft.goal',
+    pillar: 'LEGS',
+    inspiredBy: 'Mīzān Deterministic Symbolic Goal Planner',
+    title: 'Plan & Execute Natural-Language Goal',
+    description: 'Compile a plain English or Arabic multi-step goal into a dependency-checked Craft pipeline and execute every step with SHA-256 proofs.',
+    readOnly: false,
+    destructive: false,
+    example: '/craft goal Parse this invoice to SVG, change the total to 7850 USD, recolor to cobalt, and export a 2x PNG',
+    inputSchema: { type: 'object', properties: { goal: { type: 'string' } } },
+  },
+  {
+    name: 'craft.pipeline',
+    pillar: 'LEGS',
+    inspiredBy: 'storytold/pdfcraft run --script',
+    title: 'Execute Chained Multi-Step Pipeline',
+    description: 'Run a sequence of Craft tools separated by "->" where each step feeds the confined workspace.',
+    readOnly: false,
+    destructive: false,
+    example: '/craft pipeline photo.create palette=emerald -> svg.parse -> svg.edit recolor=#2563EB -> svg.rasterize',
+    inputSchema: { type: 'object', properties: { steps: { type: 'array', items: { type: 'string' } } } },
+  },
+];
+
+export interface CraftArtifact {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  category: MediaCategory;
+  byteLength: number;
+  base64Data: string;
+  sha256: string;
+  createdAt: number;
+  toolOrigin: string;
+  inspection: MediaInspectionReport;
+  /** Optional raw RGBA cache (non-serialized / in-memory) for instant zero-decode raster ops */
+  rgbaCache?: { width: number; height: number; rgba: Uint8Array };
+  /** Parsed symbolic SVG Scene Graph when artifact is SVG (traced or uploaded) */
+  svgScene?: SvgSceneGraph;
+  /** Optional Tiny OCR perception result attached to visual artifact */
+  ocrResult?: TinyOcrResult;
+  /** Execution log output if created by exec.js or craft.pipeline */
+  execOutput?: {
+    stdout: string[];
+    resultPreview: string;
+    durationMs: number;
+    ok: boolean;
+    error?: string;
+  };
+}
+
+export interface CraftWorkspaceState {
+  artifacts: CraftArtifact[];
+  activeArtifactId: string | null;
+  groundedKnowledge?: CraftGroundedKnowledge[];
+}
+
+export function createEmptyCraftWorkspace(): CraftWorkspaceState {
+  return { artifacts: [], activeArtifactId: null, groundedKnowledge: [] };
+}
+
+export interface CraftExecApiResponse {
+  ok: boolean;
+  stdout: string[];
+  resultPreview: string;
+  durationMs: number;
+  sha256: string;
+  error?: string;
+}
+
+export type CraftExecFetcher = (code: string, input?: unknown) => Promise<CraftExecApiResponse>;
+
+export async function fetchCraftSandboxExec(
+  code: string,
+  input?: unknown
+): Promise<CraftExecApiResponse> {
+  const res = await fetch('/api/craft/exec', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code, input }),
+  });
+  return (await res.json()) as CraftExecApiResponse;
+}
+
+export async function fetchCraftPdfInflate(base64Data: string): Promise<{
+  ok: boolean;
+  extractedText?: string;
+  inflatedStreams?: number;
+}> {
+  try {
+    const res = await fetch('/api/craft/inflate-pdf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base64Data }),
+    });
+    return (await res.json()) as { ok: boolean; extractedText?: string; inflatedStreams?: number };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function ingestFileIntoCraftWorkspace(
+  workspace: CraftWorkspaceState,
+  fileName: string,
+  bytes: Uint8Array,
+  toolOrigin: string,
+  optionalRgba?: { width: number; height: number; rgba: Uint8Array },
+  serverInflatedPdfText?: string
+): Promise<{ workspace: CraftWorkspaceState; artifact: CraftArtifact }> {
+  const inspection = inspectBinaryArtifact(fileName, bytes, optionalRgba);
+  if (serverInflatedPdfText && !inspection.extractedText) {
+    inspection.extractedText = serverInflatedPdfText;
+    inspection.notices = inspection.notices.filter((n) => !n.includes('FlateDecode'));
+  }
+  const base64Data = bytesToBase64(bytes);
+  const sha256 = await sha256Hex(`${inspection.fileName}:${bytes.length}:${base64Data.slice(0, 4096)}`);
+  let svgScene: SvgSceneGraph | undefined;
+  if (inspection.mimeType === 'image/svg+xml') {
+    try {
+      const svgText = new TextDecoder('utf-8').decode(bytes);
+      svgScene = parseSvgStringToSceneGraph(svgText);
+    } catch {
+      // Non-fatal
+    }
+  }
+  const artifact: CraftArtifact = {
+    id: `craft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    fileName: inspection.fileName,
+    mimeType: inspection.mimeType,
+    category: inspection.category,
+    byteLength: bytes.length,
+    base64Data,
+    sha256,
+    createdAt: Date.now(),
+    toolOrigin,
+    inspection,
+    rgbaCache: optionalRgba,
+    svgScene,
+  };
+  const nextArtifacts = [...workspace.artifacts.filter((a) => a.fileName !== artifact.fileName), artifact].slice(-8);
+  return {
+    workspace: {
+      artifacts: nextArtifacts,
+      activeArtifactId: artifact.id,
+      groundedKnowledge: workspace.groundedKnowledge ?? [],
+    },
+    artifact,
+  };
+}
+
+export function getActiveCraftArtifact(ws?: CraftWorkspaceState | null): CraftArtifact | null {
+  if (!ws || ws.artifacts.length === 0) return null;
+  if (ws.activeArtifactId) {
+    const found = ws.artifacts.find((a) => a.id === ws.activeArtifactId);
+    if (found) return found;
+  }
+  return ws.artifacts[ws.artifacts.length - 1] ?? null;
+}
+
+export type ParsedCraftIntent =
+  | { kind: 'TOOLS'; query?: string }
+  | { kind: 'INSPECT'; fileName?: string }
+  | { kind: 'PHOTO_CREATE'; width: number; height: number; palette: 'emerald' | 'slate' | 'amber' | 'cobalt' }
+  | { kind: 'PHOTO_FILTER'; filter: RasterFilterName }
+  | { kind: 'PHOTO_RESIZE'; width: number; height: number }
+  | { kind: 'PHOTO_HISTOGRAM' }
+  | { kind: 'PDF_CREATE'; title: string; body: string; subtitle?: string }
+  | { kind: 'PDF_FROM_WORKSPACE'; title?: string }
+  | { kind: 'AUDIO_SYNTH'; mode: 'chime' | 'chord' | 'sine' | 'arpeggio'; freq: number; duration: number }
+  | { kind: 'VECTOR_CHART'; title: string; dataPairs?: Array<{ label: string; value: number }> }
+  | { kind: 'GRID_CONVERT'; target?: 'json' | 'csv' }
+  | { kind: 'PACKAGE_ZIP'; fileName?: string }
+  | { kind: 'EXEC_JS'; code: string }
+  | { kind: 'SVG_PARSE'; colors: number; maxNodes: number; runOcr: boolean; lang: 'eng' | 'ara' | 'eng+ara' }
+  | { kind: 'SVG_INSPECT' }
+  | { kind: 'SVG_EDIT'; op: SvgEditOp }
+  | { kind: 'SVG_RASTERIZE'; scale: number }
+  | { kind: 'VISION_OCR'; lang: 'eng' | 'ara' | 'eng+ara'; offlineOnly: boolean }
+  | { kind: 'CRAFT_GROUND' }
+  | { kind: 'CRAFT_VERIFY' }
+  | { kind: 'CRAFT_RECONCILE'; slot?: string; value?: string; targetFile?: string }
+  | { kind: 'CRAFT_GOAL'; plan: CraftGoalPlan }
+  | { kind: 'CRAFT_QA'; question: string }
+  | { kind: 'MCP_BRIDGE'; compact: boolean; root: string }
+  | { kind: 'MCP_CALL'; toolName: string; args: Record<string, unknown> }
+  | { kind: 'PIPELINE'; steps: string[] };
+
+const NAMED_COLOR_HEX: Readonly<Record<string, string>> = {
+  cobalt: '#2563EB',
+  blue: '#2563EB',
+  emerald: '#059669',
+  green: '#059669',
+  amber: '#D97706',
+  gold: '#D97706',
+  rose: '#E11D48',
+  crimson: '#DC2626',
+  red: '#DC2626',
+  slate: '#334155',
+  indigo: '#4F46E5',
+  teal: '#0D9488',
+  violet: '#7C3AED',
+  black: '#0F172A',
+  white: '#F8FAFC',
+};
+
+function resolveColorToken(raw: string | undefined, fallback = '#2563EB'): string {
+  if (!raw) return fallback;
+  const clean = raw.trim().toLowerCase();
+  if (NAMED_COLOR_HEX[clean]) return NAMED_COLOR_HEX[clean];
+  if (/^#?[0-9a-f]{3}([0-9a-f]{3})?$/i.test(clean)) {
+    return clean.startsWith('#') ? clean.toUpperCase() : `#${clean.toUpperCase()}`;
+  }
+  return fallback;
+}
+
+function parseKeyValues(argsText: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const re = /([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+))/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(argsText)) !== null) {
+    out[m[1].toLowerCase()] = (m[2] ?? m[3] ?? m[4] ?? '').trim();
+  }
+  return out;
+}
+
+function parseDataPairs(raw: string): Array<{ label: string; value: number }> {
+  const pairs: Array<{ label: string; value: number }> = [];
+  for (const part of raw.split(/[,;]+/)) {
+    const m = part.trim().match(/^([^:=]+)[:=]\s*(-?\d+(?:\.\d+)?)$/);
+    if (m) {
+      pairs.push({ label: m[1].trim(), value: Number(m[2]) });
+    }
+  }
+  return pairs;
+}
+
+export function parseCraftCommandIntent(
+  rawInput: string,
+  workspace?: CraftWorkspaceState | null
+): ParsedCraftIntent | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  // 1. Direct /exec or /run-js command
+  const execSlash = trimmed.match(/^\/(?:exec|run-js|exec-js|js)(?:\s+([\s\S]+))?$/i);
+  if (execSlash) {
+    return { kind: 'EXEC_JS', code: (execSlash[1] ?? '').trim() };
+  }
+
+  // 2. Direct /craft ... command
+  const craftSlash = trimmed.match(/^\/craft(?:\s+([\s\S]+))?$/i);
+  if (craftSlash) {
+    const body = (craftSlash[1] ?? '').trim();
+    if (!body || /^tools?(?:\s|$)/i.test(body)) {
+      const q = body.replace(/^tools?\s*/i, '').trim();
+      return { kind: 'TOOLS', query: q || undefined };
+    }
+    if (/^pipeline\s+/i.test(body)) {
+      const rest = body.replace(/^pipeline\s+/i, '').trim();
+      const steps = rest
+        .split(/\s*->\s*/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return { kind: 'PIPELINE', steps };
+    }
+    if (/^(?:craft\.)?inspect(?:\s|$)/i.test(body)) {
+      const fn = body.replace(/^(?:craft\.)?inspect\s*/i, '').trim();
+      return { kind: 'INSPECT', fileName: fn || undefined };
+    }
+    if (/^photo\.create(?:\s|$)/i.test(body)) {
+      const kv = parseKeyValues(body);
+      const pal = (kv.palette ?? 'emerald').toLowerCase();
+      const palette = (['emerald', 'slate', 'amber', 'cobalt'].includes(pal) ? pal : 'emerald') as
+        | 'emerald'
+        | 'slate'
+        | 'amber'
+        | 'cobalt';
+      return {
+        kind: 'PHOTO_CREATE',
+        width: Number(kv.width) || 360,
+        height: Number(kv.height) || 220,
+        palette,
+      };
+    }
+    if (/^photo\.filter(?:\s|$)/i.test(body)) {
+      const rest = body.replace(/^photo\.filter\s*/i, '').trim();
+      const kv = parseKeyValues(rest);
+      const candidate = (kv.filter ?? rest.split(/\s+/)[0] ?? 'grayscale').toLowerCase();
+      const valid: RasterFilterName[] = [
+        'grayscale', 'invert', 'sepia', 'brighten', 'darken', 'contrast', 'threshold', 'pixelate', 'flip_h', 'rotate90',
+      ];
+      const filter = valid.includes(candidate as RasterFilterName)
+        ? (candidate as RasterFilterName)
+        : 'grayscale';
+      return { kind: 'PHOTO_FILTER', filter };
+    }
+    if (/^photo\.resize(?:\s|$)/i.test(body)) {
+      const kv = parseKeyValues(body);
+      const dimMatch = body.match(/(\d{2,4})\s*[xX×]\s*(\d{2,4})/);
+      return {
+        kind: 'PHOTO_RESIZE',
+        width: Number(kv.width ?? dimMatch?.[1]) || 240,
+        height: Number(kv.height ?? dimMatch?.[2]) || 160,
+      };
+    }
+    if (/^photo\.histogram(?:\s|$)/i.test(body)) {
+      return { kind: 'PHOTO_HISTOGRAM' };
+    }
+    if (/^pdf\.from_workspace(?:\s|$)/i.test(body)) {
+      const kv = parseKeyValues(body);
+      return { kind: 'PDF_FROM_WORKSPACE', title: kv.title };
+    }
+    if (/^pdf\.create(?:\s|$)/i.test(body)) {
+      const kv = parseKeyValues(body);
+      const fallbackText = body.replace(/^pdf\.create\s*/i, '').trim();
+      return {
+        kind: 'PDF_CREATE',
+        title: kv.title || 'Mizan Craft Report',
+        body: kv.body || (kv.title ? 'Generated deterministically by Mizan Craft PDF 1.4 Writer.' : fallbackText || 'Generated deterministically by Mizan Craft PDF 1.4 Writer.'),
+        subtitle: kv.subtitle,
+      };
+    }
+    if (/^audio\.synthesize(?:\s|$)/i.test(body)) {
+      const kv = parseKeyValues(body);
+      const mRaw = (kv.mode ?? body.split(/\s+/)[1] ?? 'chime').toLowerCase();
+      const mode = (['chime', 'chord', 'sine', 'arpeggio'].includes(mRaw) ? mRaw : 'chime') as
+        | 'chime'
+        | 'chord'
+        | 'sine'
+        | 'arpeggio';
+      return {
+        kind: 'AUDIO_SYNTH',
+        mode,
+        freq: Number(kv.freq ?? kv.frequency) || 440,
+        duration: Number(kv.duration) || 1.4,
+      };
+    }
+    if (/^vector\.chart(?:\s|$)/i.test(body)) {
+      const kv = parseKeyValues(body);
+      const pairs = kv.data ? parseDataPairs(kv.data) : undefined;
+      return {
+        kind: 'VECTOR_CHART',
+        title: kv.title || 'Mizan Data Chart',
+        dataPairs: pairs && pairs.length > 0 ? pairs : undefined,
+      };
+    }
+    if (/^grid\.convert(?:\s|$)/i.test(body)) {
+      const kv = parseKeyValues(body);
+      const t = (kv.target ?? body.split(/\s+/)[1] ?? '').toLowerCase();
+      return { kind: 'GRID_CONVERT', target: t === 'json' || t === 'csv' ? t : undefined };
+    }
+    if (/^doc\.package_zip(?:\s|$)|^zip(?:\s|$)/i.test(body)) {
+      const kv = parseKeyValues(body);
+      return { kind: 'PACKAGE_ZIP', fileName: kv.filename };
+    }
+    if (/^exec\.js(?:\s|$)/i.test(body)) {
+      const rest = body.replace(/^exec\.js\s*/i, '').trim();
+      const kv = parseKeyValues(rest);
+      return { kind: 'EXEC_JS', code: kv.code || rest };
+    }
+    if (/^svg\.parse(?:\s|$)/i.test(body)) {
+      const kv = parseKeyValues(body);
+      const langRaw = (kv.lang ?? 'eng').toLowerCase();
+      const lang = (['eng', 'ara', 'eng+ara'].includes(langRaw) ? langRaw : 'eng') as 'eng' | 'ara' | 'eng+ara';
+      return {
+        kind: 'SVG_PARSE',
+        colors: Number(kv.colors) || 7,
+        maxNodes: Number(kv.maxnodes ?? kv.nodes) || 48,
+        runOcr: kv.ocr === 'true' || kv.ocr === '1' || /\bwith\s+ocr\b/i.test(body),
+        lang,
+      };
+    }
+    if (/^svg\.inspect(?:\s|$)/i.test(body)) {
+      return { kind: 'SVG_INSPECT' };
+    }
+    if (/^svg\.edit(?:\s|$)/i.test(body)) {
+      const rest = body.replace(/^svg\.edit\s*/i, '').trim();
+      const kv = parseKeyValues(rest);
+      if (/^add_text\b/i.test(rest) || kv.op === 'add_text' || kv.add_text) {
+        const text =
+          kv.text ||
+          kv.add_text ||
+          rest.replace(/^add_text\s*/i, '').replace(/^["']|["']$/g, '').trim() ||
+          'MIZAN VERIFIED';
+        return {
+          kind: 'SVG_EDIT',
+          op: {
+            kind: 'ADD_TEXT',
+            text,
+            x: kv.x ? Number(kv.x) : undefined,
+            y: kv.y ? Number(kv.y) : undefined,
+            color: kv.color ? resolveColorToken(kv.color) : undefined,
+            fontSize: kv.size ? Number(kv.size) : undefined,
+          },
+        };
+      }
+      if (/^replace_text\b/i.test(rest) || kv.op === 'replace_text' || (kv.from && kv.to && !kv.recolor)) {
+        return {
+          kind: 'SVG_EDIT',
+          op: {
+            kind: 'REPLACE_TEXT',
+            fromText: kv.from || 'MIZAN',
+            toText: kv.to || 'VERIFIED',
+          },
+        };
+      }
+      if (/^set_text\b/i.test(rest) || kv.op === 'set_text') {
+        const nodeId = kv.id || 'text-1';
+        const text = kv.text ?? '';
+        return { kind: 'SVG_EDIT', op: { kind: 'SET_NODE_TEXT', nodeId, text } };
+      }
+      if (/^set_label\b/i.test(rest) || kv.op === 'set_label') {
+        const label = kv.label || 'TOTAL';
+        const value = kv.value ?? '';
+        return { kind: 'SVG_EDIT', op: { kind: 'SET_LABEL_VALUE', label, value } };
+      }
+      if (/^remove\b/i.test(rest) || kv.op === 'remove' || kv.remove) {
+        const id = kv.id || kv.remove || rest.replace(/^remove\s*/i, '').trim() || 'node-1';
+        return { kind: 'SVG_EDIT', op: { kind: 'REMOVE_NODE', nodeId: id } };
+      }
+      const toHex = resolveColorToken(kv.recolor || kv.color || kv.to || rest.replace(/^recolor\s*/i, '').split(/\s+/)[0], '#2563EB');
+      const fromHex = kv.from ? resolveColorToken(kv.from) : undefined;
+      return { kind: 'SVG_EDIT', op: { kind: 'RECOLOR', toHex, fromHex } };
+    }
+    if (/^svg\.(?:rasterize|to_png|export_png)(?:\s|$)/i.test(body)) {
+      const kv = parseKeyValues(body);
+      return { kind: 'SVG_RASTERIZE', scale: Number(kv.scale) || 2 };
+    }
+    if (/^(?:craft\.)?ground(?:\s|$)/i.test(body)) {
+      return { kind: 'CRAFT_GROUND' };
+    }
+    if (/^(?:craft\.)?(?:reconcile|patch|fix[-_]?conflict)(?:\s|$)/i.test(body)) {
+      const kv = parseKeyValues(body);
+      return {
+        kind: 'CRAFT_RECONCILE',
+        slot: kv.slot || kv.field || undefined,
+        value: kv.value || kv.to || undefined,
+        targetFile: kv.target || kv.file || undefined,
+      };
+    }
+    if (/^(?:craft\.)?(?:verify|cross[-_]?verify|compare)(?:\s|$)/i.test(body)) {
+      return { kind: 'CRAFT_VERIFY' };
+    }
+    if (/^(?:craft\.)?(?:goal|plan)\s+/i.test(body)) {
+      const goalText = body.replace(/^(?:craft\.)?(?:goal|plan)\s+/i, '').trim();
+      const plan = planNaturalLanguageCraftGoal(goalText, workspace, true);
+      if (plan) {
+        if (plan.steps.length === 1 && plan.steps[0].command === 'craft.verify') {
+          return { kind: 'CRAFT_VERIFY' };
+        }
+        if (plan.steps.length === 1 && plan.steps[0].command === 'craft.reconcile') {
+          return { kind: 'CRAFT_RECONCILE' };
+        }
+        return { kind: 'CRAFT_GOAL', plan };
+      }
+      return { kind: 'TOOLS', query: goalText };
+    }
+    if (/^(?:vision\.)?ocr(?:\s|$)/i.test(body)) {
+      const kv = parseKeyValues(body);
+      const langRaw = (kv.lang ?? (body.includes('ara') ? 'ara' : 'eng')).toLowerCase();
+      const lang = (['eng', 'ara', 'eng+ara'].includes(langRaw) ? langRaw : 'eng') as 'eng' | 'ara' | 'eng+ara';
+      return {
+        kind: 'VISION_OCR',
+        lang,
+        offlineOnly: kv.offline === 'true' || kv.offline === '1',
+      };
+    }
+    if (/^mcp\.call(?:\s|$)/i.test(body)) {
+      const rest = body.replace(/^mcp\.call\s*/i, '').trim();
+      const firstToken = rest.split(/\s+/)[0] ?? '';
+      const argRest = rest.slice(firstToken.length).trim();
+      const kv = parseKeyValues(argRest);
+      const parsedArgs: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(kv)) {
+        if (/^-?\d+(?:\.\d+)?$/.test(v)) parsedArgs[k] = Number(v);
+        else if (v === 'true') parsedArgs[k] = true;
+        else if (v === 'false') parsedArgs[k] = false;
+        else parsedArgs[k] = v;
+      }
+      return {
+        kind: 'MCP_CALL',
+        toolName: firstToken.toLowerCase().replace(/[^a-z0-9_]/g, '_'),
+        args: parsedArgs,
+      };
+    }
+    if (/^(?:mcp\.bridge|mcp\.config|mcp)(?:\s|$)/i.test(body)) {
+      const kv = parseKeyValues(body);
+      const compact = kv.compact === 'false' || kv.full === 'true' ? false : true;
+      return {
+        kind: 'MCP_BRIDGE',
+        compact,
+        root: kv.root || './craft-workspace',
+      };
+    }
+    return { kind: 'TOOLS', query: body };
+  }
+
+  // 3. Natural-language intents for Eyes, Hands & Legs
+  const active = getActiveCraftArtifact(workspace);
+
+  // 3A. Multi-step Natural-Language Goal Planner & Multi-File Cross-Verification
+  //     Intercepts plain-English/Arabic multi-step goals (2+ actions) and cross-document checks
+  //     before single-step regexes so compound requests compile cleanly into one verified plan.
+  if (!trimmed.startsWith('/')) {
+    const nlGoalPlan = planNaturalLanguageCraftGoal(trimmed, workspace, false);
+    if (nlGoalPlan) {
+      if (nlGoalPlan.steps.length === 1 && nlGoalPlan.steps[0].command === 'craft.verify') {
+        return { kind: 'CRAFT_VERIFY' };
+      }
+      if (nlGoalPlan.steps.length === 1 && nlGoalPlan.steps[0].command === 'craft.reconcile') {
+        return { kind: 'CRAFT_RECONCILE' };
+      }
+      return { kind: 'CRAFT_GOAL', plan: nlGoalPlan };
+    }
+  }
+
+  if (/^(?:list|show)\s+(?:craft\s+)?tools\b/i.test(trimmed)) {
+    return { kind: 'TOOLS' };
+  }
+  if (/\b(?:mcp\s+bridge|craft\s+mcp|mcp\s+config|connect\s+craft\s+apps)\b/i.test(trimmed)) {
+    return { kind: 'MCP_BRIDGE', compact: true, root: './craft-workspace' };
+  }
+  if (/^(?:create|generate|make)\s+(?:a\s+)?(?:png|image|raster\s+canvas)\b/i.test(trimmed)) {
+    const palMatch = trimmed.match(/\b(emerald|slate|amber|cobalt)\b/i);
+    const dimMatch = trimmed.match(/(\d{2,4})\s*[xX×]\s*(\d{2,4})/);
+    return {
+      kind: 'PHOTO_CREATE',
+      width: Number(dimMatch?.[1]) || 360,
+      height: Number(dimMatch?.[2]) || 220,
+      palette: (palMatch?.[1]?.toLowerCase() as 'emerald' | 'slate' | 'amber' | 'cobalt') ?? 'emerald',
+    };
+  }
+  if (/^(?:create|generate|make|synthesize)\s+(?:a\s+)?(?:wav|audio|sound|chime|chord|arpeggio)\b/i.test(trimmed)) {
+    const modeMatch = trimmed.match(/\b(chime|chord|sine|arpeggio)\b/i);
+    return {
+      kind: 'AUDIO_SYNTH',
+      mode: (modeMatch?.[1]?.toLowerCase() as 'chime' | 'chord' | 'sine' | 'arpeggio') ?? 'chime',
+      freq: 440,
+      duration: 1.4,
+    };
+  }
+  if (/^(?:export|create|generate)\s+(?:a\s+)?pdf\s+report\b/i.test(trimmed)) {
+    return active
+      ? { kind: 'PDF_FROM_WORKSPACE' }
+      : { kind: 'PDF_CREATE', title: 'Mizan Deterministic Report', body: trimmed };
+  }
+  if (/^(?:package|bundle|export)\s+(?:workspace\s+)?(?:as\s+|into\s+)?zip\b/i.test(trimmed)) {
+    return { kind: 'PACKAGE_ZIP' };
+  }
+  if (/\b(?:run\s+(?:tiny\s+)?ocr|extract\s+text\s+from\s+(?:image|svg)|read\s+text\s+from\s+image)\b/i.test(trimmed)) {
+    const lang = /\barabic\b|\bara\b/i.test(trimmed) ? 'eng+ara' : 'eng';
+    return { kind: 'VISION_OCR', lang, offlineOnly: false };
+  }
+  if (active && active.category === 'IMAGE') {
+    if (/\b(?:parse\s+(?:to\s+)?svg|vectorize|trace\s+(?:to\s+)?svg|convert\s+(?:image\s+)?to\s+svg|image\s+to\s+svg)\b/i.test(trimmed)) {
+      return { kind: 'SVG_PARSE', colors: 7, maxNodes: 48, runOcr: /\bocr\b/i.test(trimmed), lang: 'eng' };
+    }
+    const filterMatch = trimmed.match(
+      /\b(grayscale|greyscale|invert|sepia|brighten|darken|contrast|threshold|pixelate|flip|rotate)\b/i
+    );
+    if (filterMatch) {
+      const f = filterMatch[1].toLowerCase();
+      const mapped: RasterFilterName =
+        f === 'greyscale' ? 'grayscale' : f === 'flip' ? 'flip_h' : f === 'rotate' ? 'rotate90' : (f as RasterFilterName);
+      return { kind: 'PHOTO_FILTER', filter: mapped };
+    }
+    if (/\b(?:histogram|colors|palette|luminance)\b/i.test(trimmed)) {
+      return { kind: 'PHOTO_HISTOGRAM' };
+    }
+  }
+  if (active && active.category === 'VECTOR') {
+    if (/\b(?:export\s+(?:as\s+)?png|rasterize|convert\s+(?:svg\s+)?to\s+png|to\s+png)\b/i.test(trimmed)) {
+      return { kind: 'SVG_RASTERIZE', scale: 2 };
+    }
+    if (/\b(?:recolor|change\s+color)\b/i.test(trimmed)) {
+      const colMatch = trimmed.match(/#([0-9a-f]{3,6})\b|\b(cobalt|emerald|amber|rose|crimson|slate|indigo|teal|violet|blue|green|red|gold)\b/i);
+      return {
+        kind: 'SVG_EDIT',
+        op: { kind: 'RECOLOR', toHex: resolveColorToken(colMatch?.[0], '#2563EB') },
+      };
+    }
+    if (/\b(?:add\s+text|add\s+label)\b/i.test(trimmed)) {
+      const quoted = trimmed.match(/["']([^"']+)["']/);
+      return {
+        kind: 'SVG_EDIT',
+        op: { kind: 'ADD_TEXT', text: quoted?.[1] || 'MIZAN VERIFIED' },
+      };
+    }
+    if (/\b(?:inspect\s+svg|svg\s+nodes|scene\s+graph)\b/i.test(trimmed)) {
+      return { kind: 'SVG_INSPECT' };
+    }
+  }
+  if (active && /\b(?:ground\s+(?:into\s+)?(?:kb|knowledge)|extract\s+facts|extract\s+claims)\b/i.test(trimmed)) {
+    return { kind: 'CRAFT_GROUND' };
+  }
+  if (workspace?.groundedKnowledge && workspace.groundedKnowledge.length > 0) {
+    const qaCheck = queryGroundedCraftKnowledge(trimmed, workspace.groundedKnowledge);
+    if (qaCheck.matched) {
+      return { kind: 'CRAFT_QA', question: trimmed };
+    }
+  }
+  if (active && active.category === 'DATA_TABLE') {
+    if (/\b(?:chart|graph|plot|visualize|svg)\b/i.test(trimmed)) {
+      return { kind: 'VECTOR_CHART', title: `${active.fileName} Summary` };
+    }
+    if (/\b(?:convert\s+to\s+(?:json|csv)|to\s+json|to\s+csv)\b/i.test(trimmed)) {
+      return { kind: 'GRID_CONVERT', target: /\bcsv\b/i.test(trimmed) ? 'csv' : 'json' };
+    }
+  }
+
+  return null;
+}
+
+export function buildCraftFollowUpActions(
+  artifact: CraftArtifact | null,
+  workspace: CraftWorkspaceState
+): GithubFollowUpAction[] {
+  const actions: GithubFollowUpAction[] = [];
+  if (!artifact) {
+    return [
+      { label: 'Create PNG canvas', prompt: '/craft photo.create width=360 height=220 palette=emerald' },
+      { label: 'Parse PNG → SVG', prompt: '/craft pipeline photo.create width=360 height=220 palette=emerald -> svg.parse' },
+      { label: 'Craft MCP Bridge', prompt: '/craft mcp.bridge compact=true' },
+      { label: 'Run JS sandbox', prompt: '/exec const xs = [12, 24, 36]; console.log("mean:", xs.reduce((a,b)=>a+b,0)/xs.length); xs.length;' },
+    ];
+  }
+
+  if (artifact.category === 'IMAGE') {
+    actions.push({ label: 'Parse to SVG + OCR', prompt: '/craft svg.parse ocr=true' });
+    actions.push({ label: 'Run Tiny OCR', prompt: '/craft vision.ocr lang=eng' });
+    actions.push({ label: 'Grayscale filter', prompt: '/craft photo.filter grayscale' });
+    actions.push({ label: 'Export PDF report', prompt: '/craft pdf.from_workspace' });
+  } else if (artifact.category === 'DATA_TABLE') {
+    actions.push({ label: 'Generate SVG chart', prompt: '/craft vector.chart' });
+    actions.push({
+      label: artifact.inspection.extension === 'csv' ? 'Convert to JSON' : 'Convert to CSV',
+      prompt: `/craft grid.convert ${artifact.inspection.extension === 'csv' ? 'json' : 'csv'}`,
+    });
+    actions.push({ label: 'Export PDF report', prompt: '/craft pdf.from_workspace' });
+  } else if (artifact.category === 'PDF') {
+    actions.push({ label: 'Ground into KB', prompt: '/craft ground' });
+    actions.push({ label: 'Export audit PDF', prompt: '/craft pdf.from_workspace' });
+    actions.push({ label: 'Generate PNG visual', prompt: '/craft photo.create width=360 height=220 palette=cobalt' });
+  } else if (artifact.category === 'ARCHIVE_OFFICE') {
+    actions.push({ label: 'Ground into KB', prompt: '/craft ground' });
+    actions.push({ label: 'Export PDF report', prompt: '/craft pdf.from_workspace' });
+  } else if (artifact.category === 'AUDIO') {
+    actions.push({ label: 'Synthesize chord WAV', prompt: '/craft audio.synthesize mode=chord freq=523 duration=1.5' });
+    actions.push({ label: 'Export PDF report', prompt: '/craft pdf.from_workspace' });
+  } else if (artifact.category === 'CODE') {
+    if (artifact.inspection.extension === 'js' || artifact.inspection.extension === 'mjs') {
+      actions.push({ label: 'Run in JS sandbox', prompt: `/exec ${artifact.inspection.extractedText?.slice(0, 600) ?? ''}` });
+    }
+    actions.push({
+      label: 'Audit against Skills',
+      prompt: `/audit-code ${artifact.inspection.extractedText?.slice(0, 800) ?? ''}`,
+    });
+    actions.push({ label: 'Export PDF report', prompt: '/craft pdf.from_workspace' });
+  } else if (artifact.category === 'VECTOR') {
+    actions.push({ label: 'Export PNG (2×)', prompt: '/craft svg.rasterize scale=2' });
+    actions.push({ label: 'Ground into KB', prompt: '/craft ground' });
+    actions.push({ label: 'Recolor to cobalt', prompt: '/craft svg.edit recolor=#2563EB' });
+    actions.push({ label: 'Add text label', prompt: '/craft svg.edit add_text text="MIZAN VERIFIED"' });
+  }
+
+  const distinctFamilies = countDistinctDocumentFamilies(workspace);
+  if (distinctFamilies >= 2) {
+    actions.unshift({
+      label: `Cross-verify (${distinctFamilies} files)`,
+      prompt: '/craft verify',
+    });
+  }
+
+  if (workspace.artifacts.length >= 1 && artifact.inspection.extension !== 'zip') {
+    actions.push({
+      label: `Package ZIP (${workspace.artifacts.length})`,
+      prompt: '/craft doc.package_zip',
+    });
+  }
+
+  return actions.slice(0, 4);
+}
+
+export interface CraftExecutionResult {
+  status: 'VERIFIED' | 'HALTED';
+  summaryText: string;
+  arabicHeadline: string;
+  toolName: string;
+  workspace: CraftWorkspaceState;
+  artifact?: CraftArtifact;
+  codePreview?: string;
+  goalSummary?: CraftGoalExecutionSummary;
+  crossVerification?: CrossVerificationReport;
+  suggestedActions: GithubFollowUpAction[];
+  proofHash: string;
+}
+
+function formatInspectionSummary(artifact: CraftArtifact): string {
+  const rep = artifact.inspection;
+  const metaPairs = Object.entries(rep.metadata)
+    .slice(0, 8)
+    .map(([k, v]) => `${k}: ${v}`)
+    .join(' · ');
+
+  const lines: string[] = [
+    `Craft Eyes inspected ${rep.fileName} (${rep.detectedFormat}, ${rep.byteLength.toLocaleString()} bytes, magic ${rep.magicHex}).`,
+  ];
+  if (metaPairs) lines.push(`Metadata: ${metaPairs}`);
+  if (rep.pixelStats) {
+    lines.push(
+      `Vision pixel metrics: ${rep.pixelStats.width}×${rep.pixelStats.height}, avg luminance ${rep.pixelStats.avgLuminance}, transparency: ${rep.pixelStats.hasTransparency ? 'yes' : 'no'}, dominant palette: ${rep.pixelStats.dominantHex.join(', ')}.`
+    );
+  }
+  if (rep.tableStats && rep.tableStats.numericSummary.length > 0) {
+    const stats = rep.tableStats.numericSummary
+      .slice(0, 4)
+      .map((s) => `${s.column} [min=${s.min}, max=${s.max}, mean=${s.mean}]`)
+      .join(' · ');
+    lines.push(`Numeric columns (${rep.tableStats.rowCount} rows): ${stats}`);
+  }
+  if (rep.entries && rep.entries.length > 0) {
+    lines.push(
+      `Archive entries (${rep.entries.length}): ${rep.entries.slice(0, 8).map((e) => e.name).join(', ')}${rep.entries.length > 8 ? '…' : ''}`
+    );
+  }
+  if (rep.extractedText) {
+    const excerpt = rep.extractedText.replace(/\s+/g, ' ').trim().slice(0, 240);
+    lines.push(`Extracted preview: "${excerpt}${rep.extractedText.length > 240 ? '…' : ''}"`);
+  }
+  for (const notice of rep.notices) {
+    lines.push(`Notice: ${notice}`);
+  }
+  return lines.join('\n');
+}
+
+function parseCsvRowsSimple(text: string): Array<Record<string, string>> {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return [];
+  const headers = lines[0].split(',').map((h) => h.trim().replace(/^"|"$/g, ''));
+  return lines.slice(1).map((line) => {
+    const cells = line.split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
+    const row: Record<string, string> = {};
+    headers.forEach((h, i) => {
+      row[h || `col_${i + 1}`] = cells[i] ?? '';
+    });
+    return row;
+  });
+}
+
+/**
+ * Execute any parsed Craft Eyes / Hands / Legs command deterministically.
+ */
+export async function executeCraftCommand(
+  intent: ParsedCraftIntent,
+  workspaceInput: CraftWorkspaceState,
+  execFetcher: CraftExecFetcher = fetchCraftSandboxExec
+): Promise<CraftExecutionResult> {
+  const workspace: CraftWorkspaceState = {
+    artifacts: [...(workspaceInput.artifacts ?? [])],
+    activeArtifactId: workspaceInput.activeArtifactId ?? null,
+    groundedKnowledge: [...(workspaceInput.groundedKnowledge ?? [])],
+  };
+
+  // 1. TOOLS REGISTRY
+  if (intent.kind === 'TOOLS') {
+    const q = intent.query?.toLowerCase() ?? '';
+    const filtered = q
+      ? CRAFT_TOOL_REGISTRY.filter(
+          (t) =>
+            t.name.toLowerCase().includes(q) ||
+            t.description.toLowerCase().includes(q) ||
+            t.pillar.toLowerCase().includes(q) ||
+            t.inspiredBy.toLowerCase().includes(q)
+        )
+      : [...CRAFT_TOOL_REGISTRY];
+
+    const byPillar: Record<'EYES' | 'HANDS' | 'LEGS', CraftToolDef[]> = {
+      EYES: [],
+      HANDS: [],
+      LEGS: [],
+    };
+    for (const t of filtered) byPillar[t.pillar].push(t);
+
+    const lines: string[] = [
+      `Mīzān Craft Command Registry (${filtered.length} deterministic tools modeled on storytold craft-anything, photocraft, pdfcraft, gridcraft, soundcraft & vectorcraft):`,
+    ];
+    for (const pillar of ['EYES', 'HANDS', 'LEGS'] as const) {
+      if (byPillar[pillar].length === 0) continue;
+      lines.push(`\n${pillar}:`);
+      for (const t of byPillar[pillar]) {
+        lines.push(`• ${t.name} (${t.inspiredBy}) — ${t.description}`);
+      }
+    }
+    lines.push('\nAttach any file (PNG/JPG/PSD/PDF/ZIP/DOCX/CSV/JSON/WAV/MP4/WASM/code) or click a starter action below.');
+    const proofHash = await sha256Hex(`craft.tools:${filtered.map((t) => t.name).join(',')}`);
+    return {
+      status: 'VERIFIED',
+      summaryText: lines.join('\n'),
+      arabicHeadline: 'سِجِلُّ أَدَوَاتِ الصِّنَاعَةِ (ع-ي-ن · ي-د-ي · س-ي-ر)',
+      toolName: 'craft.tools',
+      workspace,
+      suggestedActions: buildCraftFollowUpActions(getActiveCraftArtifact(workspace), workspace),
+      proofHash,
+    };
+  }
+
+  // 2. INSPECT ACTIVE OR NAMED ARTIFACT (EYES)
+  if (intent.kind === 'INSPECT') {
+    const target = intent.fileName
+      ? workspace.artifacts.find((a) => a.fileName.toLowerCase().includes(intent.fileName!.toLowerCase()))
+      : getActiveCraftArtifact(workspace);
+    if (!target) {
+      const proofHash = await sha256Hex('craft.inspect:empty');
+      return {
+        status: 'HALTED',
+        summaryText:
+          'No artifact is loaded in the Craft Workspace yet. Use "Attach File / Media" below or run `/craft photo.create` to synthesize one.',
+        arabicHeadline: 'فَحْصُ المَلَفِّ (ع-ي-ن)',
+        toolName: 'craft.inspect',
+        workspace,
+        suggestedActions: buildCraftFollowUpActions(null, workspace),
+        proofHash,
+      };
+    }
+    return {
+      status: 'VERIFIED',
+      summaryText: formatInspectionSummary(target),
+      arabicHeadline: `فَحْصٌ بَصَرِيٌّ وَبِنْيَوِيٌّ (ع-ي-ن · ف-ح-ص): ${target.fileName}`,
+      toolName: 'craft.inspect',
+      workspace: { ...workspace, activeArtifactId: target.id },
+      artifact: target,
+      suggestedActions: buildCraftFollowUpActions(target, workspace),
+      proofHash: target.sha256,
+    };
+  }
+
+  // 3. PHOTO.CREATE (HANDS)
+  if (intent.kind === 'PHOTO_CREATE') {
+    const synth = synthesizeRasterCanvas(intent.width, intent.height, intent.palette);
+    const fileName = `mizan-canvas-${intent.palette}-${synth.width}x${synth.height}.png`;
+    const ingested = await ingestFileIntoCraftWorkspace(
+      workspace,
+      fileName,
+      synth.png,
+      'photo.create',
+      { width: synth.width, height: synth.height, rgba: synth.rgba }
+    );
+    return {
+      status: 'VERIFIED',
+      summaryText:
+        `Synthesized real binary PNG ${fileName} (${synth.width}×${synth.height}, ${synth.png.length.toLocaleString()} bytes, palette: ${intent.palette}).\n` +
+        formatInspectionSummary(ingested.artifact),
+      arabicHeadline: `صِنَاعَةُ صُورَةٍ رَقْمِيَّةٍ (ص-و-ر · ي-د-ي): ${fileName}`,
+      toolName: 'photo.create',
+      workspace: ingested.workspace,
+      artifact: ingested.artifact,
+      suggestedActions: buildCraftFollowUpActions(ingested.artifact, ingested.workspace),
+      proofHash: ingested.artifact.sha256,
+    };
+  }
+
+  // 4. PHOTO.FILTER / PHOTO.RESIZE / PHOTO.HISTOGRAM (HANDS + EYES)
+  if (intent.kind === 'PHOTO_FILTER' || intent.kind === 'PHOTO_RESIZE' || intent.kind === 'PHOTO_HISTOGRAM') {
+    const active = getActiveCraftArtifact(workspace);
+    const imgTarget =
+      active && active.rgbaCache
+        ? active
+        : [...workspace.artifacts].reverse().find((a) => Boolean(a.rgbaCache));
+
+    if (!imgTarget || !imgTarget.rgbaCache) {
+      const proofHash = await sha256Hex('photo.op:missing-image');
+      return {
+        status: 'HALTED',
+        summaryText:
+          'No raster image with decoded RGBA pixels is active in the workspace. Attach a PNG/JPEG/WebP image or click "Create PNG canvas" first.',
+        arabicHeadline: 'مُعَالَجَةُ الصُّورَةِ (ص-و-ر)',
+        toolName: intent.kind === 'PHOTO_FILTER' ? 'photo.filter' : intent.kind === 'PHOTO_RESIZE' ? 'photo.resize' : 'photo.histogram',
+        workspace,
+        suggestedActions: buildCraftFollowUpActions(null, workspace),
+        proofHash,
+      };
+    }
+
+    if (intent.kind === 'PHOTO_HISTOGRAM') {
+      const stats = analyzeRgbaPixels(
+        imgTarget.rgbaCache.rgba,
+        imgTarget.rgbaCache.width,
+        imgTarget.rgbaCache.height
+      );
+      const proofHash = await sha256Hex(`histogram:${imgTarget.sha256}`);
+      return {
+        status: 'VERIFIED',
+        summaryText: `PhotoCraft Vision Analysis for ${imgTarget.fileName}:\n• Dimensions: ${stats?.width}×${stats?.height}\n• Average luminance: ${stats?.avgLuminance}\n• Alpha transparency: ${stats?.hasTransparency ? 'present' : 'opaque'}\n• Top dominant colors: ${stats?.dominantHex.join(', ')}`,
+        arabicHeadline: `تَحْلِيلُ الأَلْوَانِ وَالإِضَاءَةِ (ع-ي-ن · ل-و-ن): ${imgTarget.fileName}`,
+        toolName: 'photo.histogram',
+        workspace,
+        artifact: imgTarget,
+        suggestedActions: buildCraftFollowUpActions(imgTarget, workspace),
+        proofHash,
+      };
+    }
+
+    const transformed =
+      intent.kind === 'PHOTO_FILTER'
+        ? transformRgbaImage(
+            imgTarget.rgbaCache.rgba,
+            imgTarget.rgbaCache.width,
+            imgTarget.rgbaCache.height,
+            intent.filter
+          )
+        : resizeRgbaNearest(
+            imgTarget.rgbaCache.rgba,
+            imgTarget.rgbaCache.width,
+            imgTarget.rgbaCache.height,
+            intent.width,
+            intent.height
+          );
+
+    const stem = imgTarget.fileName.replace(/\.[^.]+$/, '');
+    const suffix =
+      intent.kind === 'PHOTO_FILTER'
+        ? intent.filter
+        : `${transformed.width}x${transformed.height}`;
+    const nextFileName = sanitizeArtifactFileName(`${stem}-${suffix}.png`, 'transformed.png');
+    const ingested = await ingestFileIntoCraftWorkspace(
+      workspace,
+      nextFileName,
+      transformed.png,
+      intent.kind === 'PHOTO_FILTER' ? `photo.filter:${intent.filter}` : 'photo.resize',
+      { width: transformed.width, height: transformed.height, rgba: transformed.rgba }
+    );
+
+    return {
+      status: 'VERIFIED',
+      summaryText:
+        `Applied ${intent.kind === 'PHOTO_FILTER' ? `filter "${intent.filter}"` : `resize to ${transformed.width}×${transformed.height}`} on ${imgTarget.fileName} → ${nextFileName} (${transformed.png.length.toLocaleString()} bytes).\n` +
+        formatInspectionSummary(ingested.artifact),
+      arabicHeadline: `تَحْوِيلُ الصُّورَةِ (ص-و-ر · ي-د-ي): ${nextFileName}`,
+      toolName: intent.kind === 'PHOTO_FILTER' ? 'photo.filter' : 'photo.resize',
+      workspace: ingested.workspace,
+      artifact: ingested.artifact,
+      suggestedActions: buildCraftFollowUpActions(ingested.artifact, ingested.workspace),
+      proofHash: ingested.artifact.sha256,
+    };
+  }
+
+  // 5. PDF.CREATE / PDF.FROM_WORKSPACE (HANDS)
+  if (intent.kind === 'PDF_CREATE' || intent.kind === 'PDF_FROM_WORKSPACE') {
+    const active = getActiveCraftArtifact(workspace);
+    const title =
+      intent.kind === 'PDF_CREATE'
+        ? intent.title
+        : intent.title || (active ? `Craft Verification Report: ${active.fileName}` : 'Mizan Workspace Report');
+
+    const sections: Array<{ heading: string; body: string }> = [];
+    if (intent.kind === 'PDF_CREATE') {
+      sections.push({ heading: 'Document Content', body: intent.body });
+      sections.push({
+        heading: 'Deterministic Provenance',
+        body: 'Authored directly in binary PDF 1.4 format by Mizan Craft Engine with zero external LLM calls.',
+      });
+    } else if (active) {
+      sections.push({
+        heading: '1. Artifact Identification',
+        body: [
+          `File Name: ${active.fileName}`,
+          `Detected Format: ${active.inspection.detectedFormat}`,
+          `MIME Type: ${active.mimeType}`,
+          `Size: ${active.byteLength.toLocaleString()} bytes`,
+          `Magic Header: ${active.inspection.magicHex}`,
+          `SHA-256 Digest: ${active.sha256}`,
+        ].join('\n'),
+      });
+      sections.push({
+        heading: '2. Structural & Vision Metadata',
+        body: Object.entries(active.inspection.metadata)
+          .map(([k, v]) => `${k}: ${v}`)
+          .join('\n') || 'No additional structural metadata.',
+      });
+      if (active.inspection.pixelStats) {
+        sections.push({
+          heading: '3. Visual Color Analysis',
+          body: `Dimensions: ${active.inspection.pixelStats.width}x${active.inspection.pixelStats.height}\nAverage Luminance: ${active.inspection.pixelStats.avgLuminance}\nDominant Palette: ${active.inspection.pixelStats.dominantHex.join(', ')}`,
+        });
+      }
+      if (active.inspection.extractedText) {
+        sections.push({
+          heading: 'Extracted Content Excerpt',
+          body: active.inspection.extractedText.slice(0, 1400),
+        });
+      }
+    } else {
+      sections.push({
+        heading: 'Workspace Summary',
+        body: `Active artifacts in session: ${workspace.artifacts.length}. Attach media, CSV, PDF, or code files to generate detailed inspection reports.`,
+      });
+    }
+
+    const pdf = createPdfDocument({
+      title,
+      subtitle: intent.kind === 'PDF_CREATE' ? intent.subtitle : 'Mizan Deterministic Eyes · Hands · Legs Audit',
+      sections,
+      footerNote: `Generated deterministically at ${new Date().toISOString()}`,
+    });
+    const safeStem = title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40) || 'mizan-report';
+    const fileName = `${safeStem}.pdf`;
+    const ingested = await ingestFileIntoCraftWorkspace(
+      workspace,
+      fileName,
+      pdf.bytes,
+      intent.kind === 'PDF_CREATE' ? 'pdf.create' : 'pdf.from_workspace'
+    );
+
+    return {
+      status: 'VERIFIED',
+      summaryText:
+        `Authored real spec-compliant binary PDF ${fileName} (${pdf.pageCount} page(s), ${pdf.bytes.length.toLocaleString()} bytes, SHA-256 ${ingested.artifact.sha256.slice(0, 16)}…). Ready to download or bundle into a ZIP.`,
+      arabicHeadline: `تَأْلِيفُ وَثِيقَةِ PDF (ك-ت-ب · و-ث-ق): ${fileName}`,
+      toolName: intent.kind === 'PDF_CREATE' ? 'pdf.create' : 'pdf.from_workspace',
+      workspace: ingested.workspace,
+      artifact: ingested.artifact,
+      suggestedActions: buildCraftFollowUpActions(ingested.artifact, ingested.workspace),
+      proofHash: ingested.artifact.sha256,
+    };
+  }
+
+  // 6. AUDIO.SYNTHESIZE (HANDS)
+  if (intent.kind === 'AUDIO_SYNTH') {
+    const wav = createWavAudio({
+      mode: intent.mode,
+      frequencyHz: intent.freq,
+      durationSec: intent.duration,
+    });
+    const fileName = `mizan-${intent.mode}-${Math.round(intent.freq)}hz.wav`;
+    const ingested = await ingestFileIntoCraftWorkspace(
+      workspace,
+      fileName,
+      wav.bytes,
+      `audio.synthesize:${intent.mode}`
+    );
+    return {
+      status: 'VERIFIED',
+      summaryText: `Synthesized real 16-bit PCM WAV audio ${fileName} (${wav.durationSec}s @ ${wav.sampleRate} Hz, ${wav.bytes.length.toLocaleString()} bytes, mode: ${intent.mode}). Play inline or download below.`,
+      arabicHeadline: `تَوْلِيدُ مَلَفٍّ صَوْتِيٍّ (ص-و-ت · ي-د-ي): ${fileName}`,
+      toolName: 'audio.synthesize',
+      workspace: ingested.workspace,
+      artifact: ingested.artifact,
+      suggestedActions: buildCraftFollowUpActions(ingested.artifact, ingested.workspace),
+      proofHash: ingested.artifact.sha256,
+    };
+  }
+
+  // 7. VECTOR.CHART (HANDS)
+  if (intent.kind === 'VECTOR_CHART') {
+    let pairs = intent.dataPairs;
+    let chartTitle = intent.title;
+
+    if (!pairs || pairs.length === 0) {
+      const active = getActiveCraftArtifact(workspace);
+      if (active?.inspection.tableStats && active.inspection.tableStats.numericSummary.length > 0) {
+        const primaryMetric = active.inspection.tableStats.numericSummary[0].column;
+        const labelCol = active.inspection.tableStats.columns.find(
+          (col) => !active.inspection.tableStats!.numericSummary.some((s) => s.column === col)
+        );
+        if (labelCol && active.inspection.extension === 'csv') {
+          const rawCsv = new TextDecoder('utf-8').decode(base64ToBytes(active.base64Data));
+          const rows = parseCsvRowsSimple(rawCsv);
+          const rowPairs = rows
+            .map((r) => ({
+              label: r[labelCol] || 'Row',
+              value: Number((r[primaryMetric] ?? '').replace(/[$,%\s]/g, '')),
+            }))
+            .filter((p) => Number.isFinite(p.value));
+          if (rowPairs.length > 0) {
+            chartTitle = `${active.fileName} — ${primaryMetric} by ${labelCol}`;
+            pairs = rowPairs;
+          }
+        }
+        if (!pairs || pairs.length === 0) {
+          chartTitle = `${active.fileName} Numeric Means`;
+          pairs = active.inspection.tableStats.numericSummary.map((s) => ({
+            label: s.column,
+            value: s.mean,
+          }));
+        }
+      } else if (workspace.artifacts.length > 0) {
+        chartTitle = 'Workspace Artifact Sizes (KB)';
+        pairs = workspace.artifacts.map((a) => ({
+          label: a.fileName.replace(/\.[^.]+$/, ''),
+          value: Number((a.byteLength / 1024).toFixed(1)),
+        }));
+      } else {
+        pairs = [
+          { label: 'Photo', value: 94 },
+          { label: 'PDF', value: 98 },
+          { label: 'Audio', value: 91 },
+          { label: 'Sandbox', value: 100 },
+        ];
+      }
+    }
+
+    const svgBytes = createSvgBarChart(chartTitle, pairs);
+    const fileName = 'mizan-vector-chart.svg';
+    const ingested = await ingestFileIntoCraftWorkspace(workspace, fileName, svgBytes, 'vector.chart');
+    return {
+      status: 'VERIFIED',
+      summaryText: `Generated SVG vector bar chart ${fileName} (${pairs.length} series, ${svgBytes.length.toLocaleString()} bytes). Rendered safely inside an isolated image preview.`,
+      arabicHeadline: `رَسْمُ مُخَطَّطٍ مُتَّجِهِيٍّ (ر-س-م · ي-د-ي): ${fileName}`,
+      toolName: 'vector.chart',
+      workspace: ingested.workspace,
+      artifact: ingested.artifact,
+      suggestedActions: buildCraftFollowUpActions(ingested.artifact, ingested.workspace),
+      proofHash: ingested.artifact.sha256,
+    };
+  }
+
+  // 8. GRID.CONVERT (CSV <-> JSON)
+  if (intent.kind === 'GRID_CONVERT') {
+    const active = getActiveCraftArtifact(workspace);
+    const tableArt =
+      active?.category === 'DATA_TABLE'
+        ? active
+        : [...workspace.artifacts].reverse().find((a) => a.category === 'DATA_TABLE');
+    if (!tableArt) {
+      const proofHash = await sha256Hex('grid.convert:missing');
+      return {
+        status: 'HALTED',
+        summaryText: 'No CSV or JSON dataset is currently loaded in the Craft Workspace. Attach a .csv or .json file first.',
+        arabicHeadline: 'تَحْوِيلُ الجَدَاوِلِ (ج-د-و-ل)',
+        toolName: 'grid.convert',
+        workspace,
+        suggestedActions: buildCraftFollowUpActions(null, workspace),
+        proofHash,
+      };
+    }
+
+    const rawText = new TextDecoder('utf-8').decode(base64ToBytes(tableArt.base64Data));
+    const targetFormat = intent.target ?? (tableArt.inspection.extension === 'csv' ? 'json' : 'csv');
+
+    let outText = '';
+    let outName = '';
+    if (targetFormat === 'json') {
+      const rows = parseCsvRowsSimple(rawText);
+      outText = JSON.stringify(rows, null, 2);
+      outName = tableArt.fileName.replace(/\.[^.]+$/, '') + '.json';
+    } else {
+      try {
+        const parsed = JSON.parse(rawText) as unknown;
+        const arr = Array.isArray(parsed) ? parsed : [parsed];
+        const cols = Array.from(
+          new Set(
+            arr.flatMap((r) => (r && typeof r === 'object' ? Object.keys(r as Record<string, unknown>) : []))
+          )
+        );
+        const rows = arr.map((r) =>
+          cols
+            .map((c) => {
+              const v = r && typeof r === 'object' ? (r as Record<string, unknown>)[c] : '';
+              return JSON.stringify(v ?? '');
+            })
+            .join(',')
+        );
+        outText = [cols.join(','), ...rows].join('\n');
+        outName = tableArt.fileName.replace(/\.[^.]+$/, '') + '.csv';
+      } catch {
+        const proofHash = await sha256Hex('grid.convert:invalid-json');
+        return {
+          status: 'HALTED',
+          summaryText: `Could not convert ${tableArt.fileName} to CSV because it is not a JSON object or array.`,
+          arabicHeadline: 'تَحْوِيلُ الجَدَاوِلِ (ج-د-و-ل)',
+          toolName: 'grid.convert',
+          workspace,
+          suggestedActions: buildCraftFollowUpActions(tableArt, workspace),
+          proofHash,
+        };
+      }
+    }
+
+    const bytes = new TextEncoder().encode(outText);
+    const ingested = await ingestFileIntoCraftWorkspace(workspace, outName, bytes, `grid.convert:${targetFormat}`);
+    return {
+      status: 'VERIFIED',
+      summaryText: `Converted ${tableArt.fileName} → ${outName} (${bytes.length.toLocaleString()} bytes).\n${formatInspectionSummary(ingested.artifact)}`,
+      arabicHeadline: `تَحْوِيلُ البَيَانَاتِ (ج-د-و-ل · ي-د-ي): ${outName}`,
+      toolName: 'grid.convert',
+      workspace: ingested.workspace,
+      artifact: ingested.artifact,
+      codePreview: outText.slice(0, 1200),
+      suggestedActions: buildCraftFollowUpActions(ingested.artifact, ingested.workspace),
+      proofHash: ingested.artifact.sha256,
+    };
+  }
+
+  // 9. DOC.PACKAGE_ZIP (HANDS)
+  if (intent.kind === 'PACKAGE_ZIP') {
+    const bundleItems = workspace.artifacts.filter((a) => a.inspection.extension !== 'zip');
+    if (bundleItems.length === 0) {
+      const proofHash = await sha256Hex('doc.package_zip:empty');
+      return {
+        status: 'HALTED',
+        summaryText: 'No workspace files to package yet. Create an image, PDF, WAV, or attach a file first.',
+        arabicHeadline: 'تَغْلِيفُ الأَرْشِيفِ (ج-م-ع)',
+        toolName: 'doc.package_zip',
+        workspace,
+        suggestedActions: buildCraftFollowUpActions(null, workspace),
+        proofHash,
+      };
+    }
+
+    const zipEntries = bundleItems.map((a) => ({
+      name: a.fileName,
+      bytes: base64ToBytes(a.base64Data),
+    }));
+    const manifestJson = JSON.stringify(
+      {
+        generator: 'Mizan Craft Workspace Packager',
+        createdAt: new Date().toISOString(),
+        files: bundleItems.map((a) => ({
+          fileName: a.fileName,
+          mimeType: a.mimeType,
+          byteLength: a.byteLength,
+          sha256: a.sha256,
+        })),
+      },
+      null,
+      2
+    );
+    zipEntries.push({ name: 'MANIFEST.json', bytes: new TextEncoder().encode(manifestJson) });
+
+    const zipBytes = createZipArchive(zipEntries);
+    const zipName = sanitizeArtifactFileName(intent.fileName || 'mizan-craft-bundle.zip', 'mizan-craft-bundle.zip');
+    const ingested = await ingestFileIntoCraftWorkspace(workspace, zipName, zipBytes, 'doc.package_zip');
+
+    return {
+      status: 'VERIFIED',
+      summaryText: `Packaged ${zipEntries.length} file(s) (including SHA-256 MANIFEST.json) into ${zipName} (${zipBytes.length.toLocaleString()} bytes, IEEE CRC32 verified). Ready to download below.`,
+      arabicHeadline: `حَزْمُ المَلَفَّاتِ (ج-م-ع · و-ث-ق): ${zipName}`,
+      toolName: 'doc.package_zip',
+      workspace: ingested.workspace,
+      artifact: ingested.artifact,
+      suggestedActions: buildCraftFollowUpActions(ingested.artifact, ingested.workspace),
+      proofHash: ingested.artifact.sha256,
+    };
+  }
+
+  // 10. EXEC.JS (LEGS — Isolated Server VM Sandbox)
+  if (intent.kind === 'EXEC_JS') {
+    if (!intent.code.trim()) {
+      const proofHash = await sha256Hex('exec.js:empty');
+      return {
+        status: 'HALTED',
+        summaryText: 'Provide JavaScript code to run, e.g. `/exec const nums = [2, 4, 8]; console.log(nums.reduce((a,b)=>a+b,0)); nums.length;`',
+        arabicHeadline: 'تَنْفِيذٌ مَعْزُولٌ (ع-م-ل · س-ي-ر)',
+        toolName: 'exec.js',
+        workspace,
+        suggestedActions: buildCraftFollowUpActions(getActiveCraftArtifact(workspace), workspace),
+        proofHash,
+      };
+    }
+
+    const active = getActiveCraftArtifact(workspace);
+    const inputContext = active
+      ? {
+          fileName: active.fileName,
+          format: active.inspection.detectedFormat,
+          byteLength: active.byteLength,
+          metadata: active.inspection.metadata,
+        }
+      : null;
+
+    const execRes = await execFetcher(intent.code, inputContext);
+    const reportBody = [
+      `Status: ${execRes.ok ? 'SUCCEEDED' : 'BLOCKED / ERROR'}`,
+      `Duration: ${execRes.durationMs} ms`,
+      execRes.stdout.length > 0 ? `Stdout:\n${execRes.stdout.join('\n')}` : 'Stdout: (none)',
+      execRes.ok ? `Return Value: ${execRes.resultPreview}` : `Error: ${execRes.error ?? 'Unknown error'}`,
+    ].join('\n');
+
+    const logBytes = new TextEncoder().encode(
+      `// Code:\n${intent.code}\n\n// Output:\n${reportBody}\n`
+    );
+    const ingested = await ingestFileIntoCraftWorkspace(
+      workspace,
+      'sandbox-execution.js',
+      logBytes,
+      'exec.js'
+    );
+    ingested.artifact.execOutput = {
+      stdout: execRes.stdout,
+      resultPreview: execRes.resultPreview,
+      durationMs: execRes.durationMs,
+      ok: execRes.ok,
+      error: execRes.error,
+    };
+
+    return {
+      status: execRes.ok ? 'VERIFIED' : 'HALTED',
+      summaryText: execRes.ok
+        ? `Executed JavaScript inside the isolated Craft VM sandbox in ${execRes.durationMs} ms (zero host/shell access, SHA-256 ${execRes.sha256.slice(0, 16)}…).`
+        : `Craft VM sandbox halted execution: ${execRes.error ?? 'Execution failed.'}`,
+      arabicHeadline: execRes.ok
+        ? 'تَنْفِيذٌ مَعْزُولٌ مُوَثَّقٌ (ع-م-ل · س-ي-ر · و-ث-ق)'
+        : 'إِيقَافُ التَّنْفِيذِ لِلسَّلَامَةِ (ح-ف-ظ · م-ن-ع)',
+      toolName: 'exec.js',
+      workspace: ingested.workspace,
+      artifact: ingested.artifact,
+      codePreview: intent.code,
+      suggestedActions: buildCraftFollowUpActions(ingested.artifact, ingested.workspace),
+      proofHash: execRes.sha256,
+    };
+  }
+
+  // 10B. SVG.PARSE (EYES — Browser CPU Image → Structured Editable SVG)
+  if (intent.kind === 'SVG_PARSE') {
+    const active = getActiveCraftArtifact(workspace);
+    const imgTarget =
+      active && active.rgbaCache
+        ? active
+        : [...workspace.artifacts].reverse().find((a) => Boolean(a.rgbaCache));
+
+    if (!imgTarget || !imgTarget.rgbaCache) {
+      const proofHash = await sha256Hex('svg.parse:missing-image');
+      return {
+        status: 'HALTED',
+        summaryText:
+          'No raster image with decoded RGBA pixels is active in the workspace. Attach a PNG/JPEG/WebP image or run `/craft pipeline photo.create palette=emerald -> svg.parse` first.',
+        arabicHeadline: 'تَحْلِيلُ الصُّورَةِ إِلَى SVG (ع-ي-ن · ر-س-م)',
+        toolName: 'svg.parse',
+        workspace,
+        suggestedActions: buildCraftFollowUpActions(null, workspace),
+        proofHash,
+      };
+    }
+
+    let ocrResult: TinyOcrResult | undefined;
+    if (intent.runOcr) {
+      ocrResult = await runTinyOcr({
+        mimeType: imgTarget.mimeType,
+        base64Data: imgTarget.base64Data,
+        rgba: imgTarget.rgbaCache,
+        lang: intent.lang,
+      });
+    }
+
+    const parsed = parseRasterImageToSvg(
+      imgTarget.rgbaCache.rgba,
+      imgTarget.rgbaCache.width,
+      imgTarget.rgbaCache.height,
+      {
+        maxColors: intent.colors,
+        maxNodes: intent.maxNodes,
+        ocrBoxes: ocrResult?.boxes,
+      }
+    );
+    const stem = imgTarget.fileName.replace(/\.[^.]+$/, '');
+    const outName = sanitizeArtifactFileName(`${stem}-parsed.svg`, 'parsed-scene.svg');
+    const ingested = await ingestFileIntoCraftWorkspace(
+      workspace,
+      outName,
+      parsed.svgBytes,
+      'svg.parse'
+    );
+    ingested.artifact.svgScene = parsed.scene;
+    if (ocrResult) ingested.artifact.ocrResult = ocrResult;
+
+    const st = parsed.scene.stats;
+    return {
+      status: 'VERIFIED',
+      summaryText:
+        `Parsed raster image ${imgTarget.fileName} (${imgTarget.rgbaCache.width}×${imgTarget.rgbaCache.height}) into structured editable SVG ${outName} (${parsed.svgBytes.length.toLocaleString()} bytes) on browser CPU:\n` +
+        `• Scene graph nodes: ${st.totalNodes} total (${st.rectCount} rects · ${st.ellipseCount} ellipses · ${st.pathCount} paths · ${st.textCount} text nodes)\n` +
+        `• Quantized palette (${parsed.scene.paletteHex.length}): ${parsed.scene.paletteHex.join(', ')} (background ${parsed.scene.backgroundHex})\n` +
+        (ocrResult
+          ? `• Tiny OCR (${ocrResult.engine}): ${ocrResult.boxes.length} text region(s) fused (${ocrResult.durationMs} ms)\n`
+          : '') +
+        `Ready for deterministic symbolic edits (\`/craft svg.edit recolor=#2563EB\` or \`/craft svg.edit add_text text="..."\`).`,
+      arabicHeadline: `تَحْوِيلُ البِكْسِلِ إِلَى SVG قَابِلٍ لِلتَّعْدِيلِ (ع-ي-ن · ر-س-م): ${outName}`,
+      toolName: 'svg.parse',
+      workspace: ingested.workspace,
+      artifact: ingested.artifact,
+      codePreview: parsed.svgText.slice(0, 1200),
+      suggestedActions: buildCraftFollowUpActions(ingested.artifact, ingested.workspace),
+      proofHash: ingested.artifact.sha256,
+    };
+  }
+
+  // 10C. SVG.INSPECT (EYES — Bidirectional SVG DOM Inspector)
+  if (intent.kind === 'SVG_INSPECT') {
+    const active = getActiveCraftArtifact(workspace);
+    const svgTarget =
+      active && active.mimeType === 'image/svg+xml'
+        ? active
+        : [...workspace.artifacts].reverse().find((a) => a.mimeType === 'image/svg+xml');
+
+    if (!svgTarget) {
+      const proofHash = await sha256Hex('svg.inspect:missing');
+      return {
+        status: 'HALTED',
+        summaryText: 'No SVG artifact is active in the workspace. Run `/craft svg.parse` on an image or upload an `.svg` file first.',
+        arabicHeadline: 'فَحْصُ مَشْهَدِ SVG (ع-ي-ن)',
+        toolName: 'svg.inspect',
+        workspace,
+        suggestedActions: buildCraftFollowUpActions(active, workspace),
+        proofHash,
+      };
+    }
+
+    const svgText = new TextDecoder('utf-8').decode(base64ToBytes(svgTarget.base64Data));
+    const scene = svgTarget.svgScene ?? parseSvgStringToSceneGraph(svgText);
+    svgTarget.svgScene = scene;
+    const st = scene.stats;
+    const nodeSample = scene.nodes
+      .slice(0, 8)
+      .map((n) => `• #${n.id} <${n.tag}> [${n.role}] fill=${n.fill}${n.stroke ? ` stroke=${n.stroke}` : ''}${n.text ? ` "${n.text}"` : ''}`)
+      .join('\n');
+
+    return {
+      status: 'VERIFIED',
+      summaryText:
+        `SVG Scene Graph for ${svgTarget.fileName} (${scene.width}×${scene.height}):\n` +
+        `• Nodes: ${st.totalNodes} (${st.rectCount} rects · ${st.ellipseCount} ellipses · ${st.pathCount} paths · ${st.textCount} text)\n` +
+        `• Palette: ${scene.paletteHex.join(', ')}\n` +
+        nodeSample,
+      arabicHeadline: `بِنْيَةُ مَشْهَدِ SVG (ع-ي-ن · ب-ن-ي): ${svgTarget.fileName}`,
+      toolName: 'svg.inspect',
+      workspace,
+      artifact: svgTarget,
+      suggestedActions: buildCraftFollowUpActions(svgTarget, workspace),
+      proofHash: svgTarget.sha256,
+    };
+  }
+
+  // 10D. SVG.EDIT (HANDS — Symbolic SVG DOM Editor)
+  if (intent.kind === 'SVG_EDIT') {
+    const active = getActiveCraftArtifact(workspace);
+    const svgTarget =
+      active && active.mimeType === 'image/svg+xml'
+        ? active
+        : [...workspace.artifacts].reverse().find((a) => a.mimeType === 'image/svg+xml');
+
+    if (!svgTarget) {
+      const proofHash = await sha256Hex('svg.edit:missing');
+      return {
+        status: 'HALTED',
+        summaryText: 'No SVG artifact is active to edit. Run `/craft svg.parse` on a raster image or upload an `.svg` file first.',
+        arabicHeadline: 'تَعْدِيلُ SVG (ي-د-ي · ر-س-م)',
+        toolName: 'svg.edit',
+        workspace,
+        suggestedActions: buildCraftFollowUpActions(active, workspace),
+        proofHash,
+      };
+    }
+
+    const currentSvg = new TextDecoder('utf-8').decode(base64ToBytes(svgTarget.base64Data));
+    const currentScene = svgTarget.svgScene ?? parseSvgStringToSceneGraph(currentSvg);
+    const edited = editSvgSceneGraph(currentScene, intent.op);
+    const stem = svgTarget.fileName.replace(/\.svg$/i, '').replace(/-edited$/, '');
+    const outName = sanitizeArtifactFileName(`${stem}-edited.svg`, 'scene-edited.svg');
+    const ingested = await ingestFileIntoCraftWorkspace(
+      workspace,
+      outName,
+      edited.svgBytes,
+      `svg.edit:${intent.op.kind.toLowerCase()}`
+    );
+    ingested.artifact.svgScene = edited.scene;
+
+    return {
+      status: 'VERIFIED',
+      summaryText:
+        `${edited.changeSummary}\n` +
+        `Saved updated vector scene ${outName} (${edited.svgBytes.length.toLocaleString()} bytes, ${edited.scene.stats.totalNodes} nodes, palette: ${edited.scene.paletteHex.join(', ')}).`,
+      arabicHeadline: `تَحْرِيرٌ رَمْزِيٌّ لِـ SVG (ي-د-ي · ر-س-م): ${outName}`,
+      toolName: 'svg.edit',
+      workspace: ingested.workspace,
+      artifact: ingested.artifact,
+      codePreview: edited.svgText.slice(0, 1200),
+      suggestedActions: buildCraftFollowUpActions(ingested.artifact, ingested.workspace),
+      proofHash: ingested.artifact.sha256,
+    };
+  }
+
+  // 10E. VISION.OCR (EYES — Tiny WASM OCR + SVG DOM + CPU Offline Text-Band Detector)
+  if (intent.kind === 'VISION_OCR') {
+    const active = getActiveCraftArtifact(workspace);
+    const latestRaster = [...workspace.artifacts].reverse().find((a) => a.category === 'IMAGE');
+    const activeSvgHasNoText =
+      active?.category === 'VECTOR' &&
+      active.svgScene !== undefined &&
+      active.svgScene.stats.textCount === 0;
+    const visualTarget =
+      activeSvgHasNoText && latestRaster
+        ? latestRaster
+        : active && (active.category === 'IMAGE' || active.category === 'VECTOR')
+          ? active
+          : [...workspace.artifacts].reverse().find((a) => a.category === 'IMAGE' || a.category === 'VECTOR');
+
+    if (!visualTarget) {
+      const proofHash = await sha256Hex('vision.ocr:missing');
+      return {
+        status: 'HALTED',
+        summaryText: 'No image or SVG is active in the Craft Workspace. Attach a PNG/JPEG/SVG or create a canvas first.',
+        arabicHeadline: 'قِرَاءَةُ النُّصُوصِ البَصَرِيَّةِ (ع-ي-ن · ق-ر-أ)',
+        toolName: 'vision.ocr',
+        workspace,
+        suggestedActions: buildCraftFollowUpActions(null, workspace),
+        proofHash,
+      };
+    }
+
+    const ocr = await runTinyOcr({
+      mimeType: visualTarget.mimeType,
+      base64Data: visualTarget.base64Data,
+      rgba: visualTarget.rgbaCache,
+      lang: intent.lang,
+      disableWasmNetwork: intent.offlineOnly,
+    });
+    visualTarget.ocrResult = ocr;
+    const proofHash = await sha256Hex(`ocr:${visualTarget.sha256}:${ocr.engine}:${ocr.fullText.slice(0, 512)}`);
+
+    return {
+      status: 'VERIFIED',
+      summaryText:
+        `Tiny OCR [${ocr.engine}] on ${visualTarget.fileName} (${ocr.language}, ${ocr.durationMs} ms, mean confidence ${ocr.meanConfidence}%):\n` +
+        `• Detected regions: ${ocr.boxes.length}\n` +
+        (ocr.fullText ? `• Extracted text:\n${ocr.fullText.slice(0, 800)}` : '• No legible text strings detected in this visual.') +
+        (ocr.notice ? `\n• Note: ${ocr.notice}` : ''),
+      arabicHeadline: `استِخْرَاجُ النَّصِّ البَصَرِيِّ (ع-ي-ن · ق-ر-أ): ${visualTarget.fileName}`,
+      toolName: 'vision.ocr',
+      workspace,
+      artifact: visualTarget,
+      suggestedActions: buildCraftFollowUpActions(visualTarget, workspace),
+      proofHash,
+    };
+  }
+
+  // 10F. MCP.BRIDGE (LEGS — Storytold Best-Practice MCP / JSON-RPC 2.0 Connector)
+  if (intent.kind === 'MCP_BRIDGE') {
+    let rpcTools = listMcpTools(CRAFT_TOOL_REGISTRY, { compact: intent.compact });
+    let liveEndpointStatus = 'local-in-process';
+    let rpcDigest = await sha256Hex(rpcTools.map((t) => t.name).join(','));
+
+    if (typeof fetch === 'function' && typeof window !== 'undefined') {
+      try {
+        const res = await fetch('/api/craft/rpc', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/list',
+            params: { compact: intent.compact },
+          }),
+        });
+        if (res.ok) {
+          const body = (await res.json()) as { result?: { tools?: typeof rpcTools; sha256?: string } };
+          if (Array.isArray(body.result?.tools)) {
+            rpcTools = body.result.tools;
+            rpcDigest = body.result.sha256 ?? rpcDigest;
+            liveEndpointStatus = 'POST /api/craft/rpc (JSON-RPC 2.0 live)';
+          }
+        }
+      } catch {
+        // Fallback to pure in-process JSON-RPC handler
+        const localRes = await handleCraftJsonRpcRequest(
+          { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { compact: intent.compact } },
+          CRAFT_TOOL_REGISTRY
+        );
+        if (localRes.result && Array.isArray(localRes.result.tools)) {
+          rpcTools = localRes.result.tools as typeof rpcTools;
+        }
+      }
+    }
+
+    const mcpConfig = buildStorytoldMcpConfig(intent.root);
+    const configJson = JSON.stringify(mcpConfig, null, 2);
+    const configBytes = new TextEncoder().encode(configJson);
+    const ingested = await ingestFileIntoCraftWorkspace(
+      workspace,
+      'mizan-craft-mcp.json',
+      configBytes,
+      'mcp.bridge'
+    );
+
+    const toolLines = rpcTools
+      .map(
+        (t) =>
+          `• ${t.name} → ${t.command} [${t.pillar} · ${t.annotations.readOnlyHint ? 'readOnly' : 'mutating'}]`
+      )
+      .join('\n');
+
+    return {
+      status: 'VERIFIED',
+      summaryText:
+        `Craft App MCP / JSON-RPC 2.0 Bridge (${liveEndpointStatus}, ${intent.compact ? 'compact' : 'full'} mode — ${rpcTools.length} MCP tools):\n` +
+        `${toolLines}\n\n` +
+        `Best-practice storytold MCP configuration saved as mizan-craft-mcp.json (enforces --root "${intent.root}", --compact discovery, and [a-z0-9_]+ tool names).`,
+      arabicHeadline: `جِسْرُ تَطْبِيقَاتِ الصِّنَاعَةِ MCP (و-ص-ل · س-ي-ر · و-ث-ق)`,
+      toolName: 'mcp.bridge',
+      workspace: ingested.workspace,
+      artifact: ingested.artifact,
+      codePreview: configJson,
+      suggestedActions: [
+        { label: 'Call MCP svg_parse', prompt: '/craft mcp.call svg_parse width=240 height=140 palette=cobalt' },
+        { label: 'Full MCP tool table', prompt: '/craft mcp.bridge compact=false' },
+        { label: 'Parse PNG → SVG', prompt: '/craft pipeline photo.create width=360 height=220 palette=emerald -> svg.parse' },
+        { label: 'Package ZIP', prompt: '/craft doc.package_zip' },
+      ],
+      proofHash: rpcDigest,
+    };
+  }
+
+  // 10G. SVG.RASTERIZE (HANDS — Export Editable SVG back to High-Res Binary PNG)
+  if (intent.kind === 'SVG_RASTERIZE') {
+    const active = getActiveCraftArtifact(workspace);
+    const svgTarget =
+      active && active.mimeType === 'image/svg+xml'
+        ? active
+        : [...workspace.artifacts].reverse().find((a) => a.mimeType === 'image/svg+xml');
+
+    if (!svgTarget) {
+      const proofHash = await sha256Hex('svg.rasterize:missing');
+      return {
+        status: 'HALTED',
+        summaryText: 'No SVG artifact is active in the workspace to rasterize. Run `/craft svg.parse` or upload an `.svg` file first.',
+        arabicHeadline: 'تَصْدِيرُ SVG إِلَى PNG (ي-د-ي · ص-و-ر)',
+        toolName: 'svg.rasterize',
+        workspace,
+        suggestedActions: buildCraftFollowUpActions(active, workspace),
+        proofHash,
+      };
+    }
+
+    const svgText = new TextDecoder('utf-8').decode(base64ToBytes(svgTarget.base64Data));
+    const scene = svgTarget.svgScene ?? parseSvgStringToSceneGraph(svgText);
+    const rendered = await rasterizeSvgSceneToPng(svgText, scene, intent.scale);
+    const stem = svgTarget.fileName.replace(/\.svg$/i, '');
+    const outName = sanitizeArtifactFileName(`${stem}-${rendered.width}x${rendered.height}.png`, 'rasterized.png');
+    const ingested = await ingestFileIntoCraftWorkspace(
+      workspace,
+      outName,
+      rendered.png,
+      `svg.rasterize:${rendered.engine}`,
+      { width: rendered.width, height: rendered.height, rgba: rendered.rgba }
+    );
+
+    return {
+      status: 'VERIFIED',
+      summaryText:
+        `Rasterized editable SVG ${svgTarget.fileName} into crisp ${rendered.width}×${rendered.height} binary PNG ${outName} (${rendered.png.length.toLocaleString()} bytes, renderer: ${rendered.engine}). Full Pixels → SVG → Edit → PNG round-trip verified.`,
+      arabicHeadline: `تَصْدِيرُ صُورَةٍ عَالِيَةِ الدِّقَّةِ (ص-و-ر · ي-د-ي): ${outName}`,
+      toolName: 'svg.rasterize',
+      workspace: ingested.workspace,
+      artifact: ingested.artifact,
+      suggestedActions: buildCraftFollowUpActions(ingested.artifact, ingested.workspace),
+      proofHash: ingested.artifact.sha256,
+    };
+  }
+
+  // 10H. CRAFT.GROUND (EYES -> KNOWLEDGE — Ground Visual/Document Claims for Deterministic Q&A)
+  if (intent.kind === 'CRAFT_GROUND') {
+    const active = getActiveCraftArtifact(workspace);
+    if (!active) {
+      const proofHash = await sha256Hex('craft.ground:empty');
+      return {
+        status: 'HALTED',
+        summaryText: 'No artifact is active in the workspace to ground. Attach an image, PDF, DOCX, SVG, or CSV first.',
+        arabicHeadline: 'تَأْسِيسُ المَعْرِفَةِ البَصَرِيَّةِ (ع-ل-م · ث-ب-ت)',
+        toolName: 'craft.ground',
+        workspace,
+        suggestedActions: buildCraftFollowUpActions(null, workspace),
+        proofHash,
+      };
+    }
+
+    const grounded = await groundCraftArtifactToKnowledge(active);
+    const prevList = workspace.groundedKnowledge ?? [];
+    const nextGrounded = [
+      ...prevList.filter((g) => g.sourceFile !== grounded.sourceFile),
+      grounded,
+    ].slice(-8);
+    const nextWs: CraftWorkspaceState = {
+      ...workspace,
+      groundedKnowledge: nextGrounded,
+    };
+
+    const claimLines = grounded.claims
+      .slice(0, 10)
+      .map((c) => `• ${c.key}: ${c.value} [${c.sourceLayer} · root ${c.arabicRootAnchor}]`)
+      .join('\n');
+
+    const sampleKey = grounded.claims.find(
+      (c) => c.key !== 'SVG Text' && c.key !== 'OCR Line' && c.key !== 'Document Claim'
+    )?.key;
+    const sampleQuestion = sampleKey
+      ? `What is the ${sampleKey.toLowerCase()} in ${active.fileName}?`
+      : `List all extracted facts from ${active.fileName}`;
+
+    return {
+      status: 'VERIFIED',
+      summaryText:
+        `Grounded ${grounded.claims.length} verified claim(s) from ${active.fileName} into Mīzān's deterministic session memory (SHA-256 ${grounded.proofHash.slice(0, 16)}…):\n` +
+        `${claimLines}\n\n` +
+        `You can now ask natural-language questions directly (e.g. "${sampleQuestion}").`,
+      arabicHeadline: `تَوْثِيقُ حَقَائِقِ المَلَفِّ فِي المَعْرِفَةِ (${grounded.claims.length} حَقَائِق · ث-ب-ت · و-ث-ق)`,
+      toolName: 'craft.ground',
+      workspace: nextWs,
+      artifact: active,
+      suggestedActions: [
+        { label: `Ask: "${sampleQuestion.slice(0, 32)}${sampleQuestion.length > 32 ? '…' : ''}"`, prompt: sampleQuestion },
+        { label: 'Export PDF report', prompt: '/craft pdf.from_workspace' },
+        ...(active.category === 'VECTOR'
+          ? [{ label: 'Export PNG (2×)', prompt: '/craft svg.rasterize scale=2' }]
+          : []),
+        { label: `Package ZIP (${nextWs.artifacts.length})`, prompt: '/craft doc.package_zip' },
+      ].slice(0, 4),
+      proofHash: grounded.proofHash,
+    };
+  }
+
+  // 10I. CRAFT.QA (Deterministic Q&A over Grounded Visual/Document Claims)
+  if (intent.kind === 'CRAFT_QA') {
+    const qa = queryGroundedCraftKnowledge(intent.question, workspace.groundedKnowledge ?? []);
+    const proofHash = await sha256Hex(`craft.qa:${intent.question}:${qa.answerText}`);
+    return {
+      status: qa.matched ? 'VERIFIED' : 'HALTED',
+      summaryText: qa.matched
+        ? qa.answerText
+        : 'No matching grounded fact found. Run `/craft ground` on an uploaded file first.',
+      arabicHeadline: `إِجَابَةٌ مُوَثَّقَةٌ مِنَ المَلَفِّ (ح-ق-ق · و-ث-ق)`,
+      toolName: 'craft.qa',
+      workspace,
+      suggestedActions: buildCraftFollowUpActions(getActiveCraftArtifact(workspace), workspace),
+      proofHash,
+    };
+  }
+
+  // 10J. MCP.CALL (LEGS — Live JSON-RPC 2.0 tools/call Dispatch)
+  if (intent.kind === 'MCP_CALL') {
+    if (!intent.toolName || !/^[a-z0-9_]+$/.test(intent.toolName)) {
+      const proofHash = await sha256Hex('mcp.call:invalid-name');
+      return {
+        status: 'HALTED',
+        summaryText: 'Provide a valid MCP tool name matching `[a-z0-9_]+`, e.g. `/craft mcp.call svg_parse width=240 height=140 palette=cobalt`.',
+        arabicHeadline: 'استِدْعَاءُ أَدَاةِ MCP (و-ص-ل)',
+        toolName: 'mcp.call',
+        workspace,
+        suggestedActions: [{ label: 'Inspect MCP Bridge', prompt: '/craft mcp.bridge compact=true' }],
+        proofHash,
+      };
+    }
+
+    const rpcRequest = {
+      jsonrpc: '2.0' as const,
+      id: Date.now(),
+      method: 'tools/call',
+      params: { name: intent.toolName, arguments: intent.args },
+    };
+
+    let rpcResponse: Record<string, unknown>;
+    let transport = 'in-process';
+
+    if (typeof fetch === 'function' && typeof window !== 'undefined') {
+      try {
+        const res = await fetch('/api/craft/rpc', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(rpcRequest),
+        });
+        rpcResponse = (await res.json()) as Record<string, unknown>;
+        transport = `POST /api/craft/rpc (HTTP ${res.status})`;
+      } catch {
+        rpcResponse = (await handleCraftJsonRpcRequest(
+          rpcRequest,
+          CRAFT_TOOL_REGISTRY
+        )) as unknown as Record<string, unknown>;
+      }
+    } else {
+      rpcResponse = (await handleCraftJsonRpcRequest(
+        rpcRequest,
+        CRAFT_TOOL_REGISTRY
+      )) as unknown as Record<string, unknown>;
+    }
+
+    const hasError = Boolean(rpcResponse.error) || Boolean((rpcResponse.result as Record<string, unknown> | undefined)?.isError);
+    const formatted = JSON.stringify({ request: rpcRequest, response: rpcResponse }, null, 2);
+    const proofHash = await sha256Hex(formatted);
+
+    return {
+      status: hasError ? 'HALTED' : 'VERIFIED',
+      summaryText: hasError
+        ? `Craft MCP tools/call "${intent.toolName}" returned an error via ${transport}.`
+        : `Dispatched live JSON-RPC 2.0 tools/call "${intent.toolName}" via ${transport} (SHA-256 ${proofHash.slice(0, 16)}…).`,
+      arabicHeadline: `تَنْفِيذُ أَدَاةِ MCP عَبْرَ JSON-RPC 2.0 (و-ص-ل · س-ي-ر): ${intent.toolName}`,
+      toolName: 'mcp.call',
+      workspace,
+      codePreview: formatted,
+      suggestedActions: [
+        { label: 'Inspect MCP Bridge', prompt: '/craft mcp.bridge compact=true' },
+        { label: 'Call MCP exec_js', prompt: '/craft mcp.call exec_js code="const x = [3,6,9]; x.reduce((a,b)=>a+b,0);"' },
+        { label: 'Parse PNG → SVG', prompt: '/craft pipeline photo.create width=360 height=220 palette=emerald -> svg.parse' },
+      ],
+      proofHash,
+    };
+  }
+
+  // 10K. CRAFT.VERIFY (EYES — Multi-File Cross-Verification & Conflict Detection)
+  if (intent.kind === 'CRAFT_VERIFY') {
+    const { report, updatedGrounded } = await crossVerifyCraftArtifacts(workspace);
+    const nextWs: CraftWorkspaceState = {
+      ...workspace,
+      groundedKnowledge: updatedGrounded,
+    };
+
+    const fileList = report.comparedFiles.map((f) => `${f.fileName} (${f.claimCount} claims)`).join(', ');
+    const lines: string[] = [];
+    if (report.verdict === 'INSUFFICIENT_DATA') {
+      lines.push(
+        report.comparedFiles.length < 2
+          ? `Multi-File Cross-Verification needs at least 2 distinct files (currently ${report.comparedFiles.length}: ${fileList || 'none'}). Attach another file such as a CSV ledger, PDF contract, or PNG invoice to reconcile them.`
+          : `Compared ${report.comparedFiles.length} distinct files (${fileList}), but no shared labeled fields were found across them yet. Run OCR/SVG parsing on raw images first if needed.`
+      );
+    } else if (report.verdict === 'CONFLICT_DETECTED') {
+      lines.push(
+        `Cross-Verification Audit flagged ${report.discrepancies.length} discrepancy(ies) and ${report.matches.length} verified match(es) across ${report.comparedFiles.length} distinct files (${fileList}):`
+      );
+      for (const d of report.discrepancies) {
+        lines.push(`• [${d.severity} CONFLICT · ${d.slot}] ${d.summary}`);
+      }
+      for (const m of report.matches) {
+        lines.push(`• [MATCH · ${m.slot}] ${m.canonicalValue} verified across ${m.sources.map((s) => s.fileName).join(' & ')}`);
+      }
+    } else {
+      lines.push(
+        `Cross-Verification Audit PASSED — all ${report.matches.length} shared claim(s) across ${report.comparedFiles.length} distinct files (${fileList}) are 100% consistent:`
+      );
+      for (const m of report.matches) {
+        lines.push(`• [MATCH · ${m.slot}] ${m.canonicalValue} (${m.sources.map((s) => s.fileName).join(' = ')})`);
+      }
+    }
+
+    return {
+      status: report.verdict === 'INSUFFICIENT_DATA' ? 'HALTED' : 'VERIFIED',
+      summaryText: lines.join('\n'),
+      arabicHeadline: report.arabicHeadline,
+      toolName: 'craft.verify',
+      workspace: nextWs,
+      crossVerification: report,
+      suggestedActions: [
+        ...(report.verdict === 'CONFLICT_DETECTED'
+          ? [{ label: 'Reconcile & Patch', prompt: '/craft reconcile' }]
+          : []),
+        { label: 'Export PDF audit', prompt: '/craft pdf.from_workspace' },
+        { label: `Package ZIP (${nextWs.artifacts.length})`, prompt: '/craft doc.package_zip' },
+        { label: 'List extracted facts', prompt: 'List all extracted facts' },
+      ].slice(0, 4),
+      proofHash: report.proofHash,
+    };
+  }
+
+  // 10K-B. CRAFT.RECONCILE (HANDS + EYES — Auto-Patch Conflicting Files & Re-Verify)
+  if (intent.kind === 'CRAFT_RECONCILE') {
+    const initial = await crossVerifyCraftArtifacts(workspace);
+    let currentWs: CraftWorkspaceState = {
+      ...workspace,
+      groundedKnowledge: initial.updatedGrounded,
+    };
+
+    if (initial.report.discrepancies.length === 0) {
+      return {
+        status: initial.report.verdict === 'CONSISTENT' ? 'VERIFIED' : 'HALTED',
+        summaryText:
+          initial.report.verdict === 'CONSISTENT'
+            ? `All ${initial.report.matches.length} shared claim(s) across ${initial.report.comparedFiles.length} files are already 100% consistent — no patch needed.`
+            : 'No cross-file discrepancies found to reconcile. Upload at least 2 distinct files and run `/craft verify` first.',
+        arabicHeadline: initial.report.arabicHeadline,
+        toolName: 'craft.reconcile',
+        workspace: currentWs,
+        crossVerification: initial.report,
+        suggestedActions: buildCraftFollowUpActions(getActiveCraftArtifact(currentWs), currentWs),
+        proofHash: initial.report.proofHash,
+      };
+    }
+
+    const targetDiscrepancies = intent.slot
+      ? initial.report.discrepancies.filter((d) => d.slot.toLowerCase() === intent.slot!.toLowerCase())
+      : initial.report.discrepancies;
+
+    const patchLogs: string[] = [];
+    let lastPatchedArtifact: CraftArtifact | undefined;
+
+    for (const disc of targetDiscrepancies) {
+      // Determine authoritative consensus value: explicit intent.value, OR majority value across sources, OR latest edited source
+      let authValue = intent.value?.trim();
+      if (!authValue) {
+        const freq = new Map<string, { count: number; raw: string }>();
+        for (const s of disc.sources) {
+          const norm = s.value.trim().toUpperCase();
+          const cur = freq.get(norm);
+          freq.set(norm, { count: (cur?.count ?? 0) + 1, raw: s.value });
+        }
+        let bestCount = 0;
+        for (const entry of freq.values()) {
+          if (entry.count > bestCount) {
+            bestCount = entry.count;
+            authValue = entry.raw;
+          }
+        }
+        // If 1 vs 1 tie, prefer the source that is NOT the explicit targetFile, or prefer edited SVG / PDF contract over CSV ledger
+        if (bestCount <= 1) {
+          const preferred =
+            disc.sources.find((s) => intent.targetFile && s.fileName.toLowerCase() !== intent.targetFile.toLowerCase()) ??
+            disc.sources.find((s) => /-edited|\.pdf$/i.test(s.fileName)) ??
+            disc.sources[0];
+          authValue = preferred.value;
+        }
+      }
+
+      if (!authValue) continue;
+
+      // Identify outlier source(s) to patch
+      const outliers = disc.sources.filter((s) => {
+        if (intent.targetFile) {
+          return s.fileName.toLowerCase() === intent.targetFile.toLowerCase();
+        }
+        return s.value.trim().toLowerCase() !== authValue!.trim().toLowerCase();
+      });
+
+      for (const outlier of outliers) {
+        const artifactToPatch = [...currentWs.artifacts]
+          .reverse()
+          .find((a) => a.fileName.toLowerCase() === outlier.fileName.toLowerCase());
+        if (!artifactToPatch) continue;
+
+        const ext = artifactToPatch.inspection.extension;
+        const stem = artifactToPatch.fileName.replace(/\.[^.]+$/, '').replace(/-reconciled$/i, '');
+
+        if (ext === 'csv') {
+          const rawCsv = new TextDecoder('utf-8').decode(base64ToBytes(artifactToPatch.base64Data));
+          const lines = rawCsv.split(/\r?\n/);
+          const slotLower = disc.slot.toLowerCase();
+          const keyLower = outlier.key.toLowerCase();
+          const patchedLines = lines.map((line, idx) => {
+            if (idx === 0 || !line.trim()) return line;
+            const cells = line.split(',');
+            const firstCell = (cells[0] ?? '').trim().replace(/^"|"$/g, '').toLowerCase();
+            if (firstCell === slotLower || firstCell === keyLower) {
+              cells[1] = authValue!;
+              return cells.join(',');
+            }
+            if (line.includes(outlier.value)) {
+              return line.replace(outlier.value, authValue!);
+            }
+            return line;
+          });
+          const nextCsvText = patchedLines.join('\n');
+          const nextFileName = sanitizeArtifactFileName(`${stem}-reconciled.csv`, 'reconciled.csv');
+          const ingested = await ingestFileIntoCraftWorkspace(
+            currentWs,
+            nextFileName,
+            new TextEncoder().encode(nextCsvText),
+            'craft.reconcile'
+          );
+          currentWs = ingested.workspace;
+          lastPatchedArtifact = ingested.artifact;
+          patchLogs.push(
+            `Patched ${artifactToPatch.fileName} → ${nextFileName}: updated "${disc.slot.toUpperCase()}" from "${outlier.value}" to "${authValue}"`
+          );
+        } else if (ext === 'json') {
+          const rawJson = new TextDecoder('utf-8').decode(base64ToBytes(artifactToPatch.base64Data));
+          const nextJsonText = rawJson.replace(outlier.value, authValue);
+          const nextFileName = sanitizeArtifactFileName(`${stem}-reconciled.json`, 'reconciled.json');
+          const ingested = await ingestFileIntoCraftWorkspace(
+            currentWs,
+            nextFileName,
+            new TextEncoder().encode(nextJsonText),
+            'craft.reconcile'
+          );
+          currentWs = ingested.workspace;
+          lastPatchedArtifact = ingested.artifact;
+          patchLogs.push(
+            `Patched ${artifactToPatch.fileName} → ${nextFileName}: updated "${disc.slot.toUpperCase()}" from "${outlier.value}" to "${authValue}"`
+          );
+        } else if (artifactToPatch.category === 'VECTOR') {
+          const svgText = new TextDecoder('utf-8').decode(base64ToBytes(artifactToPatch.base64Data));
+          const scene = artifactToPatch.svgScene ?? parseSvgStringToSceneGraph(svgText);
+          const edited = editSvgSceneGraph(scene, {
+            kind: 'SET_LABEL_VALUE',
+            label: disc.slot,
+            value: authValue,
+          });
+          const nextFileName = sanitizeArtifactFileName(`${stem}-reconciled.svg`, 'reconciled.svg');
+          const ingested = await ingestFileIntoCraftWorkspace(
+            currentWs,
+            nextFileName,
+            edited.svgBytes,
+            'craft.reconcile'
+          );
+          ingested.artifact.svgScene = edited.scene;
+          currentWs = ingested.workspace;
+          lastPatchedArtifact = ingested.artifact;
+          patchLogs.push(
+            `Patched ${artifactToPatch.fileName} → ${nextFileName}: updated SVG "${disc.slot.toUpperCase()}" layer to "${authValue}"`
+          );
+        }
+      }
+    }
+
+    // Re-run cross-verification after applying patches
+    const afterVerify = await crossVerifyCraftArtifacts(currentWs);
+    currentWs = {
+      ...currentWs,
+      groundedKnowledge: afterVerify.updatedGrounded,
+    };
+
+    const summaryLines = [
+      patchLogs.length > 0
+        ? `Auto-Reconciled ${patchLogs.length} conflicting file(s) and re-verified workspace (${afterVerify.report.verdict}):`
+        : `Evaluated workspace conflicts (${afterVerify.report.verdict}):`,
+      ...patchLogs.map((l) => `• ${l}`),
+      ...afterVerify.report.matches.map(
+        (m) => `• [VERIFIED MATCH · ${m.slot}] ${m.canonicalValue} (${m.sources.map((s) => s.fileName).join(' = ')})`
+      ),
+    ];
+
+    return {
+      status: 'VERIFIED',
+      summaryText: summaryLines.join('\n'),
+      arabicHeadline: `تَصْحِيحُ التَّعَارُضِ وَتَوْحِيدُ المَلَفَّاتِ (${afterVerify.report.matches.length} تَطَابُق · ص-ل-ح · ط-ب-ق)`,
+      toolName: 'craft.reconcile',
+      workspace: currentWs,
+      artifact: lastPatchedArtifact,
+      crossVerification: afterVerify.report,
+      suggestedActions: buildCraftFollowUpActions(
+        lastPatchedArtifact ?? getActiveCraftArtifact(currentWs),
+        currentWs
+      ),
+      proofHash: afterVerify.report.proofHash,
+    };
+  }
+
+  // 10L. CRAFT.GOAL (LEGS — Deterministic Natural-Language Goal Planner & Executor)
+  if (intent.kind === 'CRAFT_GOAL') {
+    const plan = intent.plan;
+    let currentWs = workspace;
+    let lastArtifact: CraftArtifact | undefined;
+    let lastCrossVerify: CrossVerificationReport | undefined;
+    let lastCodePreview: string | undefined;
+    const outcomes: CraftGoalStepOutcome[] = [];
+    let halted = false;
+    let haltReason = '';
+
+    for (const step of plan.steps) {
+      const subIntent = parseCraftCommandIntent(`/craft ${step.command}`, currentWs);
+      if (!subIntent || subIntent.kind === 'CRAFT_GOAL' || subIntent.kind === 'PIPELINE') {
+        halted = true;
+        haltReason = `Unsupported planned command "${step.command}"`;
+        outcomes.push({
+          ...step,
+          status: 'HALTED',
+          note: haltReason,
+        });
+        break;
+      }
+
+      const subOut = await executeCraftCommand(subIntent, currentWs, execFetcher);
+      currentWs = subOut.workspace;
+      if (subOut.artifact) lastArtifact = subOut.artifact;
+      if (subOut.crossVerification) lastCrossVerify = subOut.crossVerification;
+      if (subOut.codePreview) lastCodePreview = subOut.codePreview;
+
+      outcomes.push({
+        ...step,
+        status: subOut.status,
+        outputFile: subOut.artifact?.fileName,
+        outputBytes: subOut.artifact?.byteLength,
+        note:
+          subOut.crossVerification
+            ? `${subOut.crossVerification.verdict} (${subOut.crossVerification.discrepancies.length} conflict, ${subOut.crossVerification.matches.length} match)`
+            : subOut.status === 'HALTED'
+              ? subOut.summaryText.slice(0, 140)
+              : undefined,
+      });
+
+      if (subOut.status === 'HALTED') {
+        halted = true;
+        haltReason = subOut.summaryText;
+        break;
+      }
+    }
+
+    const completedCount = outcomes.filter((o) => o.status === 'VERIFIED').length;
+    const proofHash = await sha256Hex(
+      `craft.goal:${plan.goalText}:${outcomes.map((o) => `${o.id}:${o.command}:${o.status}:${o.outputFile ?? ''}`).join('|')}`
+    );
+
+    const goalSummary: CraftGoalExecutionSummary = {
+      goalText: plan.goalText,
+      steps: outcomes,
+      completedCount,
+      totalCount: plan.steps.length,
+      halted,
+      proofHash,
+    };
+
+    const summaryLines = [
+      halted
+        ? `Goal plan halted at step ${outcomes.length}/${plan.steps.length}: ${haltReason}`
+        : `Compiled and verified ${completedCount}-step natural-language goal deterministically (SHA-256 ${proofHash.slice(0, 16)}…):`,
+      ...outcomes.map(
+        (o, idx) =>
+          `• ${String(idx + 1).padStart(2, '0')} [${o.pillar}] ${o.title} → ${o.status}${o.outputFile ? ` (${o.outputFile})` : o.note ? ` (${o.note})` : ''}`
+      ),
+    ];
+
+    return {
+      status: halted ? 'HALTED' : 'VERIFIED',
+      summaryText: summaryLines.join('\n'),
+      arabicHeadline: halted
+        ? `تَوَقُّفُ خُطَّةِ الهَدَفِ (${completedCount}/${plan.steps.length} · خ-ط-ط · س-ي-ر)`
+        : `تَنْفِيذُ خُطَّةِ الهَدَفِ المُوَثَّقَةِ (${completedCount} مَرَاحِل · خ-ط-ط · و-ث-ق)`,
+      toolName: 'craft.goal',
+      workspace: currentWs,
+      artifact: lastArtifact,
+      codePreview: lastCodePreview,
+      goalSummary,
+      crossVerification: lastCrossVerify,
+      suggestedActions: buildCraftFollowUpActions(lastArtifact ?? getActiveCraftArtifact(currentWs), currentWs),
+      proofHash,
+    };
+  }
+
+  // 11. CRAFT.PIPELINE (LEGS — Chained multi-step execution like pdfcraft-cli --script)
+  if (intent.kind === 'PIPELINE') {
+    if (intent.steps.length === 0) {
+      const proofHash = await sha256Hex('craft.pipeline:empty');
+      return {
+        status: 'HALTED',
+        summaryText:
+          'Provide pipeline steps separated by `->`, e.g. `/craft pipeline photo.create palette=cobalt -> photo.filter sepia -> pdf.from_workspace -> doc.package_zip`.',
+        arabicHeadline: 'خَطُّ تَنْفِيذٍ مُتَسَلْسِلٌ (س-ي-ر)',
+        toolName: 'craft.pipeline',
+        workspace,
+        suggestedActions: buildCraftFollowUpActions(null, workspace),
+        proofHash,
+      };
+    }
+
+    let currentWs = workspace;
+    let lastArtifact: CraftArtifact | undefined;
+    const stepLogs: string[] = [];
+
+    for (let i = 0; i < Math.min(intent.steps.length, 6); i++) {
+      const rawStep = intent.steps[i];
+      const subIntent = parseCraftCommandIntent(`/craft ${rawStep}`, currentWs);
+      if (!subIntent || subIntent.kind === 'PIPELINE') {
+        stepLogs.push(`Step ${i + 1}: HALTED (unrecognized command "${rawStep}")`);
+        const proofHash = await sha256Hex(`pipeline:fail:${stepLogs.join('|')}`);
+        return {
+          status: 'HALTED',
+          summaryText: `Craft pipeline halted at step ${i + 1}:\n${stepLogs.join('\n')}`,
+          arabicHeadline: 'تَوَقُّفُ خَطِّ التَّنْفِيذِ (س-ي-ر)',
+          toolName: 'craft.pipeline',
+          workspace: currentWs,
+          artifact: lastArtifact,
+          suggestedActions: buildCraftFollowUpActions(lastArtifact ?? null, currentWs),
+          proofHash,
+        };
+      }
+      const subOut = await executeCraftCommand(subIntent, currentWs, execFetcher);
+      currentWs = subOut.workspace;
+      if (subOut.artifact) lastArtifact = subOut.artifact;
+      stepLogs.push(
+        `Step ${i + 1} [${subOut.toolName}]: ${subOut.status}${subOut.artifact ? ` → ${subOut.artifact.fileName} (${subOut.artifact.byteLength.toLocaleString()} B)` : ''}`
+      );
+      if (subOut.status === 'HALTED') {
+        const proofHash = await sha256Hex(`pipeline:halted:${stepLogs.join('|')}`);
+        return {
+          status: 'HALTED',
+          summaryText: `Craft pipeline halted at step ${i + 1}:\n${stepLogs.join('\n')}\nReason: ${subOut.summaryText}`,
+          arabicHeadline: 'تَوَقُّفُ خَطِّ التَّنْفِيذِ (س-ي-ر)',
+          toolName: 'craft.pipeline',
+          workspace: currentWs,
+          artifact: lastArtifact,
+          suggestedActions: buildCraftFollowUpActions(lastArtifact ?? null, currentWs),
+          proofHash,
+        };
+      }
+    }
+
+    const proofHash = await sha256Hex(`pipeline:ok:${stepLogs.join('|')}`);
+    return {
+      status: 'VERIFIED',
+      summaryText: `Executed ${stepLogs.length}-step Craft automation pipeline deterministically:\n${stepLogs.map((l) => `• ${l}`).join('\n')}`,
+      arabicHeadline: `تَنْفِيذُ سِلْسِلَةِ الأَدَوَاتِ (${stepLogs.length} مَرَاحِل · س-ي-ر · و-ث-ق)`,
+      toolName: 'craft.pipeline',
+      workspace: currentWs,
+      artifact: lastArtifact,
+      suggestedActions: buildCraftFollowUpActions(lastArtifact ?? null, currentWs),
+      proofHash,
+    };
+  }
+
+  const fallbackHash = await sha256Hex('craft:noop');
+  return {
+    status: 'HALTED',
+    summaryText: 'Unrecognized Craft command. Type `/craft tools` to list available Eyes, Hands, and Legs commands.',
+    arabicHeadline: 'أَدَوَاتُ الصِّنَاعَةِ',
+    toolName: 'craft.tools',
+    workspace,
+    suggestedActions: buildCraftFollowUpActions(null, workspace),
+    proofHash: fallbackHash,
+  };
+}

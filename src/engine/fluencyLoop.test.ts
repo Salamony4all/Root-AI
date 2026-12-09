@@ -12,7 +12,10 @@ import {
   processDialogueTurn,
   runConversationalFluencyBenchmark,
 } from './dialogue';
-import { deriveTriliteralRootFromArabicSurface } from './seedGenerator';
+import {
+  deriveTriliteralRootFromArabicSurface,
+  parseOpenSeedQuery,
+} from './seedGenerator';
 import { runDictionaryLookup } from './dictionary';
 import { DEFAULT_LEXICON } from './lexicon';
 import { DEFAULT_ARABIC_ONTOLOGY } from './arabicOntology';
@@ -496,6 +499,60 @@ test('FLU-10: Live Tool Sandbox Execution (/run) enforces parameter and KB quant
   assert.match(memTurn.assistantMessage.text, /Classical Arabic roots/i);
   assert.match(memTurn.assistantMessage.text, /1 registered agentic tool contract/i);
 });
+
+test('FLU-11: Self-grounding & capability queries ("what is your abilities?", "is it self grounded?") introspect live runtime state without leaking to Wikipedia', async () => {
+  // 1. parseOpenSeedQuery must reject second-person and self-grounding queries
+  assert.equal(parseOpenSeedQuery('what is your abilities?'), null);
+  assert.equal(parseOpenSeedQuery('what are your capabilities?'), null);
+  assert.equal(parseOpenSeedQuery('is it self grounded?'), null);
+  assert.equal(parseOpenSeedQuery('ما هي قدراتك؟'), null);
+
+  // 2. parseCapabilityOrMetaQuery must classify them accurately
+  const abPlan = parseCapabilityOrMetaQuery('what is your abilities?');
+  assert.ok(abPlan && abPlan.category === 'OVERVIEW' && abPlan.isSupported === true);
+  const sgPlan = parseCapabilityOrMetaQuery('is it self grounded?');
+  assert.ok(sgPlan && sgPlan.category === 'SELF_GROUNDING' && sgPlan.isSupported === true);
+
+  const cache = new ProofCache();
+  let state = createInitialDiscourseState();
+
+  // 3. Turn 1: "what is your abilities?" -> live self-grounded runtime introspection
+  const t1 = await processDialogueTurn({
+    userInput: 'what is your abilities?',
+    state,
+    corpus: DEFAULT_LEXICON,
+    proofCache: cache,
+    facts: [],
+    rules: DEFAULT_HORN_RULES,
+    ontology: DEFAULT_ARABIC_ONTOLOGY,
+    onCommitVerifiedRun: () => ({ updatedFacts: [] }),
+  });
+  state = t1.nextState;
+  assert.equal(t1.assistantMessage.status, 'VERIFIED');
+  assert.match(t1.assistantMessage.text, /self-grounded Classical Arabic algebraic reasoning engine/i);
+  assert.match(t1.assistantMessage.text, /25 Craft tools/i);
+  assert.doesNotMatch(t1.assistantMessage.text, /Multiplicity/i);
+  assert.doesNotMatch(t1.assistantMessage.arabicText ?? '', /[a-zA-Z]/);
+  assert.ok((t1.assistantMessage.thinkingTrace?.fluencyLoop?.finalScore ?? 0) >= 95);
+
+  // 4. Turn 2: "is it self grounded?" -> explicit self-grounding verification with live workspace counts
+  const t2 = await processDialogueTurn({
+    userInput: 'is it self grounded?',
+    state,
+    corpus: DEFAULT_LEXICON,
+    proofCache: cache,
+    facts: [],
+    rules: DEFAULT_HORN_RULES,
+    ontology: DEFAULT_ARABIC_ONTOLOGY,
+    onCommitVerifiedRun: () => ({ updatedFacts: [] }),
+  });
+  assert.equal(t2.assistantMessage.status, 'VERIFIED');
+  assert.match(t2.assistantMessage.text, /^Yes, I am self-grounded directly in my live Classical Arabic/i);
+  assert.match(t2.assistantMessage.text, /25 deterministic Craft Eyes, Hands, and Legs tools/i);
+  assert.doesNotMatch(t2.assistantMessage.arabicText ?? '', /[a-zA-Z]/);
+  assert.ok((t2.assistantMessage.thinkingTrace?.fluencyLoop?.finalScore ?? 0) >= 95);
+});
+
 
 
 

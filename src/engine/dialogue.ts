@@ -69,6 +69,7 @@ import {
   runKbStats,
   runMathEval,
   runProofAudit,
+  TOOL_REGISTRY,
   ToolName,
 } from './tools';
 import { stripDiacritics } from './unzipper';
@@ -168,6 +169,7 @@ import {
 import {
   auditCodeAgainstSkills,
   InstalledMarkdownSkill,
+  matchRelevantSkills,
   parseMarkdownSkill,
   parseSkillRegistryCommand,
   SkillComplianceAudit,
@@ -196,7 +198,32 @@ import {
   isHelpCommand,
   suggestClosestSlashCommands,
 } from './commandRouter';
-export type { AgenticExecutionResult, CorrespondenceDraft, DialectNormalizationResult, DiscourseTurnRecord, FluencyBenchmarkReport, FluencySourceContext, InstalledMarkdownSkill, RootGraphNeuralTrace, SeedKnowledgeStore, SelfDevelopLoopTrace, SerializedRootGraphSnapshot, SkillComplianceAudit, StructuredArtifactOutput, SynthesizedToolContract };
+import {
+  buildReactiveGithubActions,
+  ConnectedGithubContext,
+  fetchGithubConnect,
+  fetchGithubRepoFile,
+  GithubConnectApiResponse,
+  GithubFileApiResponse,
+  GithubFollowUpAction,
+  parseGithubConnectorIntent,
+} from './githubConnector';
+import {
+  buildCraftFollowUpActions,
+  CRAFT_TOOL_REGISTRY,
+  CraftArtifact,
+  CraftExecFetcher,
+  CraftGoalExecutionSummary,
+  CraftWorkspaceState,
+  createEmptyCraftWorkspace,
+  CrossVerificationReport,
+  executeCraftCommand,
+  fetchCraftSandboxExec,
+  ingestFileIntoCraftWorkspace,
+  parseCraftCommandIntent,
+} from './craftRuntime';
+import { extractCandidateDatalogSentences } from './craftGrounder';
+export type { AgenticExecutionResult, ConnectedGithubContext, CorrespondenceDraft, CraftArtifact, CraftGoalExecutionSummary, CraftWorkspaceState, CrossVerificationReport, DialectNormalizationResult, DiscourseTurnRecord, FluencyBenchmarkReport, FluencySourceContext, GithubFollowUpAction, InstalledMarkdownSkill, RootGraphNeuralTrace, SeedKnowledgeStore, SelfDevelopLoopTrace, SerializedRootGraphSnapshot, SkillComplianceAudit, StructuredArtifactOutput, SynthesizedToolContract };
 
 export type SpeechAct =
   | 'ASSERT'
@@ -238,6 +265,8 @@ export interface DiscourseState {
   installedSkills?: InstalledMarkdownSkill[];
   neuralSnapshot?: SerializedRootGraphSnapshot | null;
   recentTurns?: DiscourseTurnRecord[];
+  connectedGithub?: ConnectedGithubContext | null;
+  craftWorkspace?: CraftWorkspaceState;
 }
 
 export interface DialogueMessage {
@@ -260,6 +289,10 @@ export interface DialogueMessage {
   sourceHost?: string;
   sourceSha256?: string;
   details?: string[];
+  suggestedActions?: GithubFollowUpAction[];
+  craftArtifact?: CraftArtifact;
+  craftGoalSummary?: CraftGoalExecutionSummary;
+  craftCrossVerification?: CrossVerificationReport;
   thinkingTrace?: ArabicCoreThinkingTrace;
   durationMs?: number;
   timestamp: number;
@@ -297,6 +330,7 @@ export function createInitialDiscourseState(): DiscourseState {
     seedStore: createInitialSeedKnowledgeStore(),
     installedSkills: [],
     recentTurns: [],
+    craftWorkspace: createEmptyCraftWorkspace(),
   };
 }
 
@@ -736,6 +770,20 @@ export interface ProcessDialogueParams {
   onMultiClauseMemoryUpdated?: (nextMemory: MultiClauseMemory) => void;
   onCodeArtifactSynthesized?: (artifact: SynthesizedCodeArtifact) => void;
   webSotFetcher?: (queryOrUrl: string) => Promise<WebSotFetchResponse>;
+  githubConnectFetcher?: (target: string) => Promise<GithubConnectApiResponse>;
+  githubFileFetcher?: (params: {
+    owner: string;
+    repo: string;
+    path: string;
+    ref?: string;
+  }) => Promise<GithubFileApiResponse>;
+  craftExecFetcher?: CraftExecFetcher;
+  attachedFile?: {
+    fileName: string;
+    bytes: Uint8Array;
+    rgba?: { width: number; height: number; rgba: Uint8Array };
+    inflatedPdfText?: string;
+  };
   neuralModel?: RootGraphNeuralTransformer;
   onNeuralModelUpdated?: (model: RootGraphNeuralTransformer) => void;
   /** Optional explicit dialogue history supplied by UI callers */
@@ -965,6 +1013,7 @@ export async function processDialogueTurn(
     msg.status === 'HALTED' ||
     Boolean(msg.toolUsed) ||
     Boolean(msg.codePreview) ||
+    Boolean(msg.suggestedActions?.length) ||
     Boolean(msg.thinkingTrace?.fluencyLoop) ||
     originalTrimmed.startsWith('/');
 
@@ -1275,6 +1324,823 @@ async function processDialogueTurnCore(
         nextState,
       };
     }
+
+    // 0.0-CRAFT STORYTOLD-INSPIRED EYES, HANDS & LEGS MULTIMODAL WORKBENCH
+    //           Handles attached media/binary/code files, `/craft ...`, `/exec ...`,
+    //           and reactive follow-up transformations (PNG, PDF, WAV, SVG, CSV/JSON, ZIP, JS VM).
+    if (params.attachedFile) {
+      const currentWs = nextState.craftWorkspace ?? createEmptyCraftWorkspace();
+      const ingested = await ingestFileIntoCraftWorkspace(
+        currentWs,
+        params.attachedFile.fileName,
+        params.attachedFile.bytes,
+        'craft.upload',
+        params.attachedFile.rgba,
+        params.attachedFile.inflatedPdfText
+      );
+      nextState = { ...nextState, craftWorkspace: ingested.workspace };
+
+      // Also auto-run installed .md skill guard check if the attached file is source code
+      let skillAuditNote = '';
+      if (
+        ingested.artifact.category === 'CODE' &&
+        ingested.artifact.inspection.extractedText &&
+        (nextState.installedSkills ?? []).some((s) => s.enabled)
+      ) {
+        const audit = await auditCodeAgainstSkills({
+          code: ingested.artifact.inspection.extractedText,
+          skills: nextState.installedSkills ?? [],
+          filePath: ingested.artifact.fileName,
+        });
+        skillAuditNote =
+          audit.status === 'PASSED'
+            ? `\nSkill Compliance Audit: PASSED against ${audit.checkedSkills.length} active skill(s).`
+            : `\nSkill Compliance Audit: ${audit.violations.length} violation(s) flagged — ${audit.violations[0]?.ruleText ?? ''}`;
+      }
+
+      const inspectRes = await executeCraftCommand(
+        { kind: 'INSPECT', fileName: ingested.artifact.fileName },
+        ingested.workspace,
+        params.craftExecFetcher ?? fetchCraftSandboxExec
+      );
+      const ms = elapsedMs();
+      const trace = buildToolThinkingTrace({
+        durationMs: ms,
+        rawInput: originalRawInput,
+        arabicIR: inspectRes.arabicHeadline,
+        halted: false,
+        toolName: 'craft.inspect',
+        guardSummary: `${ingested.artifact.fileName} · ${ingested.artifact.inspection.detectedFormat}`,
+        datalogSteps: [
+          `Magic header: ${ingested.artifact.inspection.magicHex}`,
+          `Category: ${ingested.artifact.category} (${ingested.artifact.byteLength} bytes)`,
+        ],
+        parentHashes: parentFactHashes,
+        outputHash: ingested.artifact.sha256,
+      });
+
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: `${inspectRes.summaryText}${skillAuditNote}`,
+          arabicText: inspectRes.arabicHeadline,
+          speechAct: 'TOOL_COMMAND',
+          arabicIR: 'CRAFT_EYES_INSPECT',
+          proofHash: ingested.artifact.sha256,
+          parentFactHashes,
+          status: 'VERIFIED',
+          craftArtifact: ingested.artifact,
+          suggestedActions: buildCraftFollowUpActions(ingested.artifact, ingested.workspace),
+          thinkingTrace: trace,
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
+    const craftIntent = parseCraftCommandIntent(originalRawInput, nextState.craftWorkspace);
+    if (craftIntent) {
+      const currentWs = nextState.craftWorkspace ?? createEmptyCraftWorkspace();
+      const craftOut = await executeCraftCommand(
+        craftIntent,
+        currentWs,
+        params.craftExecFetcher ?? fetchCraftSandboxExec
+      );
+      nextState = { ...nextState, craftWorkspace: craftOut.workspace };
+
+      // Bridge OCR / SVG / PDF / DOCX propositional sentences into the live Classical Arabic Datalog Knowledge Base
+      const datalogNotes: string[] = [];
+      const ranGround =
+        craftOut.toolName === 'craft.ground' ||
+        craftOut.goalSummary?.steps.some((s) => s.command === 'craft.ground');
+      const targetArtifact =
+        craftOut.artifact ??
+        (craftOut.workspace.activeArtifactId
+          ? craftOut.workspace.artifacts.find((a) => a.id === craftOut.workspace.activeArtifactId)
+          : craftOut.workspace.artifacts[craftOut.workspace.artifacts.length - 1]);
+
+      if (ranGround && targetArtifact) {
+        const candidateSentences = extractCandidateDatalogSentences(targetArtifact);
+        let workingFacts = [...params.facts];
+        for (const sent of candidateSentences) {
+          // Skip questions
+          if (/^(?:what|who|where|did|does|is|are|هَلْ|مَنْ|مَاذَا|أَيْنَ)\b/i.test(sent) || /[?؟]$/.test(sent)) {
+            continue;
+          }
+          try {
+            if (/[\u0600-\u06FF]/.test(sent)) {
+              const vRun = await runVerificationPipeline(sent, enrichedCorpus, params.proofCache);
+              if (vRun.verification.status === 'VERIFIED') {
+                const cOut = params.onCommitVerifiedRun(vRun, {
+                  sourceUrl: `craft://${targetArtifact.fileName}`,
+                  sourceHost: 'craft.local',
+                  title: targetArtifact.fileName,
+                  fetchedAt: new Date().toISOString(),
+                  sourceSha256: targetArtifact.sha256,
+                });
+                workingFacts = cOut.updatedFacts;
+                if (cOut.committedFact) {
+                  datalogNotes.push(
+                    `• [${cOut.committedFact.id}] ${vRun.verification.sentence} (from "${sent}")`
+                  );
+                }
+              }
+            } else {
+              const bridgeRes = await runUxBridgePipeline({
+                englishInput: sent,
+                corpus: enrichedCorpus,
+                proofCache: params.proofCache,
+                facts: workingFacts,
+                rules: params.rules,
+                onCommitVerifiedRun: (run) => {
+                  const cOut = params.onCommitVerifiedRun(run, {
+                    sourceUrl: `craft://${targetArtifact.fileName}`,
+                    sourceHost: 'craft.local',
+                    title: targetArtifact.fileName,
+                    fetchedAt: new Date().toISOString(),
+                    sourceSha256: targetArtifact.sha256,
+                  });
+                  workingFacts = cOut.updatedFacts;
+                  return cOut;
+                },
+              });
+              if (bridgeRes.egress.status === 'VERIFIED' && bridgeRes.verificationRun) {
+                datalogNotes.push(
+                  `• [${bridgeRes.committedFactId ?? 'KB'}] ${bridgeRes.verificationRun.verification.sentence} ← "${sent}"`
+                );
+              }
+            }
+          } catch {
+            // Non-fatal: sentence did not map to a lexicon SVO/VSO triple
+          }
+        }
+      }
+
+      const finalSummaryText =
+        datalogNotes.length > 0
+          ? `${craftOut.summaryText}\n\nArabic Datalog Knowledge Base Grounding (${datalogNotes.length} Horn-clause fact(s) committed for deductive reasoning):\n${datalogNotes.join('\n')}`
+          : craftOut.summaryText;
+
+      const ms = elapsedMs();
+      const trace = buildToolThinkingTrace({
+        durationMs: ms,
+        rawInput: originalRawInput,
+        arabicIR: craftOut.arabicHeadline,
+        halted: craftOut.status === 'HALTED',
+        toolName: craftOut.toolName,
+        guardSummary: `${craftOut.toolName} · ${craftOut.status}`,
+        datalogSteps: [
+          ...(craftOut.artifact
+            ? [
+                `Artifact: ${craftOut.artifact.fileName} (${craftOut.artifact.inspection.detectedFormat})`,
+                `Size: ${craftOut.artifact.byteLength} bytes · SHA-256 sealed`,
+              ]
+            : [`Executed ${craftOut.toolName} deterministically.`]),
+          ...datalogNotes,
+        ],
+        parentHashes: parentFactHashes,
+        outputHash: craftOut.proofHash,
+      });
+
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: finalSummaryText,
+          arabicText: craftOut.arabicHeadline,
+          speechAct: craftOut.toolName === 'exec.js' ? 'CODE_COMMAND' : 'TOOL_COMMAND',
+          arabicIR: `CRAFT_${craftOut.toolName.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`,
+          proofHash: craftOut.proofHash,
+          parentFactHashes,
+          status: craftOut.status,
+          codePreview: craftOut.codePreview,
+          codeTarget: craftOut.codePreview ? 'typescript' : undefined,
+          craftArtifact: craftOut.artifact,
+          craftGoalSummary: craftOut.goalSummary,
+          craftCrossVerification: craftOut.crossVerification,
+          suggestedActions: craftOut.suggestedActions,
+          thinkingTrace: trace,
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
+    // 0.0-GH LIVE GITHUB CONNECTOR & REACTIVE EXECUTION LOOP
+    //        Handles bare GitHub URLs (`https://github.com/storytold`), `/github`,
+    //        `/github-audit <path>`, repo drill-downs (`inspect figcraft`), and live file audits.
+    const ghIntent = parseGithubConnectorIntent(originalRawInput, params.state.connectedGithub);
+    if (ghIntent) {
+      const ghConnect = params.githubConnectFetcher ?? fetchGithubConnect;
+      const ghFetchFile = params.githubFileFetcher ?? fetchGithubRepoFile;
+      const existingSkills = nextState.installedSkills ?? [];
+
+      const upsertRepoSkill = async (opts: {
+        markdown: string;
+        fallbackName: string;
+        owner: string;
+        repo: string;
+        language?: string;
+        topics?: string[];
+      }): Promise<InstalledMarkdownSkill> => {
+        const parsedSkill = await parseMarkdownSkill(opts.markdown, {
+          corpus: enrichedCorpus,
+          ontology: activeOntology,
+          sourceKind: 'USER_MD',
+          fallbackName: opts.fallbackName,
+        });
+        const extraTags = Array.from(
+          new Set(
+            [
+              opts.owner.toLowerCase(),
+              opts.repo.toLowerCase(),
+              ...(opts.language && opts.language !== 'Unknown' ? [opts.language.toLowerCase()] : []),
+              ...(opts.topics ?? []).map((t) => t.toLowerCase()),
+            ].filter(Boolean)
+          )
+        );
+        const enrichedSkill: InstalledMarkdownSkill = {
+          ...parsedSkill,
+          frontmatter: {
+            ...parsedSkill.frontmatter,
+            tags: Array.from(new Set([...parsedSkill.frontmatter.tags, ...extraTags])),
+          },
+        };
+        const updated = [
+          ...existingSkills.filter((s) => s.slug !== enrichedSkill.slug),
+          enrichedSkill,
+        ];
+        nextState = { ...nextState, installedSkills: updated };
+        return enrichedSkill;
+      };
+
+      if (ghIntent.kind === 'STATUS') {
+        const conn = params.state.connectedGithub;
+        const ms = elapsedMs();
+        if (!conn) {
+          const h = await sealDialogueTurn({ mode: 'GITHUB_STATUS_EMPTY', parentFactHashes });
+          const trace = buildToolThinkingTrace({
+            durationMs: ms,
+            rawInput: originalRawInput,
+            arabicIR: 'رَابِطُ جِيتْهَابَ غَيْرُ مُتَّصِلٍ',
+            halted: false,
+            toolName: 'github_connector',
+            guardSummary: 'No active GitHub connector bound in this session.',
+            datalogSteps: ['Use /github https://github.com/<owner> or paste any GitHub URL to connect.'],
+            parentHashes: parentFactHashes,
+            outputHash: h,
+          });
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: 'No GitHub organization or repository is connected yet. Paste any public GitHub URL (for example, `https://github.com/storytold` or a direct `SKILL.md` link) or run `/github <owner/repo>` to connect and auto-compile its agent rules.',
+              arabicText: 'رَابِطُ جِيتْهَابَ (ر-ب-ط · و-ث-ق)',
+              speechAct: 'TOOL_COMMAND',
+              arabicIR: 'GITHUB_CONNECTOR_STATUS',
+              proofHash: h,
+              parentFactHashes,
+              status: 'VERIFIED',
+              suggestedActions: [
+                { label: 'Connect storytold', prompt: '/github https://github.com/storytold' },
+              ],
+              thinkingTrace: trace,
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState,
+          };
+        }
+
+        const actions = buildReactiveGithubActions(conn);
+        const h = await sealDialogueTurn({
+          mode: 'GITHUB_STATUS',
+          owner: conn.owner,
+          activeRepo: conn.activeRepo?.fullName ?? null,
+          repoCount: conn.repos.length,
+        });
+        const repoLines = conn.repos
+          .slice(0, 8)
+          .map((r) => `• ${r.fullName} (${r.language}, ★${r.stars.toLocaleString()}) — ${r.description || 'No description'}`);
+        const trace = buildToolThinkingTrace({
+          durationMs: ms,
+          rawInput: originalRawInput,
+          arabicIR: 'حَالَةُ رَابِطِ جِيتْهَابَ الْمُتَّصِلِ',
+          halted: false,
+          toolName: 'github_connector',
+          guardSummary: `Connected to ${conn.canonicalUrl} (${conn.repos.length} repo(s), active: ${conn.activeRepo?.fullName ?? 'none'}).`,
+          datalogSteps: repoLines.slice(0, 5),
+          parentHashes: parentFactHashes,
+          outputHash: h,
+        });
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: `Connected GitHub Connector: ${conn.profileName ?? conn.owner} (${conn.canonicalUrl})\nActive repository: ${conn.activeRepo?.fullName ?? 'None'}${conn.activeRepo?.installedSkillSlug ? ` · Auto-compiled skill "${conn.activeRepo.installedSkillSlug}" (${conn.activeRepo.compiledGuardCount} guard(s))` : ''}\n\nDiscovered repositories (${conn.repos.length}):\n${repoLines.join('\n')}`,
+            arabicText: `مُوَصِّلُ جِيتْهَابَ: ${conn.owner} (ر-ب-ط · و-ث-ق)`,
+            speechAct: 'TOOL_COMMAND',
+            arabicIR: 'GITHUB_CONNECTOR_STATUS',
+            proofHash: h,
+            parentFactHashes,
+            status: 'VERIFIED',
+            sourceUrl: conn.canonicalUrl,
+            sourceHost: 'github.com',
+            sourceSha256: conn.lastSourceSha256,
+            suggestedActions: actions,
+            thinkingTrace: trace,
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      if (ghIntent.kind === 'AUDIT_FILE') {
+        const active = params.state.connectedGithub?.activeRepo;
+        const owner = ghIntent.owner ?? active?.owner;
+        const repo = ghIntent.repo ?? active?.repo;
+        const ref = ghIntent.ref ?? active?.defaultBranch ?? 'main';
+
+        if (!owner || !repo) {
+          const ms = elapsedMs();
+          const h = await sealDialogueTurn({ mode: 'GITHUB_AUDIT_NO_REPO', path: ghIntent.filePath });
+          const trace = buildToolThinkingTrace({
+            durationMs: ms,
+            rawInput: originalRawInput,
+            arabicIR: 'تَدْقِيقُ مَلَفِّ جِيتْهَابَ',
+            halted: true,
+            toolName: 'github_connector',
+            guardSummary: 'Connect a GitHub organization or repository first before auditing a relative file path.',
+            violations: ['No active GitHub repository bound in session.'],
+            datalogSteps: ['Run /github https://github.com/<owner>/<repo> first.'],
+            parentHashes: parentFactHashes,
+            outputHash: h,
+          });
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: `Connect a GitHub repository first (e.g. \`/github https://github.com/storytold\`) before auditing \`${ghIntent.filePath}\`.`,
+              speechAct: 'TOOL_COMMAND',
+              arabicIR: 'GITHUB_AUDIT_HALT',
+              proofHash: h,
+              parentFactHashes,
+              status: 'HALTED',
+              thinkingTrace: trace,
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState,
+          };
+        }
+
+        const fileResp = await ghFetchFile({ owner, repo, path: ghIntent.filePath, ref });
+        const ms = elapsedMs();
+        if (!fileResp.ok) {
+          const h = await sealDialogueTurn({ mode: 'GITHUB_FILE_ERROR', owner, repo, path: ghIntent.filePath, err: fileResp.error });
+          const trace = buildToolThinkingTrace({
+            durationMs: ms,
+            rawInput: originalRawInput,
+            arabicIR: 'تَعَذَّرَ جَلْبُ مَلَفِّ جِيتْهَابَ',
+            halted: true,
+            toolName: 'github_connector',
+            guardSummary: fileResp.error,
+            violations: [fileResp.error],
+            datalogSteps: [`Target: ${owner}/${repo}@${ref}/${ghIntent.filePath}`],
+            parentHashes: parentFactHashes,
+            outputHash: h,
+          });
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: `Unable to fetch \`${ghIntent.filePath}\` from **${owner}/${repo}**: ${fileResp.error}`,
+              speechAct: 'TOOL_COMMAND',
+              arabicIR: 'GITHUB_FILE_ERROR',
+              proofHash: h,
+              parentFactHashes,
+              status: 'HALTED',
+              thinkingTrace: trace,
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState,
+          };
+        }
+
+        // If the fetched file is a Markdown skill / guidelines doc, dynamically compile & install it!
+        const isMdDoc = /\.(?:md|mdc)$/i.test(fileResp.path);
+        const activeSkills = nextState.installedSkills ?? [];
+        const audit = await auditCodeAgainstSkills({
+          code: fileResp.content,
+          skills: activeSkills,
+          filePath: fileResp.path,
+        });
+        let installedNote = '';
+        if (isMdDoc && /^(?:agents|skill|claude|contributing|security|command)/i.test(fileResp.path.split('/').pop() ?? '')) {
+          const compiledSkill = await upsertRepoSkill({
+            markdown: fileResp.content,
+            fallbackName: `${repo} ${fileResp.path}`,
+            owner,
+            repo,
+            language: active?.language,
+          });
+          installedNote = `\nAuto-compiled ${compiledSkill.name} (${compiledSkill.slug}) with ${compiledSkill.directives.length} directive(s) and ${compiledSkill.compiledGuards?.length ?? 0} executable guard(s).`;
+        }
+
+        const actions = params.state.connectedGithub
+          ? buildReactiveGithubActions(params.state.connectedGithub)
+          : [];
+        const proofHash = await sealDialogueTurn({
+          mode: 'GITHUB_FILE_AUDIT',
+          url: fileResp.canonicalUrl,
+          fileSha256: fileResp.sha256,
+          auditSha256: audit.auditSha256,
+          status: audit.status,
+        });
+        const isHalted = audit.status === 'VIOLATIONS_FOUND';
+        const lineCount = fileResp.content.split('\n').length;
+        const summaryText = isHalted
+          ? `Audited live GitHub file ${owner}/${repo}/${fileResp.path} (${lineCount} lines, SHA-256 ${fileResp.sha256.slice(0, 12)}…): found ${audit.violations.length} violation(s) against active compiled skill guards:\n${audit.violations.slice(0, 6).map((v) => `• [${v.skillSlug}] ${v.detail}`).join('\n')}${installedNote}`
+          : `Audited live GitHub file ${owner}/${repo}/${fileResp.path} (${lineCount} lines, SHA-256 ${fileResp.sha256.slice(0, 12)}…) — PASSED ${audit.passedChecks.length} compiled guard check(s) with 0 violations.${installedNote}`;
+
+        const trace = buildToolThinkingTrace({
+          durationMs: ms,
+          rawInput: originalRawInput,
+          arabicIR: 'تَدْقِيقُ مَلَفٍّ حَيٍّ مِنْ جِيتْهَابَ',
+          halted: isHalted,
+          toolName: 'github_connector',
+          guardSummary: `Live GitHub Audit (${owner}/${repo}/${fileResp.path}): ${audit.status} · ${audit.passedChecks.length} check(s) passed · ${audit.violations.length} violation(s).`,
+          violations: audit.violations.map((v) => `[${v.skillSlug}] ${v.detail}`),
+          datalogSteps: [
+            `Source: ${fileResp.canonicalUrl}`,
+            `File SHA-256: ${fileResp.sha256.slice(0, 16)}…`,
+            ...audit.passedChecks.slice(0, 4),
+          ],
+          parentHashes: parentFactHashes,
+          outputHash: proofHash,
+        });
+
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: summaryText,
+            arabicText: `تَدْقِيقُ مَلَفٍّ حَيٍّ: ${fileResp.path} (ف-ح-ص · و-ث-ق)`,
+            speechAct: 'TOOL_COMMAND',
+            arabicIR: 'GITHUB_FILE_AUDIT',
+            proofHash,
+            parentFactHashes,
+            status: isHalted ? 'HALTED' : 'VERIFIED',
+            sourceUrl: fileResp.canonicalUrl,
+            sourceHost: 'github.com',
+            sourceSha256: fileResp.sha256,
+            codePreview: fileResp.content.slice(0, 1800) + (fileResp.content.length > 1800 ? '\n// … (truncated preview)' : ''),
+            codeTarget: /\.sql$/i.test(fileResp.path) ? 'sql' : /\.py$/i.test(fileResp.path) ? 'python' : 'typescript',
+            suggestedActions: actions,
+            thinkingTrace: trace,
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      // CONNECT intent (Org/User URL, Repo URL, or Direct SKILL.md / AGENTS.md File URL)
+      const resp = await ghConnect(ghIntent.target);
+      const ms = elapsedMs();
+      if (!resp.ok) {
+        const h = await sealDialogueTurn({ mode: 'GITHUB_CONNECT_ERROR', target: ghIntent.target, err: resp.error });
+        const trace = buildToolThinkingTrace({
+          durationMs: ms,
+          rawInput: originalRawInput,
+          arabicIR: 'إِيقَافُ رَابِطِ جِيتْهَابَ',
+          halted: true,
+          toolName: 'github_connector',
+          guardSummary: resp.error,
+          violations: [resp.error],
+          datalogSteps: [`Target: ${ghIntent.target}`],
+          parentHashes: parentFactHashes,
+          outputHash: h,
+        });
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: `GitHub connector halted: ${resp.error}`,
+            speechAct: 'TOOL_COMMAND',
+            arabicIR: 'GITHUB_CONNECT_HALT',
+            proofHash: h,
+            parentFactHashes,
+            status: 'HALTED',
+            thinkingTrace: trace,
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      // Direct FILE URL (e.g. GitHub SKILL.md / AGENTS.md or source file)
+      if (resp.kind === 'FILE') {
+        const isMd = /\.(?:md|mdc)$/i.test(resp.file.path);
+        if (isMd) {
+          const installed = await upsertRepoSkill({
+            markdown: resp.file.content,
+            fallbackName: `${resp.repo} ${resp.file.path.split('/').pop() ?? 'skill'}`,
+            owner: resp.owner,
+            repo: resp.repo,
+          });
+          const prevConn = params.state.connectedGithub;
+          const nextConn: ConnectedGithubContext = {
+            owner: resp.owner,
+            profileName: prevConn?.owner.toLowerCase() === resp.owner.toLowerCase() ? prevConn.profileName : resp.owner,
+            canonicalUrl: `https://github.com/${resp.owner}/${resp.repo}`,
+            repos:
+              prevConn?.owner.toLowerCase() === resp.owner.toLowerCase()
+                ? prevConn.repos
+                : [
+                    {
+                      name: resp.repo,
+                      fullName: `${resp.owner}/${resp.repo}`,
+                      description: installed.description,
+                      language: 'Markdown',
+                      stars: 0,
+                      defaultBranch: resp.ref,
+                      htmlUrl: `https://github.com/${resp.owner}/${resp.repo}`,
+                    },
+                  ],
+            activeRepo: {
+              owner: resp.owner,
+              repo: resp.repo,
+              fullName: `${resp.owner}/${resp.repo}`,
+              description: installed.description,
+              language: 'Markdown',
+              stars: 0,
+              defaultBranch: resp.ref,
+              htmlUrl: `https://github.com/${resp.owner}/${resp.repo}`,
+              rootFiles: [],
+              installedSkillSlug: installed.slug,
+              discoveredSkillPath: resp.file.path,
+              compiledGuardCount: installed.compiledGuards?.length ?? 0,
+            },
+            lastSourceSha256: resp.sourceSha256,
+            connectedAt: resp.fetchedAt,
+          };
+          nextState = { ...nextState, connectedGithub: nextConn };
+          const actions: GithubFollowUpAction[] = [
+            { label: `Inspect ${resp.repo}`, prompt: `/github ${resp.owner}/${resp.repo}` },
+            { label: `Run ${installed.slug} workflow`, prompt: `/agent workflow using ${installed.slug} for ${resp.owner}/${resp.repo}` },
+            { label: 'List active skills', prompt: '/skills' },
+          ];
+          const proofHash = await sealDialogueTurn({
+            mode: 'GITHUB_SKILL_INSTALL',
+            url: resp.canonicalUrl,
+            fileSha256: resp.file.sha256,
+            skillSlug: installed.slug,
+            guardCount: installed.compiledGuards?.length ?? 0,
+          });
+          const trace = buildToolThinkingTrace({
+            durationMs: ms,
+            rawInput: originalRawInput,
+            arabicIR: 'تَثْبِيتُ مَهَارَةٍ حَيَّةٍ مِنْ جِيتْهَابَ',
+            halted: false,
+            toolName: 'github_connector',
+            guardSummary: `Imported ${resp.file.path} from ${resp.owner}/${resp.repo} → compiled ${installed.directives.length} directive(s) & ${installed.compiledGuards?.length ?? 0} executable guard(s).`,
+            datalogSteps: [
+              `Source: ${resp.canonicalUrl}`,
+              `Skill: ${installed.name} (${installed.slug})`,
+              `SHA-256: ${resp.file.sha256.slice(0, 16)}…`,
+              ...(installed.compiledGuards ?? []).slice(0, 4).map((g) => `[${g.kind}] ${g.compiledSummary}`),
+            ],
+            parentHashes: parentFactHashes,
+            outputHash: proofHash,
+          });
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: `Connected to ${resp.owner}/${resp.repo} and auto-compiled ${resp.file.path} into active skill ${installed.name} (${installed.slug}). Extracted ${installed.directives.length} directive(s), ${installed.workflowSteps.length} workflow step(s), and ${installed.compiledGuards?.length ?? 0} executable guard(s) sealed with SHA-256 ${resp.file.sha256.slice(0, 12)}….`,
+              arabicText: `مَهَارَةٌ مُتَّصِلَةٌ مِنْ جِيتْهَابَ: ${installed.slug} (ر-ب-ط · ف-ح-ص)`,
+              speechAct: 'TOOL_COMMAND',
+              arabicIR: 'GITHUB_SKILL_INSTALLED',
+              proofHash,
+              parentFactHashes,
+              status: 'VERIFIED',
+              sourceUrl: resp.canonicalUrl,
+              sourceHost: 'github.com',
+              sourceSha256: resp.file.sha256,
+              suggestedActions: actions,
+              thinkingTrace: trace,
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState,
+          };
+        }
+
+        // Non-markdown direct file URL → run live code audit
+        const audit = await auditCodeAgainstSkills({
+          code: resp.file.content,
+          skills: nextState.installedSkills ?? [],
+          filePath: resp.file.path,
+        });
+        const isHalted = audit.status === 'VIOLATIONS_FOUND';
+        const proofHash = await sealDialogueTurn({
+          mode: 'GITHUB_DIRECT_FILE_AUDIT',
+          url: resp.canonicalUrl,
+          fileSha256: resp.file.sha256,
+          auditSha256: audit.auditSha256,
+        });
+        const trace = buildToolThinkingTrace({
+          durationMs: ms,
+          rawInput: originalRawInput,
+          arabicIR: 'تَدْقِيقُ مَلَفِّ جِيتْهَابَ مُبَاشَرَةً',
+          halted: isHalted,
+          toolName: 'github_connector',
+          guardSummary: `Direct GitHub File Audit (${resp.file.path}): ${audit.status} (${audit.violations.length} violation(s)).`,
+          violations: audit.violations.map((v) => `[${v.skillSlug}] ${v.detail}`),
+          datalogSteps: [`Source: ${resp.canonicalUrl}`, `File SHA-256: ${resp.file.sha256.slice(0, 16)}…`],
+          parentHashes: parentFactHashes,
+          outputHash: proofHash,
+        });
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: isHalted
+              ? `Audited **${resp.owner}/${resp.repo}/${resp.file.path}**: found ${audit.violations.length} violation(s):\n${audit.violations.slice(0, 6).map((v) => `• [${v.skillSlug}] ${v.detail}`).join('\n')}`
+              : `Audited **${resp.owner}/${resp.repo}/${resp.file.path}** — **PASSED** ${audit.passedChecks.length} check(s) (SHA-256 \`${resp.file.sha256.slice(0, 12)}…\`).`,
+            speechAct: 'TOOL_COMMAND',
+            arabicIR: 'GITHUB_DIRECT_FILE_AUDIT',
+            proofHash,
+            parentFactHashes,
+            status: isHalted ? 'HALTED' : 'VERIFIED',
+            sourceUrl: resp.canonicalUrl,
+            sourceHost: 'github.com',
+            sourceSha256: resp.file.sha256,
+            suggestedActions: [{ label: `Inspect ${resp.repo}`, prompt: `/github ${resp.owner}/${resp.repo}` }],
+            thinkingTrace: trace,
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      // ORG_OR_USER or REPO response
+      const activeRepoData = resp.activeRepo;
+      let compiledSkill: InstalledMarkdownSkill | undefined;
+      if (activeRepoData?.discoveredSkillFile) {
+        compiledSkill = await upsertRepoSkill({
+          markdown: activeRepoData.discoveredSkillFile.content,
+          fallbackName: `${activeRepoData.repo} ${activeRepoData.discoveredSkillFile.path}`,
+          owner: activeRepoData.owner,
+          repo: activeRepoData.repo,
+          language: activeRepoData.language,
+          topics: activeRepoData.topics,
+        });
+      }
+
+      // Preserve org-level repository catalog when drilling into a child repository of the same owner
+      const prevConn = params.state.connectedGithub;
+      const mergedRepos =
+        resp.kind === 'REPO' &&
+        prevConn &&
+        prevConn.owner.toLowerCase() === resp.owner.toLowerCase() &&
+        prevConn.repos.length > 1
+          ? prevConn.repos
+          : resp.repos;
+
+      const nextConn: ConnectedGithubContext = {
+        owner: resp.owner,
+        profileName:
+          resp.kind === 'ORG_OR_USER'
+            ? resp.profileName
+            : prevConn?.owner.toLowerCase() === resp.owner.toLowerCase()
+              ? prevConn.profileName
+              : resp.owner,
+        canonicalUrl: resp.canonicalUrl,
+        repos: mergedRepos,
+        activeRepo: activeRepoData
+          ? {
+              owner: activeRepoData.owner,
+              repo: activeRepoData.repo,
+              fullName: activeRepoData.fullName,
+              description: activeRepoData.description,
+              language: activeRepoData.language,
+              stars: activeRepoData.stars,
+              defaultBranch: activeRepoData.defaultBranch,
+              htmlUrl: activeRepoData.htmlUrl,
+              rootFiles: activeRepoData.rootFiles,
+              installedSkillSlug: compiledSkill?.slug,
+              discoveredSkillPath: activeRepoData.discoveredSkillFile?.path,
+              compiledGuardCount: compiledSkill?.compiledGuards?.length ?? 0,
+            }
+          : undefined,
+        lastSourceSha256: resp.sourceSha256,
+        connectedAt: resp.fetchedAt,
+      };
+      nextState = { ...nextState, connectedGithub: nextConn };
+
+      const reactiveActions = buildReactiveGithubActions(nextConn);
+      const proofHash = await sealDialogueTurn({
+        mode: `GITHUB_CONNECT_${resp.kind}`,
+        canonicalUrl: resp.canonicalUrl,
+        sourceSha256: resp.sourceSha256,
+        activeRepo: activeRepoData?.fullName ?? null,
+        skillSlug: compiledSkill?.slug ?? null,
+        compiledGuardCount: compiledSkill?.compiledGuards?.length ?? 0,
+      });
+
+      const headerLine =
+        resp.kind === 'ORG_OR_USER' || !activeRepoData
+          ? `Connected live GitHub connector to ${resp.kind === 'ORG_OR_USER' ? resp.profileName : resp.owner} (${resp.canonicalUrl}) — indexed ${resp.repos.length} public repositor${resp.repos.length === 1 ? 'y' : 'ies'}.`
+          : `Connected live GitHub repository ${activeRepoData.fullName} (${activeRepoData.language}, ★${activeRepoData.stars.toLocaleString()}, branch ${activeRepoData.defaultBranch}).`;
+
+      const skillSection = compiledSkill
+        ? `\n\nAuto-discovered ${activeRepoData?.discoveredSkillFile?.path} in ${activeRepoData?.fullName} → compiled into active skill ${compiledSkill.slug} (${compiledSkill.directives.length} rule(s), ${compiledSkill.compiledGuards?.length ?? 0} executable guard(s), ${compiledSkill.workflowSteps.length} workflow step(s)).`
+        : '';
+
+      const reposSection =
+        resp.kind === 'ORG_OR_USER' && resp.repos.length > 0
+          ? `\n\nTop repositories:\n${resp.repos
+              .slice(0, 6)
+              .map(
+                (r) =>
+                  `• ${r.name} (${r.language}, ★${r.stars.toLocaleString()}) — ${r.description ? r.description.slice(0, 95) : 'Repository'}`
+              )
+              .join('\n')}`
+          : activeRepoData
+            ? `\n\nRoot workspace (${activeRepoData.rootFiles.length} entries): ${activeRepoData.rootFiles
+                .slice(0, 10)
+                .map((f) => `${f.name}${f.type === 'dir' ? '/' : ''}`)
+                .join(', ')}`
+            : '';
+
+      const reactiveHint =
+        reactiveActions.length > 0
+          ? `\n\nReactive follow-ups ready: inspect another repo ("inspect <repo>"), audit any live file ("/github-audit <path>"), paste code to audit against ${compiledSkill?.slug ?? 'repo rules'}, or trigger a repo-grounded workflow below.`
+          : '';
+
+      const trace = buildToolThinkingTrace({
+        durationMs: ms,
+        rawInput: originalRawInput,
+        arabicIR: 'اتِّصَالٌ حَيٌّ بِمُوَصِّلِ جِيتْهَابَ وَبِنَاءُ الضَّوَابِطِ',
+        halted: false,
+        toolName: 'github_connector',
+        guardSummary: `Connected ${resp.canonicalUrl} · Active: ${activeRepoData?.fullName ?? resp.owner} · Compiled ${compiledSkill?.compiledGuards?.length ?? 0} dynamic guard(s) from ${activeRepoData?.discoveredSkillFile?.path ?? 'metadata'}.`,
+        datalogSteps: [
+          `Allowlisted Host: api.github.com + raw.githubusercontent.com`,
+          `Snapshot SHA-256: ${resp.sourceSha256.slice(0, 16)}…`,
+          ...(compiledSkill
+            ? [
+                `Auto-Compiled Skill: ${compiledSkill.slug} (${compiledSkill.directives.length} directives, ${compiledSkill.compiledGuards?.length ?? 0} guards)`,
+                ...(compiledSkill.compiledGuards ?? []).slice(0, 4).map((g) => `[${g.kind}] ${g.compiledSummary}`),
+              ]
+            : []),
+        ],
+        parentHashes: parentFactHashes,
+        outputHash: proofHash,
+      });
+
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: `${headerLine}${skillSection}${reposSection}${reactiveHint}`,
+          arabicText: `مُوَصِّلُ جِيتْهَابَ: ${activeRepoData?.fullName ?? resp.owner} (ر-ب-ط · ف-ح-ص · و-ث-ق)`,
+          speechAct: 'TOOL_COMMAND',
+          arabicIR: 'GITHUB_CONNECTOR_READY',
+          proofHash,
+          parentFactHashes,
+          status: 'VERIFIED',
+          sourceUrl: resp.canonicalUrl,
+          sourceHost: 'github.com',
+          sourceSha256: resp.sourceSha256,
+          suggestedActions: reactiveActions,
+          thinkingTrace: trace,
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
   }
 
   // ==========================================================================
@@ -1444,13 +2310,28 @@ async function processDialogueTurnCore(
   if (!params._isParagraphChild) {
     const capPlan = parseCapabilityOrMetaQuery(originalRawInput);
     if (capPlan) {
-      const rawCapabilityDraft = `${capPlan.actionVerb} → ${capPlan.targetObject} (${capPlan.arabicRoots.join(', ')})`;
+      const liveSelfGrounding = {
+        factCount: params.facts.length,
+        ruleCount: params.rules.length,
+        skillCount: (params.state.installedSkills ?? []).length,
+        craftToolCount: CRAFT_TOOL_REGISTRY.length,
+        symbolicToolCount: TOOL_REGISTRY.length,
+        artifactCount: params.state.craftWorkspace?.artifacts.length ?? 0,
+        grownSeedCount: activeSeedStore.grownConcepts.length,
+        sampleFactSummaries: params.facts.slice(0, 2).map((f) => f.sentence),
+        verifiedSelfClauseAr: 'مِيزَانُ نِظَامٌ مَنْطِقِيٌّ مُوَثَّقٌ ذَاتِيًّا',
+      };
+      const enrichedCapPlan = {
+        ...capPlan,
+        selfGrounding: liveSelfGrounding,
+      };
+      const rawCapabilityDraft = `${enrichedCapPlan.actionVerb} → ${enrichedCapPlan.targetObject} (${enrichedCapPlan.arabicRoots.join(', ')})`;
       const capCtx: FluencySourceContext = {
-        language: capPlan.language,
+        language: enrichedCapPlan.language,
         intent: 'CAPABILITY_QUERY',
         userPrompt: originalRawInput,
         rawDraft: rawCapabilityDraft,
-        capabilityPlan: capPlan,
+        capabilityPlan: enrichedCapPlan,
         ontology: activeOntology,
         targetScore: 95,
         maxIterations: 4,
@@ -1460,8 +2341,14 @@ async function processDialogueTurnCore(
         capFluency.trace.loopHash ??
         (await sealDialogueTurn({
           mode: 'CAPABILITY_SPEECH_ACT',
-          category: capPlan.category,
-          isSupported: capPlan.isSupported,
+          category: enrichedCapPlan.category,
+          isSupported: enrichedCapPlan.isSupported,
+          selfGrounding: {
+            factCount: liveSelfGrounding.factCount,
+            ruleCount: liveSelfGrounding.ruleCount,
+            skillCount: liveSelfGrounding.skillCount,
+            craftToolCount: liveSelfGrounding.craftToolCount,
+          },
           finalScore: capFluency.trace.finalScore,
           finalText: capFluency.finalText,
         }));
@@ -1469,16 +2356,17 @@ async function processDialogueTurnCore(
       const trace = buildQueryThinkingTrace({
         durationMs: ms,
         rawInput: originalRawInput,
-        arabicIR: capPlan.arabicTitle,
-        language: capPlan.language,
+        arabicIR: enrichedCapPlan.arabicTitle,
+        language: enrichedCapPlan.language,
         halted: false,
         corpus: enrichedCorpus,
-        guardSummary: capPlan.isSupported
-          ? `Pragmatic capability aligned (${capPlan.category}) · Fluency ${capFluency.trace.initialScore} → ${capFluency.trace.finalScore}/100.`
-          : `Honest capability boundary enforced (${capPlan.category}) · Fluency ${capFluency.trace.initialScore} → ${capFluency.trace.finalScore}/100.`,
+        guardSummary: enrichedCapPlan.isSupported
+          ? `Self-grounded capability introspection (${enrichedCapPlan.category}) · ${liveSelfGrounding.factCount} facts · ${liveSelfGrounding.ruleCount} rules · ${liveSelfGrounding.skillCount} skills · ${liveSelfGrounding.craftToolCount} Craft tools · Fluency ${capFluency.trace.initialScore} → ${capFluency.trace.finalScore}/100.`
+          : `Honest capability boundary enforced (${enrichedCapPlan.category}) · Fluency ${capFluency.trace.initialScore} → ${capFluency.trace.finalScore}/100.`,
         datalogSteps: [
-          `Speech-Act Classification: CAPABILITY_QUERY (${capPlan.category}, supported=${capPlan.isSupported})`,
-          `Grounded Arabic Roots: ${capPlan.arabicRoots.map((r) => `(${r})`).join(' · ')}`,
+          `Speech-Act Classification: CAPABILITY_QUERY (${enrichedCapPlan.category}, supported=${enrichedCapPlan.isSupported})`,
+          `Live Runtime Introspection: ${liveSelfGrounding.factCount} verified facts · ${liveSelfGrounding.ruleCount} Horn rules · ${liveSelfGrounding.skillCount} active skills · ${liveSelfGrounding.craftToolCount} Craft Eyes/Hands/Legs tools · ${liveSelfGrounding.symbolicToolCount} core symbolic tools`,
+          `Grounded Arabic Roots: ${enrichedCapPlan.arabicRoots.map((r) => `(${r})`).join(' · ')}`,
           ...capFluency.trace.passes.map(
             (p) => `Fluency Pass ${p.pass} [${p.score}/100]: ${p.appliedTransform}`
           ),
@@ -1501,12 +2389,18 @@ async function processDialogueTurnCore(
           id: `A-${turnNum}-${now}`,
           role: 'assistant',
           text: capFluency.finalText,
-          arabicText: capPlan.arabicTitle,
+          arabicText: enrichedCapPlan.arabicTitle,
           speechAct: 'QUERY',
-          arabicIR: capPlan.arabicTitle,
+          arabicIR: enrichedCapPlan.arabicTitle,
           proofHash,
           parentFactHashes,
           status: 'VERIFIED',
+          details:
+            enrichedCapPlan.category === 'OVERVIEW' || enrichedCapPlan.category === 'SELF_GROUNDING'
+              ? [
+                  `Self-Grounded State: ${liveSelfGrounding.factCount} Verified Facts · ${liveSelfGrounding.ruleCount} Horn Rules · ${liveSelfGrounding.skillCount} Active Skills · ${liveSelfGrounding.craftToolCount} Craft Tools`,
+                ]
+              : undefined,
           thinkingTrace: trace,
           durationMs: ms,
           timestamp: Date.now(),
@@ -1855,7 +2749,30 @@ async function processDialogueTurnCore(
   //       or natural "Build a tool for...", "Create a skill for...", "Run an agent workflow...")
   // ==========================================================================
   if (!params._isParagraphChild) {
-    const agenticSpec = parseAgenticOrCodeRequest(originalRawInput);
+    let agenticSpec = parseAgenticOrCodeRequest(originalRawInput);
+    // Zero-hardcode Dynamic Skill Auto-Dispatch: if natural input strongly matches an installed .md skill
+    // (explicit trigger phrase or >=2 domain keywords + action/review/design verb), execute it via the unified skill DAG
+    if (
+      !agenticSpec &&
+      !originalRawInput.trim().startsWith('/') &&
+      (params.state.installedSkills ?? []).some((s) => s.enabled) &&
+      /^(?:please\s+)?(?:review|audit|check|evaluate|inspect|design|redesign|style|improve|optimize|apply|use|run|plan|validate|fix|refactor)\b/i.test(
+        originalRawInput.trim()
+      )
+    ) {
+      const autoMatches = matchRelevantSkills(
+        originalRawInput,
+        params.state.installedSkills ?? [],
+        { maxMatches: 3 }
+      );
+      if (autoMatches.length > 0 && autoMatches[0].score >= 5.0) {
+        agenticSpec = {
+          kind: 'AGENT_WORKFLOW',
+          topic: originalRawInput.trim().replace(/[.!?]+$/, ''),
+          language: /[\u0600-\u06FF]/.test(originalRawInput) ? 'AR' : 'EN',
+        };
+      }
+    }
     if (agenticSpec) {
       const result = await executeAgenticOrCodeSynthesis({
         spec: agenticSpec,
@@ -3887,7 +4804,8 @@ async function processDialogueTurnCore(
             ? openExtracted.titleAr
             : dictLookup.arabicVocalized ??
               ingested.registeredLexiconEntries[0]?.surface ??
-              openSeed.term;
+              openExtracted.isACategories[0]?.ar ??
+              'مَفْهُوم';
 
           const derived = deriveTriliteralRootFromArabicSurface(arabicSurface, workingCorpus);
           derivedRoot = derived.root;

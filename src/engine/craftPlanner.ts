@@ -1,0 +1,807 @@
+/**
+ * Mīzān Craft Deterministic Goal Planner & Multi-File Cross-Verification Engine
+ *
+ * Zero-LLM symbolic planning and cross-document reconciliation:
+ *  1. `planNaturalLanguageCraftGoal`: Compiles plain English or Arabic multi-step goals
+ *     (e.g. "Parse this invoice to SVG, change the total to 7850 USD, recolor to cobalt,
+ *     export a 2x PNG, and build a PDF report") into an ordered, dependency-checked
+ *     Craft command plan with automatic prerequisite resolution.
+ *  2. `crossVerifyCraftArtifacts`: Grounds and reconciles all distinct document families
+ *     in the Craft Workspace (PNG/SVG + OCR, PDF, DOCX, CSV, JSON), aligns canonical
+ *     semantic slots (total, invoice, revenue, status, vendor, etc.), detects exact
+ *     numeric & textual discrepancies with percentage deltas, and seals the audit
+ *     report with Classical Arabic root anchors and SHA-256.
+ */
+
+import type { CraftArtifact, CraftWorkspaceState } from './craftRuntime';
+import {
+  CraftGroundedKnowledge,
+  groundCraftArtifactToKnowledge,
+  GroundedCraftClaim,
+} from './craftGrounder';
+import { sha256Hex } from './proof';
+
+export interface CraftGoalStep {
+  id: string;
+  title: string;
+  pillar: 'EYES' | 'HANDS' | 'LEGS';
+  command: string;
+  rationale: string;
+  autoInserted?: boolean;
+}
+
+export interface CraftGoalPlan {
+  goalText: string;
+  language: 'EN' | 'AR' | 'MIXED';
+  steps: CraftGoalStep[];
+  pipelinePreview: string;
+}
+
+export interface CraftGoalStepOutcome {
+  id: string;
+  title: string;
+  pillar: 'EYES' | 'HANDS' | 'LEGS';
+  command: string;
+  rationale: string;
+  autoInserted?: boolean;
+  status: 'VERIFIED' | 'HALTED';
+  outputFile?: string;
+  outputBytes?: number;
+  note?: string;
+}
+
+export interface CraftGoalExecutionSummary {
+  goalText: string;
+  steps: CraftGoalStepOutcome[];
+  completedCount: number;
+  totalCount: number;
+  halted: boolean;
+  proofHash: string;
+}
+
+export interface CrossVerificationSource {
+  fileName: string;
+  family: string;
+  key: string;
+  value: string;
+  numericValue?: number;
+  unit?: string;
+  layer: string;
+}
+
+export interface CrossVerificationMatch {
+  slot: string;
+  canonicalValue: string;
+  numericValue?: number;
+  unit?: string;
+  arabicRootAnchor: string;
+  sources: CrossVerificationSource[];
+}
+
+export interface CrossVerificationDiscrepancy {
+  slot: string;
+  severity: 'HIGH' | 'MEDIUM';
+  delta?: number;
+  deltaPercent?: number;
+  unit?: string;
+  arabicRootAnchor: string;
+  summary: string;
+  sources: CrossVerificationSource[];
+}
+
+export interface CrossVerificationReport {
+  verdict: 'CONSISTENT' | 'CONFLICT_DETECTED' | 'INSUFFICIENT_DATA';
+  comparedFiles: Array<{
+    fileName: string;
+    family: string;
+    category: string;
+    claimCount: number;
+    sha256: string;
+  }>;
+  matches: CrossVerificationMatch[];
+  discrepancies: CrossVerificationDiscrepancy[];
+  arabicHeadline: string;
+  proofHash: string;
+}
+
+/**
+ * Derive a normalized document family stem so derivative artifacts
+ * (e.g. `invoice-q4.png` -> `invoice-q4-parsed.svg` -> `invoice-q4-parsed-edited.svg` -> `invoice-q4-parsed-edited-1040x560.png`)
+ * collapse to their latest semantic representative during cross-document verification,
+ * rather than falsely flagging a pre-edit source against its own edited derivative.
+ */
+export function getDocumentFamilyStem(fileName: string): string {
+  const withoutExt = fileName.replace(/\.[^.]+$/, '').toLowerCase();
+  const stripped = withoutExt
+    .replace(/(?:-\d{2,4}x\d{2,4})+$/g, '')
+    .replace(/(?:-(?:parsed|edited|reconciled|patched|grayscale|invert|sepia|brighten|darken|contrast|threshold|pixelate|flip_h|rotate90))+$/g, '')
+    .replace(/-report$/g, '');
+  return stripped || withoutExt;
+}
+
+/**
+ * Count distinct document families currently loaded in a workspace.
+ */
+export function countDistinctDocumentFamilies(workspace?: CraftWorkspaceState | null): number {
+  if (!workspace || workspace.artifacts.length === 0) return 0;
+  const families = new Set<string>();
+  for (const a of workspace.artifacts) {
+    if (a.inspection.extension === 'zip' || a.toolOrigin === 'mcp.bridge') continue;
+    families.add(getDocumentFamilyStem(a.fileName));
+  }
+  return families.size;
+}
+
+const CANONICAL_SLOT_PATTERNS: ReadonlyArray<{ slot: string; pattern: RegExp }> = [
+  { slot: 'total', pattern: /\b(total|grand\s*total|total\s*amount|amount\s*due|net\s*total|المجموع|الإجمالي)\b/i },
+  { slot: 'subtotal', pattern: /\b(subtotal|sub\s*total)\b/i },
+  { slot: 'tax', pattern: /\b(tax|vat|ضريبة)\b/i },
+  { slot: 'revenue', pattern: /\b(revenue|sales|income|الإيرادات)\b/i },
+  { slot: 'budget', pattern: /\b(budget|الميزانية)\b/i },
+  { slot: 'balance', pattern: /\b(balance|الرصيد)\b/i },
+  { slot: 'invoice', pattern: /\b(invoice|inv|فاتورة)\b/i },
+  { slot: 'status', pattern: /\b(status|state|الحالة)\b/i },
+  { slot: 'vendor', pattern: /\b(vendor|supplier|issuer|company|client|المورد)\b/i },
+  { slot: 'date', pattern: /\b(date|issued|due\s*date|التاريخ)\b/i },
+  { slot: 'accuracy', pattern: /\b(accuracy|score|confidence|الدقة)\b/i },
+  { slot: 'latency', pattern: /\b(latency|duration|ms)\b/i },
+];
+
+function canonicalizeClaimSlot(claim: GroundedCraftClaim): string | null {
+  // Ignore generic unkeyed fallback lines unless they look like "LABEL VALUE"
+  if (
+    claim.key === 'SVG Text' ||
+    claim.key === 'OCR Line' ||
+    claim.key === 'Document Claim' ||
+    claim.sourceLayer === 'metadata'
+  ) {
+    return null;
+  }
+  const cleanKey = claim.key.replace(/\s*\(mean\)\s*$/i, '').trim();
+  for (const entry of CANONICAL_SLOT_PATTERNS) {
+    if (entry.pattern.test(cleanKey)) {
+      return entry.slot;
+    }
+  }
+  const normalized = cleanKey
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0600-\u06FF]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return normalized.length >= 2 ? normalized : null;
+}
+
+function normalizeUnit(u?: string): string | undefined {
+  if (!u) return undefined;
+  const trimmed = u.trim();
+  if (trimmed === '$') return 'USD';
+  if (trimmed === '€') return 'EUR';
+  if (trimmed === '£') return 'GBP';
+  return trimmed.toUpperCase();
+}
+
+function normalizeValueForEquality(val: string, numericValue?: number, unit?: string): string {
+  if (typeof numericValue === 'number' && Number.isFinite(numericValue)) {
+    const u = normalizeUnit(unit);
+    return u ? `${numericValue} ${u}` : String(numericValue);
+  }
+  return val.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * Pick the highest-fidelity representative artifact per document family.
+ * Prefers edited SVG > parsed SVG > PDF/DOCX/CSV/JSON > raw PNG.
+ */
+function selectFamilyRepresentatives(artifacts: CraftArtifact[]): Array<{ family: string; artifact: CraftArtifact }> {
+  const byFamily = new Map<string, CraftArtifact[]>();
+  for (const a of artifacts) {
+    if (a.inspection.extension === 'zip' || a.toolOrigin === 'mcp.bridge' || a.toolOrigin === 'pdf.from_workspace') {
+      continue;
+    }
+    const fam = getDocumentFamilyStem(a.fileName);
+    const list = byFamily.get(fam) ?? [];
+    list.push(a);
+    byFamily.set(fam, list);
+  }
+
+  const scoreArtifact = (a: CraftArtifact): number => {
+    let score = 0;
+    if (a.category === 'VECTOR' && (a.svgScene?.stats.textCount ?? 0) > 0) score += 100;
+    else if (a.category === 'PDF' || a.category === 'ARCHIVE_OFFICE' || a.category === 'DATA_TABLE') score += 80;
+    else if (a.category === 'IMAGE' && a.ocrResult?.fullText) score += 70;
+    else if (a.category === 'VECTOR') score += 60;
+    else score += 20;
+    // Prefer newer artifacts within same fidelity tier
+    return score;
+  };
+
+  const reps: Array<{ family: string; artifact: CraftArtifact }> = [];
+  for (const [family, list] of byFamily.entries()) {
+    let best = list[list.length - 1];
+    let bestScore = scoreArtifact(best);
+    for (let i = list.length - 1; i >= 0; i--) {
+      const s = scoreArtifact(list[i]);
+      if (s > bestScore) {
+        best = list[i];
+        bestScore = s;
+      }
+    }
+    reps.push({ family, artifact: best });
+  }
+  return reps;
+}
+
+/**
+ * Deterministically cross-verify all distinct document families in the workspace.
+ */
+export async function crossVerifyCraftArtifacts(
+  workspace: CraftWorkspaceState
+): Promise<{ report: CrossVerificationReport; updatedGrounded: CraftGroundedKnowledge[] }> {
+  const reps = selectFamilyRepresentatives(workspace.artifacts);
+  const existingGrounded = new Map<string, CraftGroundedKnowledge>();
+  for (const g of workspace.groundedKnowledge ?? []) {
+    existingGrounded.set(g.sourceFile, g);
+  }
+
+  const groundedForCompare: Array<{
+    family: string;
+    artifact: CraftArtifact;
+    grounded: CraftGroundedKnowledge;
+  }> = [];
+
+  const updatedGrounded = [...(workspace.groundedKnowledge ?? [])];
+
+  for (const { family, artifact } of reps) {
+    let grounded = existingGrounded.get(artifact.fileName);
+    if (!grounded || grounded.sourceSha256 !== artifact.sha256) {
+      grounded = await groundCraftArtifactToKnowledge(artifact);
+      const idx = updatedGrounded.findIndex((g) => g.sourceFile === grounded!.sourceFile);
+      if (idx >= 0) updatedGrounded[idx] = grounded;
+      else updatedGrounded.push(grounded);
+    }
+    groundedForCompare.push({ family, artifact, grounded });
+  }
+
+  const comparedFiles = groundedForCompare.map(({ family, artifact, grounded }) => ({
+    fileName: artifact.fileName,
+    family,
+    category: artifact.category,
+    claimCount: grounded.claims.length,
+    sha256: artifact.sha256,
+  }));
+
+  if (groundedForCompare.length < 2) {
+    const proofHash = await sha256Hex(`cross-verify:insufficient:${comparedFiles.map((f) => f.sha256).join(',')}`);
+    return {
+      report: {
+        verdict: 'INSUFFICIENT_DATA',
+        comparedFiles,
+        matches: [],
+        discrepancies: [],
+        arabicHeadline: 'تَحَقُّقٌ مُتَقَاطِعٌ بَيْنَ المَلَفَّاتِ (قَابِلٌ لِلمُقَارَنَةِ عِنْدَ وُجُودِ مَلَفَّيْنِ)',
+        proofHash,
+      },
+      updatedGrounded: updatedGrounded.slice(-10),
+    };
+  }
+
+  // Group claims by canonical slot, keeping best claim per document family
+  const slotMap = new Map<
+    string,
+    { arabicRootAnchor: string; byFamily: Map<string, CrossVerificationSource> }
+  >();
+
+  for (const { family, grounded } of groundedForCompare) {
+    for (const claim of grounded.claims) {
+      const slot = canonicalizeClaimSlot(claim);
+      if (!slot) continue;
+      let entry = slotMap.get(slot);
+      if (!entry) {
+        entry = { arabicRootAnchor: claim.arabicRootAnchor, byFamily: new Map() };
+        slotMap.set(slot, entry);
+      }
+      const existing = entry.byFamily.get(family);
+      // Prefer explicit row/text claim with numericValue over generic mean summary
+      const candidateIsMean = /\(mean\)$/i.test(claim.key);
+      const existingIsMean = existing ? /\(mean\)$/i.test(existing.key) : true;
+      if (!existing || (existingIsMean && !candidateIsMean)) {
+        entry.byFamily.set(family, {
+          fileName: claim.sourceFile,
+          family,
+          key: claim.key,
+          value: claim.value,
+          numericValue: claim.numericValue,
+          unit: normalizeUnit(claim.unit),
+          layer: claim.sourceLayer,
+        });
+      }
+    }
+  }
+
+  const matches: CrossVerificationMatch[] = [];
+  const discrepancies: CrossVerificationDiscrepancy[] = [];
+
+  for (const [slot, entry] of slotMap.entries()) {
+    const sources = Array.from(entry.byFamily.values());
+    if (sources.length < 2) continue;
+
+    // Check if all sources agree
+    const numericSources = sources.filter((s) => typeof s.numericValue === 'number');
+    if (numericSources.length === sources.length) {
+      const nums = numericSources.map((s) => s.numericValue!);
+      const minVal = Math.min(...nums);
+      const maxVal = Math.max(...nums);
+      const delta = Number((maxVal - minVal).toFixed(4));
+      const units = Array.from(new Set(numericSources.map((s) => s.unit).filter(Boolean)));
+      const unitMismatch = units.length > 1;
+
+      if (delta <= 0.001 && !unitMismatch) {
+        matches.push({
+          slot,
+          canonicalValue: sources[0].value,
+          numericValue: minVal,
+          unit: units[0],
+          arabicRootAnchor: entry.arabicRootAnchor,
+          sources,
+        });
+      } else {
+        const deltaPercent = minVal !== 0 ? Number((((maxVal - minVal) / Math.abs(minVal)) * 100).toFixed(1)) : undefined;
+        const unitLabel = units[0] ? ` ${units[0]}` : '';
+        const pairDesc = sources.map((s) => `${s.fileName} (${s.value})`).join(' vs ');
+        discrepancies.push({
+          slot,
+          severity: delta > 0 ? 'HIGH' : 'MEDIUM',
+          delta,
+          deltaPercent,
+          unit: units[0],
+          arabicRootAnchor: entry.arabicRootAnchor,
+          summary: unitMismatch
+            ? `Currency/unit mismatch on "${slot}": ${pairDesc}`
+            : `Numeric discrepancy of ${delta.toLocaleString()}${unitLabel}${deltaPercent !== undefined ? ` (${deltaPercent}%)` : ''} on "${slot}": ${pairDesc}`,
+          sources,
+        });
+      }
+    } else {
+      const normSet = new Set(sources.map((s) => normalizeValueForEquality(s.value, s.numericValue, s.unit)));
+      if (normSet.size === 1) {
+        matches.push({
+          slot,
+          canonicalValue: sources[0].value,
+          arabicRootAnchor: entry.arabicRootAnchor,
+          sources,
+        });
+      } else {
+        const pairDesc = sources.map((s) => `${s.fileName} ("${s.value}")`).join(' vs ');
+        discrepancies.push({
+          slot,
+          severity: 'MEDIUM',
+          arabicRootAnchor: entry.arabicRootAnchor,
+          summary: `Value conflict on "${slot}": ${pairDesc}`,
+          sources,
+        });
+      }
+    }
+  }
+
+  // Sort high-severity discrepancies first
+  discrepancies.sort((a, b) => (a.severity === 'HIGH' ? 0 : 1) - (b.severity === 'HIGH' ? 0 : 1));
+
+  const verdict: CrossVerificationReport['verdict'] =
+    discrepancies.length > 0
+      ? 'CONFLICT_DETECTED'
+      : matches.length > 0
+        ? 'CONSISTENT'
+        : 'INSUFFICIENT_DATA';
+
+  const canonicalDigest = JSON.stringify({
+    verdict,
+    files: comparedFiles.map((f) => `${f.fileName}:${f.sha256.slice(0, 12)}`),
+    matches: matches.map((m) => `${m.slot}=${m.canonicalValue}`),
+    discrepancies: discrepancies.map((d) => `${d.slot}:${d.delta ?? d.summary}`),
+  });
+  const proofHash = await sha256Hex(canonicalDigest);
+
+  const arabicHeadline =
+    verdict === 'CONFLICT_DETECTED'
+      ? `كَشْفُ تَعَارُضٍ بَيْنَ المَلَفَّاتِ (${discrepancies.length} تَعَارُض · ق-و-س · ن-ق-ض)`
+      : verdict === 'CONSISTENT'
+        ? `تَطَابُقٌ مُوَثَّقٌ بَيْنَ المَلَفَّاتِ (${matches.length} حَقَائِق · ط-ب-ق · و-ث-ق)`
+        : `تَحَقُّقٌ مُتَقَاطِعٌ بَيْنَ المَلَفَّاتِ (${comparedFiles.length} مَلَفَّات · ف-ح-ص)`;
+
+  return {
+    report: {
+      verdict,
+      comparedFiles,
+      matches,
+      discrepancies,
+      arabicHeadline,
+      proofHash,
+    },
+    updatedGrounded: updatedGrounded.slice(-10),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// DETERMINISTIC NATURAL-LANGUAGE GOAL PLANNER (EN + AR)
+// ---------------------------------------------------------------------------
+
+const PLANNER_COLOR_MAP: Readonly<Record<string, string>> = {
+  cobalt: '#2563EB',
+  blue: '#2563EB',
+  'أزرق': '#2563EB',
+  'الأزرق': '#2563EB',
+  emerald: '#059669',
+  green: '#059669',
+  'أخضر': '#059669',
+  'الأخضر': '#059669',
+  amber: '#D97706',
+  gold: '#D97706',
+  orange: '#D97706',
+  'ذهبي': '#D97706',
+  crimson: '#DC2626',
+  red: '#DC2626',
+  rose: '#E11D48',
+  'أحمر': '#DC2626',
+  indigo: '#4F46E5',
+  violet: '#7C3AED',
+  teal: '#0D9488',
+  slate: '#334155',
+  black: '#0F172A',
+};
+
+function extractColorFromClause(clause: string): string | null {
+  const hex = clause.match(/#([0-9a-f]{3}|[0-9a-f]{6})\b/i);
+  if (hex) return hex[0].toUpperCase();
+  const lower = clause.toLowerCase();
+  for (const [name, hexCode] of Object.entries(PLANNER_COLOR_MAP)) {
+    if (lower.includes(name)) return hexCode;
+  }
+  return null;
+}
+
+function escapeQuoted(s: string): string {
+  return s.replace(/"/g, '').trim();
+}
+
+/**
+ * Split a natural-language goal into ordered action clauses without breaking quoted strings
+ * or numeric commas (e.g. "7,850 USD").
+ */
+function splitGoalClauses(text: string): string[] {
+  // Temporarily protect quoted segments and digit-internal commas
+  const protectedStr = text
+    .replace(/(\d),(\d)/g, '$1__NUMCOMMA__$2')
+    .replace(/\s*->\s*/g, ' |SEP| ')
+    .replace(/\s*;\s*/g, ' |SEP| ')
+    .replace(/\s*,\s*(?:and\s+then|then|and)?\s*/gi, ' |SEP| ')
+    .replace(/\s+(?:and\s+then|then)\s+/gi, ' |SEP| ')
+    .replace(/\s+ثم\s+/g, ' |SEP| ')
+    .replace(
+      /\s+and\s+(?=(?:parse|vectorize|trace|change|replace|update|edit|recolor|color|add|export|rasterize|convert|ground|extract|compare|reconcile|cross[- ]?(?:check|verify)|flag|build|create|generate|make|bundle|package|run|apply|chart|plot)\b)/gi,
+      ' |SEP| '
+    );
+
+  return protectedStr
+    .split('|SEP|')
+    .map((s) => s.replace(/__NUMCOMMA__/g, ',').trim())
+    .filter((s) => s.length >= 3);
+}
+
+function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null {
+  const c = clause.trim();
+  const lower = c.toLowerCase();
+
+  // 1. Create PNG canvas
+  if (/\b(?:create|generate|make|synthesize)\s+(?:a\s+)?(?:png|image|canvas)\b/i.test(c) || /أنشئ\s+صورة/.test(c)) {
+    const dim = c.match(/(\d{2,4})\s*[xX×]\s*(\d{2,4})/);
+    const pal = c.match(/\b(emerald|slate|amber|cobalt)\b/i)?.[1]?.toLowerCase() ?? 'emerald';
+    const w = dim ? Number(dim[1]) : 360;
+    const h = dim ? Number(dim[2]) : 220;
+    return {
+      title: `Synthesize ${w}×${h} PNG (${pal})`,
+      pillar: 'HANDS',
+      command: `photo.create width=${w} height=${h} palette=${pal}`,
+      rationale: 'Create base raster PNG artifact in the workspace',
+    };
+  }
+
+  // 2. Parse / vectorize raster image to SVG + OCR
+  if (
+    /\b(?:parse|vectorize|trace|convert)\b[\s\S]*\b(?:svg|vector)\b/i.test(c) ||
+    /\bparse\s+(?:this|the)\s+(?:invoice|image|png|receipt|chart|document|photo)\b/i.test(c) ||
+    /حوّل\s+الصورة\s+إلى\s+svg/i.test(c)
+  ) {
+    const wantOcr = !/\bno\s+ocr\b/i.test(c);
+    const lang = /\b(?:arabic|ara)\b|عربي/i.test(c) ? 'eng+ara' : 'eng';
+    return {
+      title: wantOcr ? 'Vectorize image to SVG + OCR' : 'Vectorize image to SVG',
+      pillar: 'EYES',
+      command: `svg.parse ocr=${wantOcr ? 'true' : 'false'} lang=${lang}`,
+      rationale: 'Decompose pixels into editable SVG geometry and OCR text layers',
+    };
+  }
+
+  // 3. Run Tiny OCR
+  if (/\b(?:run\s+(?:tiny\s+)?ocr|extract\s+text|read\s+text)\b/i.test(c) || /اقرأ\s+النص/.test(c)) {
+    const lang = /\b(?:arabic|ara)\b|عربي/i.test(c) ? 'eng+ara' : 'eng';
+    return {
+      title: `Run Tiny OCR (${lang})`,
+      pillar: 'EYES',
+      command: `vision.ocr lang=${lang}`,
+      rationale: 'Extract text bounding boxes from visual artifact',
+    };
+  }
+
+  // 4. Replace / update / change text inside SVG
+  // Pattern A: quoted replace -> replace/change "A" to "B"
+  const quotedReplace = c.match(/\b(?:replace|change|update|edit)\s+["']([^"']+)["']\s+(?:to|with|into)\s+["']([^"']+)["']/i);
+  if (quotedReplace) {
+    return {
+      title: `Replace "${quotedReplace[1]}" → "${quotedReplace[2]}"`,
+      pillar: 'HANDS',
+      command: `svg.edit replace_text from="${escapeQuoted(quotedReplace[1])}" to="${escapeQuoted(quotedReplace[2])}"`,
+      rationale: 'Symbolically replace matching SVG text layer content',
+    };
+  }
+
+  // Pattern B: labeled metric update -> "change the total to 7850 USD" / "update invoice to 2027"
+  const labelUpdate = c.match(
+    /\b(?:change|update|set|edit)\s+(?:the\s+)?(total|subtotal|tax|revenue|invoice|status|amount|budget|balance|price|title|date|vendor)\s+(?:to|=|into)\s+["']?([^"']+?)["']?$/i
+  );
+  if (labelUpdate) {
+    const label = labelUpdate[1].trim();
+    const newVal = labelUpdate[2].replace(/[.!?]+$/, '').trim();
+    return {
+      title: `Update ${label} → ${newVal}`,
+      pillar: 'HANDS',
+      command: `svg.edit set_label label="${escapeQuoted(label)}" value="${escapeQuoted(newVal)}"`,
+      rationale: `Update SVG text node matching "${label}" to "${newVal}"`,
+    };
+  }
+
+  // Pattern C: unquoted replace X to Y -> "change 4250 to 7850"
+  const unquotedReplace = c.match(
+    /\b(?:replace|change)\s+(?:the\s+)?([A-Za-z0-9$€£.,_-]{2,24})\s+(?:to|with)\s+([A-Za-z0-9$€£.,_ -]{2,32}?)$/i
+  );
+  if (unquotedReplace && !/\b(?:color|colour|bar|bars|background|palette)\b/i.test(unquotedReplace[1])) {
+    const fromTxt = unquotedReplace[1].trim();
+    const toTxt = unquotedReplace[2].replace(/[.!?]+$/, '').trim();
+    return {
+      title: `Replace "${fromTxt}" → "${toTxt}"`,
+      pillar: 'HANDS',
+      command: `svg.edit replace_text from="${escapeQuoted(fromTxt)}" to="${escapeQuoted(toTxt)}"`,
+      rationale: 'Symbolically replace text string across SVG nodes',
+    };
+  }
+
+  // 5. Add text label to SVG
+  const addTextMatch = c.match(/\b(?:add\s+(?:a\s+)?(?:text|label|heading|watermark)|أضف\s+نص)\s+["']?([^"']+?)["']?$/i);
+  if (addTextMatch) {
+    const txt = addTextMatch[1].replace(/[.!?]+$/, '').trim();
+    return {
+      title: `Add SVG label "${txt}"`,
+      pillar: 'HANDS',
+      command: `svg.edit add_text text="${escapeQuoted(txt)}"`,
+      rationale: 'Insert contrast-aware editable SVG text node',
+    };
+  }
+
+  // 6. Recolor SVG vector palette
+  if (/\b(?:recolor|re-?colour|change\s+(?:the\s+)?colou?r|highlight|tint|paint)\b/i.test(c) || /لوّن/.test(c)) {
+    const hex = extractColorFromClause(c) ?? '#2563EB';
+    return {
+      title: `Recolor vector accent to ${hex}`,
+      pillar: 'HANDS',
+      command: `svg.edit recolor=${hex}`,
+      rationale: `Update foreground SVG vector layers to ${hex}`,
+    };
+  }
+
+  // 7. Export / rasterize SVG to crisp PNG
+  if (
+    /\b(?:export|render|rasterize|convert|save)\b[\s\S]*\bpng\b/i.test(c) ||
+    /\brasterize\b/i.test(c) ||
+    /صدّر[\s\S]*png/i.test(c)
+  ) {
+    const scaleMatch = c.match(/\b([1-3])\s*[x×]\b/i);
+    const scale = scaleMatch ? Number(scaleMatch[1]) : 2;
+    return {
+      title: `Export ${scale}× binary PNG`,
+      pillar: 'HANDS',
+      command: `svg.rasterize scale=${scale}`,
+      rationale: `Render edited SVG back into crisp ${scale}× binary PNG`,
+    };
+  }
+
+  // 8. Raster pixel filter
+  const filterMatch = lower.match(/\b(grayscale|greyscale|invert|sepia|brighten|darken|contrast|threshold|pixelate|flip|rotate)\b/);
+  if (filterMatch && !/\bsvg\b/i.test(c)) {
+    const rawF = filterMatch[1];
+    const mapped = rawF === 'greyscale' ? 'grayscale' : rawF === 'flip' ? 'flip_h' : rawF === 'rotate' ? 'rotate90' : rawF;
+    return {
+      title: `Apply ${mapped} image filter`,
+      pillar: 'HANDS',
+      command: `photo.filter ${mapped}`,
+      rationale: `Run deterministic RGBA pixel transform (${mapped})`,
+    };
+  }
+
+  // 9. Generate SVG chart from table
+  if (/\b(?:chart|plot|bar\s+chart|visualize)\b/i.test(c)) {
+    return {
+      title: 'Generate SVG bar chart',
+      pillar: 'HANDS',
+      command: 'vector.chart',
+      rationale: 'Render tabular numeric columns as editable SVG bar chart',
+    };
+  }
+
+  // 10. Convert CSV <-> JSON
+  if (/\bconvert\b[\s\S]*\b(json|csv)\b/i.test(c)) {
+    const target = /\bcsv\b/i.test(c) ? 'csv' : 'json';
+    return {
+      title: `Convert table to ${target.toUpperCase()}`,
+      pillar: 'HANDS',
+      command: `grid.convert ${target}`,
+      rationale: `Transform active dataset into ${target.toUpperCase()}`,
+    };
+  }
+
+  // 10B. Auto-reconcile & patch conflicting files
+  if (
+    /\b(?:reconcile\s+and\s+patch|patch\s+(?:the\s+)?(?:conflict|discrepanc|mismatch|ledger|csv|file)|fix\s+(?:the\s+)?(?:conflict|discrepanc|mismatch)|sync\s+(?:the\s+)?(?:conflict|discrepanc|mismatch))\b/i.test(
+      c
+    ) ||
+    /(?:أصلح\s+التعارض|صحّح\s+التعارض)/.test(c)
+  ) {
+    return {
+      title: 'Reconcile & patch conflicting file',
+      pillar: 'HANDS',
+      command: 'craft.reconcile',
+      rationale: 'Rewrite conflicting CSV/JSON/SVG fields to match the authoritative source and re-verify',
+    };
+  }
+
+  // 11. Cross-file verification / reconciliation / mismatch detection
+  if (
+    /\b(?:compare|reconcile|cross[- ]?check|cross[- ]?verify|audit\s+across|flag\s+(?:any\s+)?(?:mismatch|discrepanc|conflict)|check\s+for\s+(?:mismatch|discrepanc|conflict))\b/i.test(
+      c
+    ) ||
+    /(?:قارن|طابق|كشف\s+التعارض)/.test(c)
+  ) {
+    return {
+      title: 'Cross-verify all workspace files',
+      pillar: 'EYES',
+      command: 'craft.verify',
+      rationale: 'Reconcile grounded claims across distinct files and flag discrepancies',
+    };
+  }
+
+  // 12. Ground into Knowledge Base
+  if (/\b(?:ground|extract\s+(?:facts|claims)|index\s+into\s+kb)\b/i.test(c) || /وثّق\s+الحقائق/.test(c)) {
+    return {
+      title: 'Ground claims into Knowledge Base',
+      pillar: 'EYES',
+      command: 'craft.ground',
+      rationale: 'Extract structured metrics and seal claims with SHA-256 for Q&A',
+    };
+  }
+
+  // 13. Export PDF report / summary
+  if (
+    /\b(?:export|build|create|generate|compile|make)\b[\s\S]*\bpdf\b/i.test(c) ||
+    /صدّر[\s\S]*pdf|تقرير\s+pdf/i.test(c)
+  ) {
+    return {
+      title: 'Compile PDF verification report',
+      pillar: 'HANDS',
+      command: 'pdf.from_workspace',
+      rationale: 'Author binary PDF 1.4 report from active workspace artifact & metadata',
+    };
+  }
+
+  // 14. Package ZIP archive
+  if (/\b(?:package|bundle|archive|export|compress)\b[\s\S]*\bzip\b/i.test(c) || /اضغط[\s\S]*zip/i.test(c)) {
+    return {
+      title: 'Package workspace as ZIP',
+      pillar: 'HANDS',
+      command: 'doc.package_zip',
+      rationale: 'Bundle workspace artifacts into a CRC32-verified .zip archive',
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Compile a natural-language (EN or AR) multi-step goal or explicit `/craft goal ...`
+ * into a deterministic, dependency-resolved execution plan.
+ *
+ * Returns `null` when the input is not a Craft multi-step goal or cross-verify request,
+ * ensuring zero interference with normal chat, Arabic grammar verification, or code commands.
+ */
+export function planNaturalLanguageCraftGoal(
+  rawInput: string,
+  workspace?: CraftWorkspaceState | null,
+  explicitGoalCommand = false
+): CraftGoalPlan | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  const hasArabic = /[\u0600-\u06FF]/.test(trimmed);
+  const hasLatin = /[A-Za-z]/.test(trimmed);
+  const language: CraftGoalPlan['language'] =
+    hasArabic && hasLatin ? 'MIXED' : hasArabic ? 'AR' : 'EN';
+
+  const clauses = splitGoalClauses(trimmed);
+  const rawSteps: Array<Omit<CraftGoalStep, 'id'>> = [];
+
+  for (const clause of clauses) {
+    const parsed = parseSingleGoalClause(clause);
+    if (!parsed) continue;
+    // Avoid immediate duplicate identical commands (e.g. "compare files and flag any mismatch" -> 1 craft.verify)
+    if (rawSteps.length > 0 && rawSteps[rawSteps.length - 1].command === parsed.command) {
+      continue;
+    }
+    rawSteps.push(parsed);
+  }
+
+  if (rawSteps.length === 0) return null;
+
+  const hasVerifyStep = rawSteps.some((s) => s.command === 'craft.verify' || s.command === 'craft.reconcile');
+  const distinctFamilies = countDistinctDocumentFamilies(workspace);
+
+  // Strict anti-false-positive gate for unprefixed natural language:
+  // Trigger if:
+  //  - Explicit `/craft goal ...`, OR
+  //  - Multi-step goal (2+ distinct Craft actions), OR
+  //  - Explicit cross-file comparison/reconciliation (when workspace has artifacts or user asked to compare files)
+  if (!explicitGoalCommand) {
+    const isMultiStep = rawSteps.length >= 2;
+    const isCrossVerifyIntent = hasVerifyStep && (distinctFamilies >= 1 || /\b(?:files|documents|invoice|ledger|csv|pdf|conflict|mismatch)\b/i.test(trimmed));
+    if (!isMultiStep && !isCrossVerifyIntent) {
+      return null;
+    }
+  }
+
+  // Symbolic prerequisite dependency resolver:
+  // 1) If an svg.edit or svg.rasterize step appears while workspace active artifact is a raster IMAGE
+  //    and no prior svg.parse is scheduled, auto-insert `svg.parse ocr=true`.
+  const resolved: Array<Omit<CraftGoalStep, 'id'>> = [];
+  const activeArtifact = workspace?.artifacts.find((a) => a.id === workspace.activeArtifactId)
+    ?? workspace?.artifacts[workspace.artifacts.length - 1];
+  let producesSvg = activeArtifact?.category === 'VECTOR';
+
+  for (const step of rawSteps) {
+    if (step.command.startsWith('svg.parse') || step.command.startsWith('vector.chart')) {
+      producesSvg = true;
+    }
+    if (
+      (step.command.startsWith('svg.edit') || step.command.startsWith('svg.rasterize')) &&
+      !producesSvg &&
+      (activeArtifact?.category === 'IMAGE' || resolved.some((r) => r.command.startsWith('photo.create')))
+    ) {
+      resolved.push({
+        title: 'Auto-parse raster image to SVG + OCR',
+        pillar: 'EYES',
+        command: 'svg.parse ocr=true lang=eng',
+        rationale: 'Prerequisite: vectorize active raster image + OCR before symbolic SVG edit',
+        autoInserted: true,
+      });
+      producesSvg = true;
+    }
+    resolved.push(step);
+  }
+
+  // Cap at 8 deterministic steps
+  const finalSteps: CraftGoalStep[] = resolved.slice(0, 8).map((s, idx) => ({
+    ...s,
+    id: `step-${String(idx + 1).padStart(2, '0')}`,
+  }));
+
+  return {
+    goalText: trimmed,
+    language,
+    steps: finalSteps,
+    pipelinePreview: `/craft pipeline ${finalSteps.map((s) => s.command).join(' -> ')}`,
+  };
+}

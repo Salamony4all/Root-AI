@@ -4,6 +4,12 @@ import { DEFAULT_LEXICON, LexiconCorpus, stripDiacritics } from './lexicon';
 import { canonicalStringify, sha256Hex } from './proof';
 import { deriveTriliteralRootFromArabicSurface, extractWordSeeds } from './seedGenerator';
 import { parseCodeAndStructuredIr } from './astIrParser';
+import {
+  compileDynamicSkillGuards,
+  DynamicSkillGuard,
+  evaluateDynamicSkillGuards,
+} from './dynamicSkillCompiler';
+export type { DynamicSkillGuard };
 
 export interface SkillMdFrontmatter {
   name: string;
@@ -48,6 +54,7 @@ export interface InstalledMarkdownSkill {
   workflowSteps: string[];
   checklistItems: string[];
   directives: SkillMdRuleDirective[];
+  compiledGuards?: DynamicSkillGuard[];
   codeSnippets: SkillMdCodeSnippet[];
   activeRoots: string[];
   rawMarkdown: string;
@@ -231,64 +238,6 @@ function parseYamlFrontmatterBlock(yamlText: string): {
 
 const SHORT_DOMAIN_TOKENS = new Set(['ui', 'ux', 'ts', 'js', 'py', 'db', 'ar', 'en', '3d', '2d', 'ai']);
 
-function inferAntiPatternRegexSource(ruleText: string): string | undefined {
-  const low = ruleText.toLowerCase();
-  const patterns: string[] = [];
-
-  if (/\beval\b|new function/.test(low)) {
-    patterns.push('\\b(?:eval|Function)\\s*\\(');
-  }
-  if (/(?:never|avoid|no|prohibit|ban)[^.\n]*\bany\b|\bany\b\s+type|\bas\s+any\b/.test(low)) {
-    patterns.push(':\\s*any\\b|\\bas\\s+any\\b');
-  }
-  if (/hardcod(?:e|ed)\s+(?:api\s+)?(?:key|secret|password|token)/.test(low)) {
-    patterns.push('(?:apiKey|secret|password|token)\\s*[:=]\\s*[\'"][^\'"]{8,}[\'"]');
-  }
-  if (/sql\s+injection|string\s+(?:interpolation|concatenation)\s+in\s+sql|parameterized\s+quer/.test(low)) {
-    patterns.push('(?:SELECT|INSERT|UPDATE|DELETE)\\b[^;\\n]*\\$\\{');
-  }
-  if (/dangerouslysetinnerhtml|innerhtml|raw\s+html/.test(low)) {
-    patterns.push('dangerouslySetInnerHTML|\\.innerHTML\\s*=');
-  }
-  if (/console\.log/.test(low)) {
-    patterns.push('\\bconsole\\.log\\s*\\(');
-  }
-  if (/\bvar\b\s+declaration|no\s+`?var`?/.test(low)) {
-    patterns.push('^\\s*var\\s+[a-zA-Z_$]');
-  }
-  if (/window\.alert|window\.open/.test(low)) {
-    patterns.push('\\bwindow\\.(?:alert|confirm|open)\\s*\\(');
-  }
-  // Frontend Design SKILL.md guards:
-  if (/border-l-(?:2|4|8)|thick\s+left\s+accent\s+border/.test(low)) {
-    patterns.push('\\bborder-l-(?:2|4|8)\\b');
-  }
-  if (/(?:pulsing|decorative)\s+(?:status\s+or\s+)?(?:pulsing\s+)?dots|animate-pulse.*rounded-full|rounded-full.*animate-pulse/.test(low)) {
-    patterns.push('(?:\\brounded-full\\b[^\'\"\\n>]*\\banimate-pulse\\b|\\banimate-pulse\\b[^\'\"\\n>]*\\brounded-full\\b)');
-  }
-  if (/static\s+pill\s+enclosure|rounded\s+pill\s+box|pill\s+badge\s+sandwich/.test(low)) {
-    patterns.push('<span\\b[^>]*class(?:Name)?=[^>]*\\brounded-full\\b[^>]*\\b(?:bg-|border|px-)');
-  }
-  if (/code-comment\s+header|\/\/\s*01\s*architecture/.test(low)) {
-    patterns.push('<(?:h[1-6]|span|p|div)\\b[^>]*>\\s*(?:\\/\\/\\s*\\d+|>_|[A-Z]+_\\d+:)');
-  }
-  if (/images\.unsplash\.com|picsum\.photos|placeholder\.com|fragile\s+external\s+url/.test(low)) {
-    patterns.push('(?:images\\.unsplash\\.com|picsum\\.photos|via\\.placeholder\\.com|placeholder\\.com)');
-  }
-  if (/!important\b\s+inversion|brittle\s+`?!important`?/.test(low)) {
-    patterns.push('!important\\b');
-  }
-  if (/anti-defaulting\s+rule|never\s+use\s+`?inter`?.*`?roboto`?/.test(low)) {
-    patterns.push('(?:fontFamily\\s*:\\s*[\'"][^\'"]*\\b(?:Inter|Roboto|Geist|Space\\s+Grotesk)\\b|font-\\[[^\\]]*(?:Inter|Roboto|Geist|Space\\s+Grotesk)[^\\]]*\\])');
-  }
-  if (/referrerpolicy\s*=\s*"?no-referrer"?/.test(low)) {
-    patterns.push('<img\\b(?![^>]*(?:referrerPolicy|referrerpolicy)=)');
-  }
-
-  if (patterns.length === 0) return undefined;
-  return Array.from(new Set(patterns)).join('|');
-}
-
 function extractKeywordsFromText(text: string): string[] {
   const tokens = text
     .toLowerCase()
@@ -385,7 +334,8 @@ export async function parseMarkdownSkill(
     ? parseYamlFrontmatterBlock(yamlBlock)
     : { scalar: {}, lists: {}, metadata: {} };
 
-  const headingTitle = body.match(/^#\s+(.+)$/m)?.[1]?.trim();
+  const bodyClean = body.replace(/<!--[\s\S]*?-->/g, '').trim();
+  const headingTitle = bodyClean.match(/^#\s+(.+)$/m)?.[1]?.trim();
   const name =
     scalar.name ||
     headingTitle?.replace(/^Skill:\s*/i, '').trim() ||
@@ -394,7 +344,7 @@ export async function parseMarkdownSkill(
   const slug = normalizeSlug(scalar.slug || scalar.name || name);
 
   // Extract first non-heading prose paragraph as description fallback
-  const firstPara = body
+  const firstPara = bodyClean
     .split(/\n{2,}/)
     .map((p) => p.trim())
     .find((p) => p && !p.startsWith('#') && !p.startsWith('```') && !p.startsWith('-') && !/^\d+\./.test(p));
@@ -444,14 +394,27 @@ export async function parseMarkdownSkill(
     });
   }
 
-  // Strip fenced blocks and coalesce multi-line wrapped bullets before scanning prose rules/headings
-  const bodyNoCode = body.replace(/```[\s\S]*?```/g, '');
+  // Strip fenced blocks & HTML comments and coalesce multi-line wrapped bullets before scanning prose rules/headings
+  const bodyNoCode = bodyClean.replace(/```[\s\S]*?```/g, '');
   let dirSeq = 1;
+  let currentHeading = '';
+  let inAntiPatternSection = false;
+  let inCalibrationClusterList = false;
+
   for (const line of coalesceMarkdownLines(bodyNoCode)) {
     const hMatch = line.match(/^#{1,4}\s+(.+)$/);
     if (hMatch) {
-      headings.push(hMatch[1].trim());
+      currentHeading = hMatch[1].trim();
+      headings.push(currentHeading);
+      inAntiPatternSection = /\b(?:anti-?patterns?|don'?ts?|avoid|prohibit|forbidden|ban|flag\s+these)\b/i.test(
+        currentHeading
+      );
+      inCalibrationClusterList = false;
       continue;
+    }
+
+    if (/\b(?:ai-generated\s+design\s+.*clusters|defaults\s+rather\s+than\s+choices|clich[eé]s?\s+to\s+avoid)\b/i.test(line)) {
+      inCalibrationClusterList = true;
     }
 
     const checkMatch = line.match(/^[-*]\s+\[[ xX]\]\s+(.+)$/);
@@ -463,42 +426,59 @@ export async function parseMarkdownSkill(
         polarity: 'MUST',
         text: itemText,
         keywords: extractKeywordsFromText(itemText),
-        antiPatternReSource: inferAntiPatternRegexSource(itemText),
       });
       continue;
     }
 
     const stepMatch = line.match(/^\d+\.\s+(.+)$/);
     if (stepMatch) {
-      workflowSteps.push(stepMatch[1].replace(/\*\*/g, '').trim());
+      const stepClean = stepMatch[1].replace(/\*\*/g, '').trim();
+      if (inCalibrationClusterList && /#[0-9A-Fa-f]{6}\b/.test(stepClean)) {
+        directives.push({
+          id: `R-${slug.slice(0, 6).toUpperCase()}-${dirSeq++}`,
+          polarity: 'NEVER',
+          text: stepClean,
+          keywords: extractKeywordsFromText(stepClean),
+        });
+        continue;
+      }
+      workflowSteps.push(stepClean);
     }
 
+    const isBullet = /^[-*]\s+/.test(line);
     const bulletOrLine = line
       .replace(/^(?:[-*]|\d+\.)\s+/, '')
       .replace(/\*\*/g, '')
       .trim();
 
-    if (
+    if (inAntiPatternSection && isBullet) {
+      directives.push({
+        id: `R-${slug.slice(0, 6).toUpperCase()}-${dirSeq++}`,
+        polarity: 'NEVER',
+        text: bulletOrLine,
+        keywords: extractKeywordsFromText(bulletOrLine),
+      });
+    } else if (
       /^(?:❌|DON'?T\b|NEVER\b|PROHIBIT|BAN\b|DO NOT\b|AVOID\b|NO\s+[A-Z])/i.test(bulletOrLine) ||
-      /\b(?:MUST NOT|NEVER|FORBIDDEN|PROHIBIT(?:S|ED)?|BAN(?:NED)?|DO NOT)\b/i.test(bulletOrLine)
+      /\b(?:MUST NOT|SHOULD NOT|NEVER|FORBIDDEN|PROHIBIT(?:S|ED)?|BAN(?:NED)?|DO NOT)\b/i.test(bulletOrLine) ||
+      /\(\s*not\s+`[^`\n]+`\s*\)/i.test(bulletOrLine)
     ) {
       directives.push({
         id: `R-${slug.slice(0, 6).toUpperCase()}-${dirSeq++}`,
         polarity: 'NEVER',
         text: bulletOrLine,
         keywords: extractKeywordsFromText(bulletOrLine),
-        antiPatternReSource: inferAntiPatternRegexSource(bulletOrLine),
       });
     } else if (
       /^(?:✅|DO:\s|ALWAYS\b|MUST\b|REQUIRE|ENSURE\b)/i.test(bulletOrLine) ||
-      /\b(?:MUST|ALWAYS|REQUIRED|MANDATORY|STRICTLY)\b/i.test(bulletOrLine)
+      /\b(?:MUST|ALWAYS|REQUIRED|MANDATORY|STRICTLY)\b/i.test(bulletOrLine) ||
+      (isBullet && /\bneed(?:s)?\b/i.test(bulletOrLine) && /`[^`\n]+`/.test(bulletOrLine))
     ) {
       directives.push({
         id: `R-${slug.slice(0, 6).toUpperCase()}-${dirSeq++}`,
         polarity: 'MUST',
         text: bulletOrLine,
         keywords: extractKeywordsFromText(bulletOrLine),
-        antiPatternReSource: inferAntiPatternRegexSource(bulletOrLine),
       });
     } else if (/^(?:PREFER\b|RECOMMEND)/i.test(bulletOrLine)) {
       directives.push({
@@ -510,10 +490,7 @@ export async function parseMarkdownSkill(
     }
   }
 
-  // Prioritize directives that compile into executable regex guards while keeping up to 80 directives
-  const guardedDirs = directives.filter((d) => Boolean(d.antiPatternReSource));
-  const plainDirs = directives.filter((d) => !d.antiPatternReSource);
-  const selectedDirectives = [...guardedDirs, ...plainDirs].slice(0, 80);
+  const selectedDirectives = directives.slice(0, 80);
 
   // Ground skill concepts deterministically in Arabic triliteral roots
   const seedText = `${name} ${description} ${tags.join(' ')} ${headings.slice(0, 6).join(' ')}`;
@@ -563,7 +540,7 @@ export async function parseMarkdownSkill(
     })
   );
 
-  return {
+  const draftSkill: InstalledMarkdownSkill = {
     id: `skill-${slug}-${sha256.slice(0, 8)}`,
     slug,
     name,
@@ -581,6 +558,37 @@ export async function parseMarkdownSkill(
     rawMarkdown: raw,
     sha256,
     installedAt: Date.now(),
+  };
+
+  // Dynamically compile zero-hardcode executable guards from all directives & antipattern fences
+  const compiledGuards = compileDynamicSkillGuards(draftSkill);
+  const guardByRule = new Map<string, string[]>();
+  for (const g of compiledGuards) {
+    const summaryPattern =
+      g.regexSource ??
+      g.callPatternSource ??
+      (g.coOccurTokens ? g.coOccurTokens.join('+') : undefined) ??
+      (g.targetTag && g.requiredAttr ? `<${g.targetTag}:${g.requiredAttr}>` : undefined);
+    if (!summaryPattern) continue;
+    const list = guardByRule.get(g.ruleId) ?? [];
+    list.push(summaryPattern);
+    guardByRule.set(g.ruleId, list);
+  }
+  const enrichedDirectives = selectedDirectives.map((d) => {
+    const patterns = guardByRule.get(d.id);
+    return patterns && patterns.length > 0
+      ? { ...d, antiPatternReSource: patterns.join(' | ') }
+      : d;
+  });
+  const prioritizedDirectives = [
+    ...enrichedDirectives.filter((d) => Boolean(d.antiPatternReSource)),
+    ...enrichedDirectives.filter((d) => !d.antiPatternReSource),
+  ].slice(0, 80);
+
+  return {
+    ...draftSkill,
+    directives: prioritizedDirectives,
+    compiledGuards,
   };
 }
 
@@ -604,19 +612,15 @@ export function matchRelevantSkills(
 
   const topicLower = queryOrTopic.toLowerCase();
   const baseKeywords = extractKeywordsFromText(queryOrTopic);
-  // Expand lightweight domain aliases so modern SKILL.md docs without explicit `tags:` still match cleanly
-  const expandedKeywords = new Set(baseKeywords);
-  if (/\b(?:ui|ux|react|tsx|jsx|tailwind|css|dashboard|card|modal|header)\b/.test(topicLower)) {
-    expandedKeywords.add('frontend');
-    expandedKeywords.add('design');
-    expandedKeywords.add('web');
-    expandedKeywords.add('component');
-    expandedKeywords.add('tsx');
-  }
-  if (/\b(?:rest|api|endpoint|route|sql|postgres|db)\b/.test(topicLower)) {
-    expandedKeywords.add('api');
-    expandedKeywords.add('sql');
-    expandedKeywords.add('validation');
+  // Zero-hardcode lexical stem expansion (singular/plural + hyphenated parts)
+  const expandedKeywords = new Set<string>(baseKeywords);
+  for (const kw of baseKeywords) {
+    if (kw.endsWith('s') && kw.length > 4) expandedKeywords.add(kw.slice(0, -1));
+    if (kw.includes('-')) {
+      for (const part of kw.split('-')) {
+        if (part.length >= 2) expandedKeywords.add(part);
+      }
+    }
   }
 
   const langLower = options.targetLanguage?.toLowerCase();
@@ -648,6 +652,17 @@ export function matchRelevantSkills(
       matchReasons.push(`explicit:${skill.slug}`);
     }
 
+    // Match explicit quoted trigger phrases declared in the skill's own description (e.g. "review my UI")
+    const quotedTriggers = skill.description.match(/"([^"]{4,48})"/g) ?? [];
+    for (const qt of quotedTriggers) {
+      const cleanPhrase = qt.slice(1, -1).trim().toLowerCase();
+      if (cleanPhrase && topicLower.includes(cleanPhrase)) {
+        score += 8;
+        matchReasons.push(`trigger:"${cleanPhrase}"`);
+        break;
+      }
+    }
+
     if (inferredExt) {
       if (skill.frontmatter.globs.some((g) => g.toLowerCase().includes(inferredExt) || g.includes('**/*'))) {
         score += 3;
@@ -659,8 +674,11 @@ export function matchRelevantSkills(
       matchReasons.push(`lang:${langLower}`);
     }
 
+    // Index the entire skill corpus dynamically (metadata + headings + workflow steps + directives + snippet languages)
     const snippetLangs = skill.codeSnippets.map((c) => c.language).join(' ');
-    const skillCorpus = `${skill.name} ${skill.description} ${skill.frontmatter.tags.join(' ')} ${skill.headings.join(' ')} ${snippetLangs}`.toLowerCase();
+    const directiveSample = skill.directives.slice(0, 12).map((d) => d.text).join(' ');
+    const workflowSample = skill.workflowSteps.slice(0, 8).join(' ');
+    const skillCorpus = `${skill.name} ${skill.slug} ${skill.description} ${skill.frontmatter.tags.join(' ')} ${skill.headings.join(' ')} ${workflowSample} ${directiveSample} ${snippetLangs}`.toLowerCase();
     const hits = Array.from(expandedKeywords).filter((kw) => skillCorpus.includes(kw));
     if (hits.length > 0) {
       score += hits.length * 2.5;
@@ -787,39 +805,25 @@ export async function auditCodeAgainstSkills(
     }
   }
 
+  // Execute dynamically compiled zero-hardcode guards for every active skill
   for (const skill of activeSkills) {
-    const seenSources = new Set<string>();
-    for (const dir of skill.directives) {
-      if (!dir.antiPatternReSource) continue;
-      if (seenSources.has(dir.antiPatternReSource)) continue;
-      seenSources.add(dir.antiPatternReSource);
-
-      let re: RegExp;
-      try {
-        re = new RegExp(dir.antiPatternReSource, 'i');
-      } catch {
-        continue;
-      }
-      let hitLine: number | undefined;
-      for (let idx = 0; idx < lines.length; idx++) {
-        if (isCommentLine(lines[idx])) continue;
-        if (re.test(lines[idx])) {
-          hitLine = idx + 1;
-          break;
-        }
-      }
-      if (hitLine) {
-        violations.push({
-          skillSlug: skill.slug,
-          ruleId: dir.id,
-          severity: dir.polarity === 'NEVER' ? 'HIGH' : 'MEDIUM',
-          ruleText: dir.text,
-          detail: `Line ${hitLine} violated [${dir.polarity}] "${dir.text.slice(0, 88)}".`,
-          lineNumber: hitLine,
-        });
-      } else {
-        passedChecks.push(`[${skill.slug}] ${dir.text.slice(0, 80)}`);
-      }
+    const skillGuards =
+      skill.compiledGuards && skill.compiledGuards.length > 0
+        ? skill.compiledGuards
+        : compileDynamicSkillGuards(skill);
+    const { hits, passed } = evaluateDynamicSkillGuards(code, skillGuards);
+    for (const h of hits) {
+      violations.push({
+        skillSlug: skill.slug,
+        ruleId: h.guard.ruleId,
+        severity: h.guard.severity,
+        ruleText: h.guard.ruleText,
+        detail: h.detail,
+        lineNumber: h.lineNumber,
+      });
+    }
+    for (const p of passed) {
+      passedChecks.push(`[${skill.slug}] ${p.compiledSummary}`);
     }
   }
 

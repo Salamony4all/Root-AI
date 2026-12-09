@@ -1472,20 +1472,46 @@ const NON_SEED_BARE_WORDS = new Set([
   'نعم', 'لا', 'أهلا', 'اهلا', 'شكرا', 'مرحبا', 'سلام', 'تمام', 'مساعدة',
 ]);
 
+function isSelfReferentialOrSecondPersonPhrase(text: string): boolean {
+  const low = text.toLowerCase().trim();
+  const arBare = stripDiacritics(text).replace(/[إأآٱ]/g, 'ا').trim();
+  if (
+    /\b(?:you|your|yours|yourself|yourselves|my|mine|myself|our|ours|ourselves|mizan|mīzān|self[- ]?grounded)\b/i.test(
+      low
+    )
+  ) {
+    return true;
+  }
+  if (
+    /(?:^|\s)(?:انت|نفسك|ذاتك|ميزان|قدراتك|امكانياتك|ادواتك|مهاراتك|معرفتك|معلوماتك|موثق ذاتيا)(?=\s|$|[؟?!.])/.test(
+      arBare
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Parses any open-world concept query or bare word seed (e.g. "What is iron?",
  * "Explain photosynthesis", "ما هو الحديد؟", or a single seed word like "iron" / "الحديد")
- * while strictly leaving closed-world verification/KB sentences untouched.
+ * while strictly leaving closed-world verification/KB sentences and self-referential assistant
+ * queries untouched.
  */
 export function parseOpenSeedQuery(rawInput: string): OpenSeedQuery | null {
   const trimmed = rawInput.trim();
   if (!trimmed || trimmed.startsWith('/')) return null;
 
+  if (isSelfReferentialOrSecondPersonPhrase(trimmed)) {
+    return null;
+  }
+
   const isAr = /[\u0600-\u06FF]/.test(trimmed);
 
   const isRelationalOrClause = (s: string) =>
     /\b(?:how|why|relates?|connects?|between|compares?|versus|vs\.?|affects?|impacts?|interacts?|differs?|difference)\b/i.test(s) ||
-    /^(?:to|with)\b/i.test(s);
+    /^(?:to|with)\b/i.test(s) ||
+    isSelfReferentialOrSecondPersonPhrase(s);
 
   // 1. English open concept questions: "What is iron?", "Who is Ibn Sina?", "Explain gravity"
   const enWhatIs = trimmed.match(/^(?:what\s+(?:is|are)|what's)\s+(?:a\s+|an\s+|the\s+)?([^?؟.!]+?)[?؟.!]*$/i);
@@ -1522,7 +1548,8 @@ export function parseOpenSeedQuery(rawInput: string): OpenSeedQuery | null {
   const bareAr = stripDiacritics(trimmed);
   const arIsRelationalOrClause = (s: string) =>
     /^(?:كيف|لماذا)(?:\s|$)/.test(s) ||
-    /(?:يرتبط|ترتبط|يتصل|تتصل|علاقة|العلاقة|بين)/.test(s);
+    /(?:يرتبط|ترتبط|يتصل|تتصل|علاقة|العلاقة|بين)/.test(s) ||
+    isSelfReferentialOrSecondPersonPhrase(s);
   const arWhatIs = bareAr.match(/^(?:ما\s+(?:هو|هي)|ما\s+المقصود\s+بـ?|اشرح(?:\s+لي)?|حدثني\s+عن|تكلم\s+عن|عرف(?:\s+لي)?)\s+([^؟?!.]+?)[؟?!.]*$/);
   if (arWhatIs && arWhatIs[1]) {
     const candidate = arWhatIs[1].trim();
@@ -1534,7 +1561,7 @@ export function parseOpenSeedQuery(rawInput: string): OpenSeedQuery | null {
   const arWhoIs = bareAr.match(/^(?:من\s+(?:هو|هي))\s+([^؟?!.]+?)[؟?!.]*$/);
   if (arWhoIs && arWhoIs[1]) {
     const candidate = arWhoIs[1].trim();
-    if (candidate.length >= 2 && candidate.split(/\s+/).length <= 4) {
+    if (candidate.length >= 2 && candidate.split(/\s+/).length <= 4 && !arIsRelationalOrClause(candidate)) {
       return { term: candidate, language: 'AR', triggerKind: 'WHO_IS' };
     }
   }
@@ -1545,7 +1572,7 @@ export function parseOpenSeedQuery(rawInput: string): OpenSeedQuery | null {
   );
   if (enFollowup) {
     const candidate = (enFollowup[1] ?? enFollowup[2] ?? enFollowup[3] ?? enFollowup[4] ?? '').trim();
-    if (candidate.length >= 2 && candidate.split(/\s+/).length <= 4) {
+    if (candidate.length >= 2 && candidate.split(/\s+/).length <= 4 && !isRelationalOrClause(candidate)) {
       return { term: candidate, language: 'EN', triggerKind: 'EXPLAIN' };
     }
   }
@@ -1559,6 +1586,7 @@ export function parseOpenSeedQuery(rawInput: string): OpenSeedQuery | null {
     if (
       !NON_SEED_BARE_WORDS.has(low) &&
       !NON_SEED_BARE_WORDS.has(bareSingle) &&
+      !isSelfReferentialOrSecondPersonPhrase(cleanSingle) &&
       !/^\d+(?:[.,]\d+)?$/.test(cleanSingle) &&
       !/^https?:\/\//i.test(cleanSingle)
     ) {
@@ -1830,7 +1858,11 @@ export function synthesizeGrownConceptFromSeeds(params: {
 
   const arDefiniteTerm = /[\u0600-\u06FF]/.test(params.arabicSurface)
     ? applyCaseEnding(attachDefiniteAl(params.arabicSurface), 'Nom', true)
-    : params.arabicSurface;
+    : applyCaseEnding(
+        attachDefiniteAl(primaryCat?.ar || rootExp.arabicMasdar || 'مَفْهُوم'),
+        'Nom',
+        true
+      );
 
   // Build Predicate-Argument Clauses strictly from the seed root + grown taxonomic predicates (ZERO hardcoded sentences!)
   const candidates: LogicalClauseAST[] = [];

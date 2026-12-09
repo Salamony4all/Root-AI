@@ -41,6 +41,8 @@ import {
 import { DrawerSection, MinimalHeader } from './components/MinimalHeader';
 import { MinimalChatView } from './components/MinimalChatView';
 import { TestsKbDrawer } from './components/TestsKbDrawer';
+import { bytesToBase64 } from './engine/craftInspector';
+import { fetchCraftPdfInflate } from './engine/craftRuntime';
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
@@ -183,6 +185,19 @@ export default function App() {
       (r) => r.source && r.source !== 'seed' && r.source !== 'ontology'
     );
     const timer = window.setTimeout(() => {
+      const lightweightMessages = chatMessages.map((m) =>
+        m.craftArtifact
+          ? {
+              ...m,
+              craftArtifact: {
+                ...m.craftArtifact,
+                base64Data:
+                  m.craftArtifact.base64Data.length > 96_000 ? '' : m.craftArtifact.base64Data,
+                rgbaCache: undefined,
+              },
+            }
+          : m
+      );
       void buildSealedDurableSnapshot({
         facts,
         quantStore,
@@ -193,7 +208,7 @@ export default function App() {
         neuralSnapshot: discourseState.neuralSnapshot ?? null,
         customRules,
         recentTurns: discourseState.recentTurns ?? [],
-        chatMessages,
+        chatMessages: lightweightMessages,
       }).then((snapshot) => {
         if (active) {
           void persistDurableSnapshotAll(snapshot, true);
@@ -331,7 +346,15 @@ export default function App() {
   }, []);
 
   const handleSendChatTurn = useCallback(
-    async (text: string) => {
+    async (
+      text: string,
+      attachedFile?: {
+        fileName: string;
+        bytes: Uint8Array;
+        rgba?: { width: number; height: number; rgba: Uint8Array };
+        inflatedPdfText?: string;
+      }
+    ) => {
       const outcome = await processDialogueTurn({
         userInput: text,
         state: discourseStateRef.current,
@@ -345,6 +368,7 @@ export default function App() {
         codeArtifacts: codeArtifactsRef.current.map(toAuditableArtifact),
         neuralModel: neuralModelRef.current,
         recentMessages: chatMessagesRef.current,
+        attachedFile,
         onNeuralModelUpdated: (nextModel) => {
           neuralModelRef.current = nextModel;
         },
@@ -514,11 +538,58 @@ export default function App() {
   const handleUploadSkillFilesInChat = useCallback(
     async (files: FileList | null) => {
       if (!files || files.length === 0) return;
+      const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
       for (const file of Array.from(files)) {
-        const content = await file.text();
-        if (content.trim()) {
-          await handleSendChatTurn(`/install-skill\n${content}`);
+        if (file.size > MAX_UPLOAD_BYTES) continue;
+        const lower = file.name.toLowerCase();
+        // Markdown skills (.md / .mdc) route directly into the dynamic Skill Compiler
+        if (lower.endsWith('.md') || lower.endsWith('.mdc')) {
+          const content = await file.text();
+          if (content.trim()) {
+            await handleSendChatTurn(`/install-skill\n${content}`);
+          }
+          continue;
         }
+
+        // All other media, document, archive, tabular, binary & code files route into Craft Eyes
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let rgba: { width: number; height: number; rgba: Uint8Array } | undefined;
+
+        if (/^image\/(?:png|jpeg|webp|gif|bmp)$/i.test(file.type) || /\.(?:png|jpe?g|webp|gif|bmp)$/i.test(lower)) {
+          try {
+            const bmp = await createImageBitmap(file);
+            const scale = Math.min(1, 768 / Math.max(bmp.width, bmp.height));
+            const w = Math.max(1, Math.round(bmp.width * scale));
+            const h = Math.max(1, Math.round(bmp.height * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(bmp, 0, 0, w, h);
+              const imgData = ctx.getImageData(0, 0, w, h);
+              rgba = { width: w, height: h, rgba: new Uint8Array(imgData.data) };
+            }
+            bmp.close();
+          } catch {
+            // Non-fatal: binary header inspection still succeeds
+          }
+        }
+
+        let inflatedPdfText: string | undefined;
+        if ((file.type === 'application/pdf' || lower.endsWith('.pdf')) && bytes.length <= 1_800_000) {
+          const inflated = await fetchCraftPdfInflate(bytesToBase64(bytes));
+          if (inflated.ok && inflated.extractedText) {
+            inflatedPdfText = inflated.extractedText;
+          }
+        }
+
+        await handleSendChatTurn(`Inspect attached file: ${file.name}`, {
+          fileName: file.name,
+          bytes,
+          rgba,
+          inflatedPdfText,
+        });
       }
     },
     [handleSendChatTurn]

@@ -90,7 +90,45 @@ export function validateDurableSnapshot(raw: unknown): MizanDurableSnapshot | nu
   const obj = raw as Record<string, unknown>;
   if (obj.version !== 1 && obj.version !== 2) return null;
   if (!Array.isArray(obj.facts)) return null;
-  return obj as unknown as MizanDurableSnapshot;
+
+  const snap = obj as unknown as MizanDurableSnapshot;
+
+  // Sanitize any legacy ungrounded 2nd-person seed concepts (e.g. "your abilities" -> "Multiplicity")
+  if (snap.seedStore && Array.isArray(snap.seedStore.grownConcepts)) {
+    snap.seedStore = {
+      ...snap.seedStore,
+      grownConcepts: snap.seedStore.grownConcepts.filter(
+        (c) =>
+          !/\b(?:your|you|yourself)\b/i.test(c.arabicSurface ?? '') &&
+          !/^Multiplicity\s*\(software\)$/i.test(c.term ?? '')
+      ),
+    };
+  }
+
+  // Filter out any legacy ungrounded Multiplicity chat turn while preserving all valid turns
+  if (Array.isArray(snap.chatMessages)) {
+    const cleaned: DialogueMessage[] = [];
+    for (let i = 0; i < snap.chatMessages.length; i++) {
+      const m = snap.chatMessages[i];
+      const next = snap.chatMessages[i + 1];
+      if (
+        m.role === 'user' &&
+        next &&
+        next.role === 'assistant' &&
+        /Multiplicity is a computer program/i.test(next.text ?? '')
+      ) {
+        i++; // skip both the user prompt and the legacy ungrounded reply
+        continue;
+      }
+      if (m.role === 'assistant' && /Multiplicity is a computer program/i.test(m.text ?? '')) {
+        continue;
+      }
+      cleaned.push(m);
+    }
+    snap.chatMessages = cleaned;
+  }
+
+  return snap;
 }
 
 function openMizanIdb(): Promise<IDBDatabase | null> {

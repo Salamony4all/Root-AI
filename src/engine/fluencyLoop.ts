@@ -66,11 +66,25 @@ export type CapabilityCategory =
   | 'EXPLAIN_CONNECT'
   | 'COMPUTE_CODE'
   | 'TRANSLATE_ARABIC'
+  | 'CRAFT_WORKBENCH'
+  | 'SELF_GROUNDING'
   | 'OVERVIEW'
   | 'BOUNDARY_EXTERNAL_ACTION'
   | 'BOUNDARY_MEDIA_GEN'
   | 'BOUNDARY_PRIVATE_ACCESS'
   | 'GENERAL_OPEN';
+
+export interface SelfGroundingSnapshot {
+  factCount: number;
+  ruleCount: number;
+  skillCount: number;
+  craftToolCount: number;
+  symbolicToolCount: number;
+  artifactCount: number;
+  grownSeedCount: number;
+  sampleFactSummaries?: string[];
+  verifiedSelfClauseAr?: string;
+}
 
 export interface CapabilityQueryPlan {
   language: FluencyLanguage;
@@ -81,6 +95,7 @@ export interface CapabilityQueryPlan {
   arabicTitle: string;
   arabicRoots: string[];
   rawPrompt: string;
+  selfGrounding?: SelfGroundingSnapshot;
 }
 
 export interface FluencyViolation {
@@ -312,19 +327,19 @@ export function classifyQueryIntent(userPrompt: string): QueryIntentKind {
     return 'HOW_RELATES';
   }
   if (
+    /^(?:can\s+you|could\s+you|are\s+you(?:\s+able\s+to|\s+self[- ]?grounded|\s+grounded)?|is\s+(?:it|mizan|mīzān|this)\s+(?:self[- ]?grounded|grounded)|do\s+you|what\s+can\s+you|what\s+(?:is|are)\s+your|how\s+(?:do|are)\s+you|who\s+are\s+you|what\s+are\s+you|tell\s+me\s+about\s+yourself|help\s+me)\b/i.test(
+      low
+    ) ||
+    /^(?:هل تستطيع|هل يمكنك|هل تقدر|تقدر|هل انت|هل هو|ماذا تستطيع|ما هي قدراتك|ما قدراتك|ما هي امكانياتك|ما هي ادواتك|ما هي مهاراتك|كيف تعمل|كيف تعالج|من انت|ساعدني)(?=\s|$|[؟?!.])/.test(arNorm)
+  ) {
+    return 'CAPABILITY';
+  }
+  if (
     /^(?:what\s+is|what\s+are|define|explain|describe|tell\s+me\s+about)\b/i.test(low) ||
     /^(?:ما هو|ما هي|ما معنى|عرف|اشرح)(?=\s|$|[؟?!.])/.test(arNorm) ||
     /^[a-zA-Z\u0600-\u06FF-]{2,28}\??$/.test(trimmed)
   ) {
     return 'WHAT_IS';
-  }
-  if (
-    /^(?:can\s+you|could\s+you|are\s+you\s+able\s+to|do\s+you|what\s+can\s+you|how\s+do\s+you|help\s+me)\b/i.test(
-      low
-    ) ||
-    /^(?:هل تستطيع|هل يمكنك|هل تقدر|تقدر|ماذا تستطيع|كيف تعمل|كيف تعالج|ساعدني)(?=\s|$|[؟?!.])/.test(arNorm)
-  ) {
-    return 'CAPABILITY';
   }
   if (
     /^(?:does|do|is|are|was|were|who|where|when|can)\b/i.test(low) ||
@@ -339,9 +354,10 @@ export function classifyQueryIntent(userPrompt: string): QueryIntentKind {
 /**
  * Deterministic Pragmatic Capability & Boundary Parser (EN & AR).
  * Recognizes first-person assistant capability queries ("Can you process information?",
- * "Can you send an email?", "What can you do?", "هل تستطيع معالجة المعلومات؟") so Mīzān
- * answers directly in first person with calibrated honesty instead of misreading the verb
- * and object as an abstract noun bridge.
+ * "Can you send an email?", "What can you do?", "What is your abilities?",
+ * "Is it self grounded?", "هل تستطيع معالجة المعلومات؟") so Mīzān
+ * answers directly in first person with live self-grounded runtime introspection instead
+ * of sending second-person phrases to Wikipedia.
  */
 export function parseCapabilityOrMetaQuery(rawInput: string): CapabilityQueryPlan | null {
   const trimmed = rawInput.trim();
@@ -349,7 +365,10 @@ export function parseCapabilityOrMetaQuery(rawInput: string): CapabilityQueryPla
 
   const isAr = /[\u0600-\u06FF]/.test(trimmed);
   const low = trimmed.toLowerCase().replace(/[؟?!.,]+$/g, '').trim();
-  const arNorm = stripDiacritics(trimmed).replace(/[؟?!.,،]+$/g, '').trim();
+  const arNorm = stripDiacritics(trimmed)
+    .replace(/[إأآٱ]/g, 'ا')
+    .replace(/[؟?!.,،]+$/g, '')
+    .trim();
 
   // Do NOT intercept explicit correspondence draft imperatives ("help me write a formal apology email...")
   if (/\b(?:formal|polite|firm|apology|reminder|invoice|meeting|delay)\b.*\b(?:email|letter|reply|message)\b/i.test(low)) {
@@ -365,10 +384,31 @@ export function parseCapabilityOrMetaQuery(rawInput: string): CapabilityQueryPla
     return null;
   }
 
-  // English capability / meta patterns
+  // English capability / self-grounding / meta patterns
   if (!isAr) {
+    // 0A. Self-grounding & epistemic architecture questions ("is it self grounded?", "are you self grounded?", "how are you grounded?")
     if (
-      /^(?:what\s+can\s+you\s+do|what\s+are\s+your\s+capabilities|how\s+do\s+you\s+work|who\s+are\s+you|what\s+are\s+you)$/.test(
+      /^(?:is\s+(?:it|mizan|mīzān|this(?:\s+engine|\s+system|\s+app)?)|are\s+you|how\s+(?:are\s+you|is\s+it|is\s+mizan))\s+(?:truly\s+|fully\s+|really\s+)?(?:self[- ]?grounded|grounded|verified|self[- ]?verified|deterministic)(?:\s+.*)?$/.test(
+        low
+      ) ||
+      /\bself[- ]?grounded\b/.test(low)
+    ) {
+      return {
+        language: 'EN',
+        category: 'SELF_GROUNDING',
+        isSupported: true,
+        actionVerb: 'ground',
+        targetObject: 'all reasoning in live algebraic Arabic verification and workspace state',
+        arabicTitle: 'التَّوْثِيقُ الذَّاتِيُّ الْمُحَقَّقُ · (و-ز-ن) (ع-ل-م) (و-ث-ق)',
+        arabicRoots: ['و-ز-ن', 'ع-ل-م', 'و-ث-ق'],
+        rawPrompt: trimmed,
+      };
+    }
+
+    // 0B. General capability, ability, tool, skill, and identity questions
+    // ("what is your abilities?", "what are your abilities?", "what can you do?", "what are your tools/skills?")
+    if (
+      /^(?:what\s+can\s+you\s+do|what\s+(?:is|are)\s+your\s+(?:abilities|ability|capabilities|capability|skills|skill|tools|tool|features|feature|powers|power|functions|function|strengths|architecture|knowledge)|what\s+(?:abilities|capabilities|tools|skills|features)\s+do\s+you\s+have|how\s+do\s+you\s+work|who\s+are\s+you|what\s+are\s+you|tell\s+me\s+about\s+(?:yourself|your\s+abilities|your\s+capabilities|mizan)|describe\s+(?:yourself|your\s+abilities|your\s+capabilities)|explain\s+your\s+(?:abilities|capabilities|architecture|tools|skills)|what\s+do\s+you\s+know|what\s+(?:is|are)\s+in\s+your\s+knowledge\s+base)$/.test(
         low
       )
     ) {
@@ -377,8 +417,8 @@ export function parseCapabilityOrMetaQuery(rawInput: string): CapabilityQueryPla
         category: 'OVERVIEW',
         isSupported: true,
         actionVerb: 'reason',
-        targetObject: 'language, facts, and concepts',
-        arabicTitle: 'قُدْرَاتُ مِيزَانَ الْمَنْطِقِيَّةُ',
+        targetObject: 'language, facts, documents, and visual artifacts',
+        arabicTitle: 'قُدْرَاتُ مِيزَانَ الْمَنْطِقِيَّةُ · (و-ز-ن) (ع-ل-م) (ن-ط-ق)',
         arabicRoots: ['و-ز-ن', 'ع-ل-م', 'ن-ط-ق'],
         rawPrompt: trimmed,
       };
@@ -391,8 +431,6 @@ export function parseCapabilityOrMetaQuery(rawInput: string): CapabilityQueryPla
 
     const verb = capMatch[1].trim();
     const rest = (capMatch[2] ?? '').trim();
-
-    // Skip closed-world factual queries like "Do you know Musa?" -> let KB handle if needed? No, "Do you know..." is still assistant-addressed!
     const fullAction = `${verb} ${rest}`.trim();
 
     // 1. Honest external-action boundaries
@@ -413,7 +451,25 @@ export function parseCapabilityOrMetaQuery(rawInput: string): CapabilityQueryPla
       };
     }
 
-    // 2. Honest media-generation boundaries
+    // 2. Supported Craft Eyes/Hands/Legs visual & document operations (SVG, OCR, PDF, DOCX, CSV, image crop/resize/parse)
+    if (
+      /\b(?:svg|pdf|docx|csv|ocr|chart|diagram|vectorize|cross[- ]?verify|reconcile)\b/i.test(fullAction) ||
+      (/\b(?:inspect|parse|edit|recolor|crop|resize|invert|ground|verify|reconcile)\b/i.test(verb) &&
+        /\b(?:image|picture|photo|file|document|invoice|contract|ledger|table)\b/i.test(fullAction))
+    ) {
+      return {
+        language: 'EN',
+        category: 'CRAFT_WORKBENCH',
+        isSupported: true,
+        actionVerb: verb,
+        targetObject: rest || 'visual and document files',
+        arabicTitle: 'مَشْغَلُ الْإِبْصَارِ وَالْإِنْشَاءِ وَالتَّحَقُّقِ · (ب-ص-ر) (ص-ن-ع) (و-ث-ق)',
+        arabicRoots: ['ب-ص-ر', 'ص-ن-ع', 'و-ث-ق'],
+        rawPrompt: trimmed,
+      };
+    }
+
+    // 3. Honest media-generation boundaries (neural video, voice, song, 3D rendering)
     if (
       /\b(?:image|picture|photo|video|audio|music|song|draw|paint|sketch|render\s+3d|voice)\b/i.test(
         fullAction
@@ -431,7 +487,7 @@ export function parseCapabilityOrMetaQuery(rawInput: string): CapabilityQueryPla
       };
     }
 
-    // 3. Honest private-account boundaries
+    // 4. Honest private-account boundaries
     if (
       /\b(?:bank|password|inbox|gmail|my\s+files|my\s+account|my\s+calendar|hack|login)\b/i.test(
         fullAction
@@ -449,7 +505,7 @@ export function parseCapabilityOrMetaQuery(rawInput: string): CapabilityQueryPla
       };
     }
 
-    // 4. Supported deterministic capability domains
+    // 5. Supported deterministic capability domains
     if (/\b(?:process|analyze|analyse|parse|extract|summarize|organise|organize|understand|read|handle|interpret)\b/i.test(verb)) {
       return {
         language: 'EN',
@@ -524,17 +580,32 @@ export function parseCapabilityOrMetaQuery(rawInput: string): CapabilityQueryPla
     };
   }
 
-  // Arabic capability / meta patterns
+  // Arabic capability / self-grounding / meta patterns
+  if (/(?:موثق ذاتيا|ذاتي التوثيق)/.test(arNorm)) {
+    return {
+      language: 'AR',
+      category: 'SELF_GROUNDING',
+      isSupported: true,
+      actionVerb: 'التوثيق الذاتي',
+      targetObject: 'المعرفة والقواعد والأدوات النشطة',
+      arabicTitle: 'التَّوْثِيقُ الذَّاتِيُّ الْمُحَقَّقُ · (و-ز-ن) (ع-ل-م) (و-ث-ق)',
+      arabicRoots: ['و-ز-ن', 'ع-ل-م', 'و-ث-ق'],
+      rawPrompt: trimmed,
+    };
+  }
+
   if (
-    /^(?:ماذا تستطيع|وش تقدر|ايش تقدر|كيف تعمل|من انت|ما هي قدراتك)/.test(arNorm)
+    /^(?:ماذا تستطيع|وش تقدر|ايش تقدر|كيف تعمل|من انت|ما هي قدراتك|ما قدراتك|ما هي امكانياتك|ما امكانياتك|ما هي ادواتك|ما ادواتك|ما هي مهاراتك|ما مهاراتك|حدثني عن نفسك|عرفني بنفسك|ماذا تعرف)/.test(
+      arNorm
+    )
   ) {
     return {
       language: 'AR',
       category: 'OVERVIEW',
       isSupported: true,
       actionVerb: 'الاستدلال',
-      targetObject: 'النصوص والمفاهيم والقواعد',
-      arabicTitle: 'قُدْرَاتُ مِيزَانَ الْمَنْطِقِيَّةُ',
+      targetObject: 'النصوص والمفاهيم والقواعد والملفات',
+      arabicTitle: 'قُدْرَاتُ مِيزَانَ الْمَنْطِقِيَّةُ · (و-ز-ن) (ع-ل-م) (ن-ط-ق)',
       arabicRoots: ['و-ز-ن', 'ع-ل-م', 'ن-ط-ق'],
       rawPrompt: trimmed,
     };
@@ -1340,6 +1411,7 @@ function composeBridgeProseEn(ctx: FluencySourceContext, includeDepth: boolean, 
 function composeCapabilityProse(plan: CapabilityQueryPlan, elevated: boolean): string {
   const rootsStr = plan.arabicRoots.map((r) => `(${r})`).join(', ');
   const target = plan.targetObject.trim();
+  const sg = plan.selfGrounding;
 
   if (plan.language === 'AR') {
     if (!plan.isSupported) {
@@ -1347,6 +1419,12 @@ function composeCapabilityProse(plan: CapabilityQueryPlan, elevated: boolean): s
         return `لا أستطيع تنفيذ إجراءات خارجية مباشرة مثل ${target}، لكنني أستطيع صياغة نص رسمي موثّق والتحقق من بنوده وشروطه بدقة عبر الجذور ${rootsStr}. وبذلك يمكنك تزويدي بالتفاصيل لأعدّ لك الصياغة فورًا.`;
       }
       return `لا أستطيع توليد وسائط مرئية أو صوتية مباشرة مثل ${target}، إذ أعمل على المعالجة النصية والمنطقية الصارمة. لكنني أستطيع بناء مواصفة دقيقة أو أمر نصي منظّم لذلك استنادًا إلى الجذور ${rootsStr}.`;
+    }
+    if (plan.category === 'SELF_GROUNDING' || plan.category === 'OVERVIEW') {
+      if (sg) {
+        return `نعم، أعمل محركًا منطقيًّا موثّقًا ذاتيًّا ومشغلًا لأدوات الإبصار والإنشاء والتنفيذ استنادًا إلى الجذور العربية ${rootsStr}. وتحديدًا، تضم ذاكرتي النشطة حاليًّا ${sg.factCount} حقائق موثّقة و${sg.ruleCount} قواعد استدلالية و${sg.skillCount} مهارات و${sg.craftToolCount} أدوات لفحص الملفات والصور وتحريرها ومطابقتها ببصمة SHA-256.`;
+      }
+      return `نعم، أعمل محركًا منطقيًّا موثّقًا ذاتيًّا لتحليل الجمل والاستدلال وفحص الملفات والصور وتحريرها عبر الجذور العربية ${rootsStr}. وتحديدًا، يمكنك إدخال حقائق أو أسئلة أو رفع ملفات وسأتحقق من اتساقها فورًا.`;
     }
     if (plan.category === 'PROCESS_INFO') {
       return `نعم، أستطيع معالجة المعلومات وتحليلها حتميًّا عبر تفكيك الجذور العربية ${rootsStr} والتحقق النحوي وبناء علاقات استدلالية موثّقة. وبصورة عملية، يمكنك إدخال حقائق أو فقرات أو أسئلة وسأستخلص البنية المنطقية وأتحقق من اتساقها فورًا.`;
@@ -1382,8 +1460,18 @@ function composeCapabilityProse(plan: CapabilityQueryPlan, elevated: boolean): s
         return `Yes, I can ${plan.actionVerb} ${target} across English, Classical Arabic, and major Arabic dialects by normalizing colloquial phrasing into vocalized Arabic roots ${rootsStr}. Moreover, I preserve morphological agreement and explain the underlying root relationships clearly.`;
       case 'EXPLAIN_CONNECT':
         return `Yes, I can ${plan.actionVerb} ${target} by grounding concepts through verified sources and Arabic root ontology ${rootsStr}, then synthesizing clear prose. In practice, ask about any concept, compare two ideas, or type "expand" to explore deeper connections.`;
+      case 'CRAFT_WORKBENCH':
+        return `Yes, I can ${plan.actionVerb} ${target} through the Craft Eyes, Hands, and Legs workbench anchored in Arabic roots ${rootsStr}. Specifically, I inspect binary files, run OCR and SVG scene-graph vectorization, edit diagrams and images, ground document claims into the Arabic Datalog knowledge base, and auto-reconcile cross-file conflicts.`;
+      case 'SELF_GROUNDING':
+        if (sg) {
+          return `Yes, I am self-grounded directly in my live Classical Arabic algebraic verification runtime and workspace state, anchored in roots ${rootsStr}. Specifically, I currently hold ${sg.factCount} verified facts, ${sg.ruleCount} deductive Horn rules, ${sg.skillCount} active skills, and ${sg.craftToolCount} deterministic Craft Eyes, Hands, and Legs tools without relying on external guesswork.`;
+        }
+        return `Yes, I am self-grounded in my live Classical Arabic algebraic verification runtime, deductive Horn-clause knowledge base, and deterministic Craft Eyes, Hands, and Legs tool registry through roots ${rootsStr}. Consequently, every capability and claim is verified against active workspace state with a SHA-256 proof seal.`;
       case 'OVERVIEW':
-        return `Yes—I analyze and verify statements, deduce conclusions from rules, process and connect concepts in English or Arabic, draft formal correspondence, run exact math (/calc), and compile verified logic into code (/compile), all deterministically on CPU through Arabic roots ${rootsStr}. Tell me what you want to work on and I will start directly.`;
+        if (sg) {
+          return `Yes—I operate as a self-grounded Classical Arabic algebraic reasoning engine and Craft Eyes, Hands, and Legs workbench anchored in roots ${rootsStr}. Specifically, my live workspace holds ${sg.factCount} verified facts, ${sg.ruleCount} deductive Horn rules, ${sg.skillCount} active skills, and ${sg.craftToolCount} Craft tools for inspecting, OCR-parsing, editing, grounding, and reconciling images, SVGs, PDFs, and tables alongside exact math (/calc) and code synthesis (/compile).`;
+        }
+        return `Yes—I analyze and verify statements, deduce conclusions from rules, inspect and edit images, SVGs, PDFs, and tables via Craft Eyes, Hands, and Legs, draft formal correspondence, run exact math (/calc), and compile verified logic into code (/compile), all deterministically on CPU through Arabic roots ${rootsStr}. Tell me what you want to work on and I will start directly.`;
       default:
         return `Yes, I can help ${plan.actionVerb} ${target} deterministically through structured reasoning, verified concept grounding, and fluent synthesis anchored in Arabic roots ${rootsStr}. Share the details or question you have in mind, and I will process it step by step.`;
     }

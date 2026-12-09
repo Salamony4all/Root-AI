@@ -3,6 +3,8 @@ import { ArrowUp, Check, ChevronRight, Copy, CornerDownRight, FileUp } from 'luc
 import { DialogueMessage, DiscourseState } from '../engine/dialogue';
 import type { DrawerSection } from './MinimalHeader';
 import { ThinkingTraceDisclosure } from './ThinkingTraceDisclosure';
+import { CraftArtifactCard } from './CraftArtifactCard';
+import { CraftPlanReportCard } from './CraftPlanReportCard';
 
 interface MinimalChatViewProps {
   messages: DialogueMessage[];
@@ -57,12 +59,12 @@ const CAPABILITY_CARDS: ReadonlyArray<CapabilityCardItem> = [
     previewLabel: '/loop develop',
   },
   {
-    id: 'cap-agent',
-    domain: 'Agent DAG',
-    title: 'Multi-Stage Contract Workflow',
-    description: 'Execute audited verification steps sealed with a deterministic SHA-256 hash.',
-    prompt: '/agent audit contract budget',
-    previewLabel: '/agent audit contract budget',
+    id: 'cap-craft',
+    domain: 'Craft Eyes · Hands · Legs',
+    title: 'Media, PDF, Audio & JS Sandbox',
+    description: 'Inspect PNG/PDF/ZIP/CSV/WASM, author binaries & run isolated JS pipelines.',
+    prompt: '/craft tools',
+    previewLabel: '/craft tools',
   },
 ];
 
@@ -136,6 +138,11 @@ export function MinimalChatView({
         id: 'starter-loop-develop',
         label: '/loop develop',
         prompt: '/loop develop',
+      },
+      {
+        id: 'starter-craft-tools',
+        label: '/craft tools',
+        prompt: '/craft tools',
       },
     ],
     [hasAskedKnowsLesson, hasSentWroteLesson]
@@ -397,10 +404,41 @@ export function MinimalChatView({
                           );
                         })()}
 
+                        {(msg.craftGoalSummary || msg.craftCrossVerification) && (
+                          <CraftPlanReportCard
+                            goalSummary={msg.craftGoalSummary}
+                            crossVerification={msg.craftCrossVerification}
+                            onRunCommand={(cmd) => {
+                              if (!sending) {
+                                void submitPrompt(cmd);
+                              }
+                            }}
+                          />
+                        )}
+
+                        {msg.craftArtifact && (
+                          <CraftArtifactCard
+                            artifact={msg.craftArtifact}
+                            onRunCommand={(cmd) => {
+                              if (!sending) {
+                                void submitPrompt(cmd);
+                              }
+                            }}
+                          />
+                        )}
+
                         {msg.codePreview && (
                           <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-950 text-slate-100 dark:border-slate-800">
                             <div className="flex items-center justify-between border-b border-slate-800 px-3 py-1.5 font-mono text-[11px] text-slate-400">
-                              <span>{msg.codeTarget ?? 'typescript'}</span>
+                              <span>
+                                {msg.codePreview.trimStart().startsWith('<?xml') ||
+                                msg.codePreview.trimStart().startsWith('<svg')
+                                  ? 'svg'
+                                  : msg.codePreview.trimStart().startsWith('{') ||
+                                      msg.codePreview.trimStart().startsWith('[')
+                                    ? 'json'
+                                    : (msg.codeTarget ?? 'typescript')}
+                              </span>
                               <button
                                 type="button"
                                 onClick={() => handleCopyCode(msg.id, msg.codePreview!)}
@@ -435,6 +473,23 @@ export function MinimalChatView({
                               <CornerDownRight className="h-3.5 w-3.5" />
                               Ask next: &ldquo;Does the student know the lesson?&rdquo;
                             </button>
+                          </div>
+                        )}
+
+                        {msg.suggestedActions && msg.suggestedActions.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1.5" aria-label="Reactive next executions">
+                            {msg.suggestedActions.map((act) => (
+                              <button
+                                key={`${msg.id}-${act.label}`}
+                                type="button"
+                                disabled={sending}
+                                onClick={() => void submitPrompt(act.prompt)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-emerald-300 hover:bg-emerald-50/60 hover:text-emerald-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-emerald-700 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-200"
+                              >
+                                <CornerDownRight className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                                {act.label}
+                              </button>
+                            ))}
                           </div>
                         )}
                       </div>
@@ -490,7 +545,9 @@ export function MinimalChatView({
               placeholder={
                 discourseState.mode === 'AWAITING_FACT' && discourseState.pendingClarification
                   ? `Reply to clarify (e.g. "In Muscat")…`
-                  : 'Ask a question, paste SKILL.md, or type /compile, /audit-code, /loop develop…'
+                  : discourseState.connectedGithub?.activeRepo
+                    ? `Connected to ${discourseState.connectedGithub.activeRepo.fullName} — type "inspect <repo>", "/github-audit <file>", or /craft…`
+                    : 'Ask a question, attach media/PDF/code, paste a GitHub URL, or type /craft, /exec, /github…'
               }
               aria-label="Message Mīzān"
               className={`max-h-36 min-h-[2.75rem] w-full resize-none bg-transparent px-2.5 py-1.5 text-sm leading-snug text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500 ${
@@ -502,10 +559,9 @@ export function MinimalChatView({
               <div className="flex min-w-0 items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
                 <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100">
                   <FileUp className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span>Upload .md Skill</span>
+                  <span>Attach Media / Skill</span>
                   <input
                     type="file"
-                    accept=".md,.mdc,.txt"
                     multiple
                     className="sr-only"
                     onChange={(e) => {
@@ -522,6 +578,12 @@ export function MinimalChatView({
                 >
                   {factCount} fact{factCount === 1 ? '' : 's'} · {activeSkillCount} active skill
                   {activeSkillCount === 1 ? '' : 's'}
+                  {(discourseState.craftWorkspace?.artifacts.length ?? 0) > 0
+                    ? ` · ${discourseState.craftWorkspace!.artifacts.length} artifact${discourseState.craftWorkspace!.artifacts.length === 1 ? '' : 's'}`
+                    : ''}
+                  {discourseState.connectedGithub?.activeRepo
+                    ? ` · ${discourseState.connectedGithub.activeRepo.fullName}`
+                    : ''}
                 </button>
               </div>
 
