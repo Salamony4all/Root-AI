@@ -1,11 +1,46 @@
 import { canonicalStringify, sha256Hex } from './proof';
+import { VerbFormId } from './phonology';
+import {
+  decomposeArabicParticiple,
+  decomposeArabicVerb,
+  deriveMorphologicalEntailments,
+  disambiguateUnvoweledVerbByValence,
+  hasVerbSubjectGenderConflict,
+  MorphAlgebraLawId,
+  MorphFactSlot,
+  synthesizeMorphWord,
+} from './morphologicalAlgebra';
+import {
+  computeV7Entailments,
+  findV7HyponymPath,
+  getPredicateMeta,
+  lookupArabicPredicate,
+  lookupEnglishPredicate,
+} from './v7CausalFrames';
+import {
+  evaluateWaznCausalTransition,
+  getRootDimensionLabel,
+  lookupRootDimensionStateAdjective,
+  RootDimensionDomain,
+} from './rootDimensions';
+import {
+  canonicalizeEntityKey,
+  canonicalizePlaceEntry,
+  findTransliteratedEntityMatch,
+  inflectArabicAdjectiveForGender,
+  lookupBilingualVerbByEnglish,
+  lookupBilingualVerbByRoot,
+  toArabicEntitySurface,
+  toEnglishEntitySurface,
+} from './canonicalEntity';
 
 /**
  * Deterministic Situation Calculus, Comparative Order DAG & Partition Conservation Engine
  *
- * Activates the reviewed v7 semantic resources (`frames.json` 30 verb classes, 8 state antonym
- * pairs, 25 elative comparative antonym pairs; `commonsense.json` disjoint house-part rooms
- * and exhaustive partitions) as a pure, browser-and-Node-safe symbolic reasoning kernel.
+ * Activates the reviewed v7 semantic resources (`frames.json` 30 verb classes, 48 causal &
+ * presupposition entailments, 4 verb synonyms, 9 hyponym chains, 8 state antonym pairs,
+ * 25 elative comparative antonym pairs; `commonsense.json` disjoint house-part rooms and
+ * exhaustive partitions) as a pure, browser-and-Node-safe symbolic reasoning kernel.
  *
  * Targets the exact reasoning failures of frontier LLMs:
  *   1. Multi-step world-state & object-carrying tracking (bAbI spatial/transfer chains)
@@ -15,6 +50,7 @@ import { canonicalStringify, sha256Hex } from './proof';
  *      and strict partial-order refusal (AMBIGUOUS_TIE) when superlatives are underdetermined
  *   5. Exact BigInt partition conservation (children = boys + girls) & inventory ledgers
  *      with conservation-violation contradiction HALTs
+ *   6. Strictly one-way v7 causal & presupposition verb entailments + hyponym inheritance
  *
  * Zero LLM calls. Zero Node `fs` imports. Every transition and deduction is SHA-256 sealed.
  */
@@ -50,7 +86,12 @@ export type VerbFrameClass =
   | 'tell'
   | 'know'
   | 'forget'
-  | 'own';
+  | 'own'
+  | 'create'
+  | 'send'
+  | 'perceive'
+  | 'causal_verb'
+  | 'morph_action';
 
 export interface StateAntonymPair {
   dimension: string;
@@ -244,35 +285,6 @@ export const V7_DISJOINT_PLACE_GROUPS: Record<string, readonly string[]> = {
   ],
 };
 
-const PLACE_SYNONYM_CANONICAL: Record<string, { key: string; ar: string; en: string }> = {
-  مطبخ: { key: 'kitchen', ar: 'المطبخ', en: 'kitchen' },
-  kitchen: { key: 'kitchen', ar: 'المطبخ', en: 'kitchen' },
-  حمام: { key: 'bathroom', ar: 'الحمام', en: 'bathroom' },
-  bathroom: { key: 'bathroom', ar: 'الحمام', en: 'bathroom' },
-  صاله: { key: 'hall', ar: 'الصالة', en: 'hall' },
-  hall: { key: 'hall', ar: 'الصالة', en: 'hall' },
-  hallway: { key: 'hall', ar: 'الصالة', en: 'hall' },
-  'living room': { key: 'hall', ar: 'الصالة', en: 'hall' },
-  حديقه: { key: 'garden', ar: 'الحديقة', en: 'garden' },
-  garden: { key: 'garden', ar: 'الحديقة', en: 'garden' },
-  بستان: { key: 'orchard', ar: 'البستان', en: 'orchard' },
-  orchard: { key: 'orchard', ar: 'البستان', en: 'orchard' },
-  شرفه: { key: 'balcony', ar: 'الشرفة', en: 'balcony' },
-  balcony: { key: 'balcony', ar: 'الشرفة', en: 'balcony' },
-  سطح: { key: 'roof', ar: 'السطح', en: 'roof' },
-  roof: { key: 'roof', ar: 'السطح', en: 'roof' },
-  مراب: { key: 'garage', ar: 'المرآب', en: 'garage' },
-  garage: { key: 'garage', ar: 'المرآب', en: 'garage' },
-  قبو: { key: 'basement', ar: 'القبو', en: 'basement' },
-  basement: { key: 'basement', ar: 'القبو', en: 'basement' },
-  ممر: { key: 'corridor', ar: 'الممر', en: 'corridor' },
-  corridor: { key: 'corridor', ar: 'الممر', en: 'corridor' },
-  غرفه: { key: 'bedroom', ar: 'الغرفة', en: 'bedroom' },
-  bedroom: { key: 'bedroom', ar: 'الغرفة', en: 'bedroom' },
-  مكتب: { key: 'office', ar: 'المكتب', en: 'office' },
-  office: { key: 'office', ar: 'المكتب', en: 'office' },
-};
-
 export interface ExhaustivePartitionRule {
   id: string;
   wholeKey: string;
@@ -411,6 +423,24 @@ const ARABIC_VERB_FRAME_MAP: Record<string, VerbFrameClass> = {
   نسي: 'forget', ينسى: 'forget', نسيت: 'forget',
   // own
   ملك: 'own', يملك: 'own', يمتلك: 'own', تملك: 'own', امتلك: 'own',
+  // create (v7 frames.json)
+  انشا: 'create', انشأ: 'create', ينشئ: 'create', انشات: 'create', تنشئ: 'create',
+  بنى: 'create', بني: 'create', يبني: 'create', بنت: 'create', تبني: 'create',
+  صنع: 'create', يصنع: 'create', صنعت: 'create', تصنع: 'create',
+  خلق: 'create', يخلق: 'create', خلقت: 'create',
+  اسس: 'create', يؤسس: 'create', اسست: 'create',
+  شيد: 'create', يشيد: 'create', شيدت: 'create',
+  ابتكر: 'create', يبتكر: 'create', ابتكرت: 'create',
+  // send (v7 frames.json)
+  ارسل: 'send', يرسل: 'send', ارسلت: 'send', ترسل: 'send',
+  بعث: 'send', يبعث: 'send', بعثت: 'send', تبعث: 'send',
+  // perceive (v7 frames.json)
+  راى: 'perceive', راي: 'perceive', يرى: 'perceive', رات: 'perceive', ترى: 'perceive',
+  شاهد: 'perceive', يشاهد: 'perceive', شاهدت: 'perceive', تشاهد: 'perceive',
+  سمع: 'perceive', يسمع: 'perceive', سمعت: 'perceive', تسمع: 'perceive',
+  لاحظ: 'perceive', يلاحظ: 'perceive', لاحظت: 'perceive',
+  ابصر: 'perceive', يبصر: 'perceive', ابصرت: 'perceive',
+  لمح: 'perceive', يلمح: 'perceive', لمحت: 'perceive',
 };
 
 // ============================================================================
@@ -500,6 +530,60 @@ export interface EpistemicFact {
   proofHash: string;
 }
 
+export interface VerbEventFact {
+  entityKey: string;
+  entityDisplay: string;
+  patientKey?: string;
+  predId: string;
+  labelAr: string;
+  labelEn: string;
+  holds: boolean;
+  derived: boolean;
+  provenance: string;
+  chain: string[];
+  step: number;
+  premise: string;
+  proofHash: string;
+}
+
+export interface MorphFactRecord {
+  entityKey: string;
+  entityDisplay: string;
+  root: string;
+  form: VerbFormId;
+  slot: MorphFactSlot;
+  holds: boolean;
+  /** Live FST-generated Classical Arabic surface word (e.g. مَكْتُوبَةٌ, ضَاحِكٌ, اِنْكَسَرَ) */
+  generatedArabic: string;
+  /** Live FST-generated clause */
+  generatedClauseAr: string;
+  lawId: MorphAlgebraLawId;
+  provenance: string;
+  relatedEntityKey?: string;
+  relatedEntityDisplay?: string;
+  step: number;
+  premise: string;
+  proofHash: string;
+}
+
+export interface GoalSeekFact {
+  agentKey: string;
+  agentDisplay: string;
+  root: string;
+  form: 'X';
+  domain: RootDimensionDomain;
+  dimension: string;
+  targetPolarity: boolean;
+  targetStateLabelAr: string;
+  targetStateLabelEn: string;
+  targetEntityKey?: string;
+  targetEntityDisplay?: string;
+  provenance: string;
+  step: number;
+  premise: string;
+  proofHash: string;
+}
+
 export interface SituationWorldState {
   stepCounter: number;
   entityDisplays: Record<string, string>;
@@ -508,9 +592,13 @@ export interface SituationWorldState {
   possessions: Record<string, PossessionFact>;
   states: Record<string, Record<string, EntityStateFact>>;
   epistemic: Record<string, Record<string, EpistemicFact>>;
+  /** Form X Desiderative Goal Ledger: seeks(agent, targetState) — strictly isolated from achieved states/epistemic! */
+  goals: Record<string, Record<string, GoalSeekFact>>;
   comparatives: Record<string, ComparativeEdge[]>;
   partitionCounts: Record<string, Record<string, PartitionCountFact>>;
   inventories: Record<string, Record<string, InventoryLedger>>;
+  verbEvents: Record<string, Record<string, VerbEventFact>>;
+  morphFacts: Record<string, Record<string, MorphFactRecord>>;
   eventLog: Array<{
     step: number;
     kind: string;
@@ -529,9 +617,12 @@ export function createEmptySituationState(): SituationWorldState {
     possessions: {},
     states: {},
     epistemic: {},
+    goals: {},
     comparatives: {},
     partitionCounts: {},
     inventories: {},
+    verbEvents: {},
+    morphFacts: {},
     eventLog: [],
   };
 }
@@ -561,30 +652,7 @@ export function stripArabicDiacritics(text: string): string {
  * then normalizes hamza (`أإآٱ→ا`), `ى→ي`, `ة→ه`, and leading definite `ال`.
  */
 export function normalizeEntityKey(raw: string): string {
-  let s = normalizeArabicDigits(raw)
-    .trim()
-    .replace(/^[.,;:?!؟«»"'()[\]]+|[.,;:?!؟«»"'()[\]]+$/g, '')
-    .trim();
-  // Strip explicit tanwīn fath + alif (`علياً` -> `علي`, `كتاباً` -> `كتاب`, `طفلاً` -> `طفل`)
-  s = s.replace(/(?:\u064Bا|ا\u064B)(?=$|[\s.,;:?!؟«»"'()[\]])/g, '');
-  s = stripArabicDiacritics(s);
-  s = s
-    .replace(/[أإآٱ]/g, 'ا')
-    .replace(/ى/g, 'ي')
-    .replace(/ة/g, 'ه')
-    .toLowerCase();
-  // Strip leading English articles
-  s = s.replace(/^(?:the|a|an)\s+/i, '');
-  // Strip Arabic definite article `ال` on single Arabic words > 3 chars
-  if (/^ال[\u0600-\u06FF]{2,}$/.test(s)) {
-    s = s.slice(2);
-  }
-  s = s.replace(/\s+/g, ' ').trim();
-  // Map canonical house-part synonyms (EN <-> AR) to one unified key
-  if (PLACE_SYNONYM_CANONICAL[s]) {
-    return PLACE_SYNONYM_CANONICAL[s].key;
-  }
-  return s;
+  return canonicalizeEntityKey(normalizeArabicDigits(raw));
 }
 
 /**
@@ -598,15 +666,23 @@ function normalizeVerbToken(raw: string): string {
     .replace(/^[.,;:?!؟]+|[.,;:?!؟]+$/g, '');
 }
 
-function cleanDisplay(raw: string): string {
+function cleanPunct(raw: string): string {
   return raw
     .trim()
     .replace(/^[.,;:?!؟«»"'()[\]]+|[.,;:?!؟«»"'()[\]]+$/g, '')
+    .trim();
+}
+
+function cleanDisplay(raw: string): string {
+  return cleanPunct(raw)
     .replace(/(?:\u064Bا|ا\u064B)(?=$|[\s.,;:?!؟«»"'()[\]])/g, '')
     .trim();
 }
 
-/** Resolves unvoweled indefinite accusative alif (e.g. `عليا` when `علي` already exists in state) */
+/**
+ * Resolves unvoweled indefinite accusative alif (`عليا` -> `علي`) AND unseen
+ * bilingual transliteration matches (`فريد` <-> `Farid`) against live `entityDisplays`.
+ */
 function resolveKnownEntityKey(raw: string, state: SituationWorldState): string {
   const key = normalizeEntityKey(raw);
   if (state.entityDisplays[key]) return key;
@@ -614,20 +690,22 @@ function resolveKnownEntityKey(raw: string, state: SituationWorldState): string 
     const trimmed = key.slice(0, -1);
     if (state.entityDisplays[trimmed]) return trimmed;
   }
+  const transMatch = findTransliteratedEntityMatch(raw, Object.keys(state.entityDisplays));
+  if (transMatch) return transMatch;
   return key;
 }
 
 function resolvePlaceDisplay(raw: string): { key: string; display: string } {
-  const cleaned = cleanDisplay(raw);
-  const key = normalizeEntityKey(cleaned);
-  const canonical = PLACE_SYNONYM_CANONICAL[stripArabicDiacritics(cleaned).replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/^ال/, '').toLowerCase()];
-  if (canonical) {
-    return {
-      key: canonical.key,
-      display: /[\u0600-\u06FF]/.test(cleaned) ? canonical.ar : canonical.en,
-    };
-  }
-  return { key, display: cleaned };
+  return canonicalizePlaceEntry(normalizeArabicDigits(cleanDisplay(raw)));
+}
+
+function formatEnPlacePhrase(placeDisplay: string): string {
+  const en = toEnglishEntitySurface(placeDisplay);
+  return /^the\s+/i.test(en) ? en : `the ${en}`;
+}
+
+function capEnSentenceStart(phrase: string): string {
+  return phrase.charAt(0).toUpperCase() + phrase.slice(1);
 }
 
 function getDisjointGroupForPlace(placeKey: string): string | null {
@@ -757,27 +835,77 @@ function lookupElative(rawWord: string): {
   return null;
 }
 
-function lookupStateAdjective(rawWord: string): {
+export function lookupStateAdjective(rawWord: string): {
   dimension: string;
   value: boolean;
   labelAr: string;
   labelEn: string;
 } | null {
-  const norm = normalizeEntityKey(rawWord);
-  for (const pair of V7_STATE_ANTONYM_PAIRS) {
-    if (pair.positiveAliases.some((a) => normalizeEntityKey(a) === norm)) {
-      return { dimension: pair.dimension, value: true, labelAr: pair.positiveAr, labelEn: pair.positiveEn };
+  const candidates: string[] = [rawWord];
+  // Strip accusative tanwīn alif (e.g. `مغلقًا` / `نظيفًا` / `مكسورًا` -> `مغلق` / `نظيف` / `مكسور`)
+  const strippedTanwin = rawWord.replace(/(?:\u064Bا|ا\u064B)$/, '');
+  if (strippedTanwin !== rawWord && strippedTanwin.length >= 2) {
+    candidates.push(strippedTanwin);
+  }
+  for (const cand of candidates) {
+    const norm = normalizeEntityKey(cand);
+    for (const pair of V7_STATE_ANTONYM_PAIRS) {
+      if (pair.positiveAliases.some((a) => normalizeEntityKey(a) === norm)) {
+        return { dimension: pair.dimension, value: true, labelAr: pair.positiveAr, labelEn: pair.positiveEn };
+      }
+      if (pair.negativeAliases.some((a) => normalizeEntityKey(a) === norm)) {
+        return { dimension: pair.dimension, value: false, labelAr: pair.negativeAr, labelEn: pair.negativeEn };
+      }
     }
-    if (pair.negativeAliases.some((a) => normalizeEntityKey(a) === norm)) {
-      return { dimension: pair.dimension, value: false, labelAr: pair.negativeAr, labelEn: pair.negativeEn };
+    const rdMatch = lookupRootDimensionStateAdjective(cand);
+    if (rdMatch) {
+      return {
+        dimension: rdMatch.dimension,
+        value: rdMatch.value,
+        labelAr: rdMatch.labelAr,
+        labelEn: rdMatch.labelEn,
+      };
+    }
+    const specAdj = SPEC_STATE_ADJECTIVE_PAIRS[norm];
+    if (specAdj) {
+      return specAdj;
     }
   }
   return null;
 }
 
+const SPEC_STATE_ADJECTIVE_PAIRS: Readonly<
+  Record<string, { dimension: string; value: boolean; labelAr: string; labelEn: string }>
+> = {
+  paid: { dimension: 'payment', value: true, labelAr: 'مدفوع', labelEn: 'paid' },
+  مدفوع: { dimension: 'payment', value: true, labelAr: 'مدفوع', labelEn: 'paid' },
+  مدفوعة: { dimension: 'payment', value: true, labelAr: 'مدفوع', labelEn: 'paid' },
+  unpaid: { dimension: 'payment', value: false, labelAr: 'غير مدفوع', labelEn: 'unpaid' },
+  confirmed: { dimension: 'confirmation', value: true, labelAr: 'مؤكّد', labelEn: 'confirmed' },
+  مؤكد: { dimension: 'confirmation', value: true, labelAr: 'مؤكّد', labelEn: 'confirmed' },
+  مؤكدة: { dimension: 'confirmation', value: true, labelAr: 'مؤكّد', labelEn: 'confirmed' },
+  unconfirmed: { dimension: 'confirmation', value: false, labelAr: 'غير مؤكّد', labelEn: 'unconfirmed' },
+  shipped: { dimension: 'fulfillment', value: true, labelAr: 'مشحون', labelEn: 'shipped' },
+  مشحون: { dimension: 'fulfillment', value: true, labelAr: 'مشحون', labelEn: 'shipped' },
+  unshipped: { dimension: 'fulfillment', value: false, labelAr: 'غير مشحون', labelEn: 'unshipped' },
+  valid: { dimension: 'validity', value: true, labelAr: 'صالح', labelEn: 'valid' },
+  صالح: { dimension: 'validity', value: true, labelAr: 'صالح', labelEn: 'valid' },
+  invalid: { dimension: 'validity', value: false, labelAr: 'غير صالح', labelEn: 'invalid' },
+  enabled: { dimension: 'enabled', value: true, labelAr: 'مُفعّل', labelEn: 'enabled' },
+  disabled: { dimension: 'enabled', value: false, labelAr: 'معطّل', labelEn: 'disabled' },
+  ready: { dimension: 'readiness', value: true, labelAr: 'جاهز', labelEn: 'ready' },
+  جاهز: { dimension: 'readiness', value: true, labelAr: 'جاهز', labelEn: 'ready' },
+  created: { dimension: 'lifecycle', value: true, labelAr: 'مُنشأ', labelEn: 'created' },
+  deleted: { dimension: 'lifecycle', value: false, labelAr: 'محذوف', labelEn: 'deleted' },
+};
+
 // ============================================================================
 // 4. CLONING & GRAPH / STATE ALGORITHMS
 // ============================================================================
+
+export function cloneSituationState(state: SituationWorldState): SituationWorldState {
+  return cloneState(state);
+}
 
 function cloneState(state: SituationWorldState): SituationWorldState {
   return {
@@ -799,6 +927,12 @@ function cloneState(state: SituationWorldState): SituationWorldState {
     epistemic: Object.fromEntries(
       Object.entries(state.epistemic).map(([k, v]) => [k, { ...v }])
     ),
+    goals: Object.fromEntries(
+      Object.entries(state.goals ?? {}).map(([k, v]) => [
+        k,
+        Object.fromEntries(Object.entries(v).map(([gk, gv]) => [gk, { ...gv }])),
+      ])
+    ),
     comparatives: Object.fromEntries(
       Object.entries(state.comparatives).map(([k, v]) => [k, [...v]])
     ),
@@ -810,6 +944,22 @@ function cloneState(state: SituationWorldState): SituationWorldState {
         k,
         Object.fromEntries(
           Object.entries(v).map(([ik, iv]) => [ik, { ...iv, history: [...iv.history] }])
+        ),
+      ])
+    ),
+    verbEvents: Object.fromEntries(
+      Object.entries(state.verbEvents ?? {}).map(([k, v]) => [
+        k,
+        Object.fromEntries(
+          Object.entries(v).map(([pk, pv]) => [pk, { ...pv, chain: [...pv.chain] }])
+        ),
+      ])
+    ),
+    morphFacts: Object.fromEntries(
+      Object.entries(state.morphFacts ?? {}).map(([k, v]) => [
+        k,
+        Object.fromEntries(
+          Object.entries(v).map(([mk, mv]) => [mk, { ...mv }])
         ),
       ])
     ),
@@ -911,6 +1061,8 @@ export type ParsedSituationStatement =
       labelAr: string;
       labelEn: string;
       negated: boolean;
+      persistenceClaim?: boolean;
+      copulaMarker?: string;
     }
   | {
       kind: 'FRAME_EVENT';
@@ -918,22 +1070,37 @@ export type ParsedSituationStatement =
       negated: boolean;
       agent: string;
       patient?: string;
+      companion?: string;
       recipient?: string;
       place?: string;
+      rawVerbToken?: string;
+      v7PredId?: string;
+      morphRoot?: string;
+      morphForm?: VerbFormId;
+      secondaryTheme?: string;
+      epistemicTransfer?: boolean;
+      valenceDisambiguationReason?: string;
     };
 
 export type ParsedSituationQuery =
   | { kind: 'WHERE'; entity: string }
-  | { kind: 'YES_NO_LOCATION'; entity: string; place: string }
+  | { kind: 'YES_NO_LOCATION'; entity: string; place: string; stillMarker?: string; nowMarker?: boolean }
   | { kind: 'WHO_HAS'; object: string }
   | { kind: 'YES_NO_HAS'; agent: string; object: string }
-  | { kind: 'YES_NO_STATE'; entity: string; dimension: string; targetValue: boolean; labelAr: string; labelEn: string }
+  | { kind: 'YES_NO_STATE'; entity: string; dimension: string; targetValue: boolean; labelAr: string; labelEn: string; rawAdjective?: string; stillMarker?: string; nowMarker?: boolean }
   | { kind: 'WHAT_STATE'; entity: string }
   | { kind: 'YES_NO_COMPARATIVE'; left: string; right: string; dimension: string; direction: 'HIGH' | 'LOW'; arLabel: string; enLabel: string }
   | { kind: 'SUPERLATIVE'; dimension: string; direction: 'HIGH' | 'LOW'; arLabel: string; enLabel: string }
   | { kind: 'HOW_MANY_PARTITION'; scope: string; classRaw: string }
   | { kind: 'HOW_MANY_INVENTORY'; owner: string; itemRaw: string }
-  | { kind: 'YES_NO_KNOWS'; agent: string; topic: string };
+  | { kind: 'YES_NO_KNOWS'; agent: string; topic: string }
+  | { kind: 'YES_NO_VERB_EVENT'; entity: string; patient?: string; predId: string; labelAr: string; labelEn: string }
+  | { kind: 'YES_NO_HYPONYM'; subRaw: string; superRaw: string }
+  | { kind: 'YES_NO_MORPH_STATE'; entity: string; root: string; alternateRoots?: string[]; form: VerbFormId; role: 'active_participle' | 'passive_participle'; ambiguousVoice?: boolean; rawParticiple: string; stillMarker?: string; nowMarker?: boolean }
+  | { kind: 'YES_NO_MORPH_VERB'; entity: string; patient?: string; root: string; form: VerbFormId; rawVerb: string }
+  | { kind: 'WHO_MORPH_AGENT'; root: string; alternateRoots?: string[]; form: VerbFormId; patient?: string; rawParticiple: string; verbMode?: boolean }
+  | { kind: 'YES_NO_GOAL_SEEK'; agent: string; root?: string; dimension?: string; targetEntity?: string; rawQueryVerb?: string }
+  | { kind: 'WHAT_SEEKS'; agent: string };
 
 const LEADING_AR_CONJ_RE = /^(?:ثم|و|ف|بعد\s+ذلك|بعدها|أخيراً|اخيرا)\s+/i;
 
@@ -953,7 +1120,12 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
 
   // Reject explicit questions
   if (/[؟?]$/.test(rawInput.trim())) return null;
-  if (/^(?:هل|أين|اين|من|كم|ما|ماذا|كيف|لماذا|where|who|what|how|is|are|does|did|do|can|will)\b/i.test(input)) {
+  if (/^(?:هل|أين|اين|من|كم|ما|ماذا|كيف|لماذا|إذا|اذا|لو|where|who|what|how|is|are|does|did|do|can|will|if|when)\b/i.test(input)) {
+    return null;
+  }
+  // Reject multi-clause causal/conditional sentences (yield to generalDeductive / multiClause)
+  const strippedCheck = stripArabicDiacritics(input).replace(/[أإآٱ]/g, 'ا');
+  if (/(?:^|\s)(?:اذا|لان|بسبب|because|therefore)(?:\s|$)/i.test(strippedCheck)) {
     return null;
   }
 
@@ -1145,8 +1317,65 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
     }
   }
 
-  // 8. ARABIC STATE ASSIGNMENT: "<entity> <stateAdj>" or "ليس <entity> <stateAdj>" (2–3 tokens)
+  // 8. ARABIC STATE ASSIGNMENT:
+  //    - Persistence claims: "<entity> ما زال <stateAdj>" / "ما زال <entity> <stateAdj>" / "لا يزال ..."
+  //    - Past/inchoative copula: "كانت الغرفة نظيفة" / "كان الباب مغلقًا" / "أصبحت الغرفة نظيفة"
+  //    - Negated/bare nominal: "ليس <entity> <stateAdj>" / "<entity> <stateAdj>"
   {
+    const mPersistSvo = input.match(
+      /^([^\s]+)\s+(?:ما\s+زال|ما\s+زالت|لا\s+يزال|لا\s+تزال|مازال|مازالت|لايزال|لاتزال)\s+([^\s]+)$/
+    );
+    if (mPersistSvo) {
+      const st = lookupStateAdjective(mPersistSvo[2]);
+      if (st) {
+        return {
+          kind: 'STATE_ASSIGN',
+          entity: cleanDisplay(mPersistSvo[1]),
+          dimension: st.dimension,
+          value: st.value,
+          labelAr: st.labelAr,
+          labelEn: st.labelEn,
+          negated: false,
+          persistenceClaim: true,
+        };
+      }
+    }
+    const mPersistVso = input.match(
+      /^(?:ما\s+زال|ما\s+زالت|لا\s+يزال|لا\s+تزال|مازال|مازالت|لايزال|لاتزال)\s+([^\s]+)\s+([^\s]+)$/
+    );
+    if (mPersistVso) {
+      const st = lookupStateAdjective(mPersistVso[2]);
+      if (st) {
+        return {
+          kind: 'STATE_ASSIGN',
+          entity: cleanDisplay(mPersistVso[1]),
+          dimension: st.dimension,
+          value: st.value,
+          labelAr: st.labelAr,
+          labelEn: st.labelEn,
+          negated: false,
+          persistenceClaim: true,
+        };
+      }
+    }
+    const mCopula = input.match(
+      /^(كان|كانت|أصبح|أصبحت|اصبح|اصبحت|صار|صارت|ظل|ظلت|بات|باتت)\s+([^\s]+)\s+([^\s]+)$/
+    );
+    if (mCopula) {
+      const st = lookupStateAdjective(mCopula[3]);
+      if (st) {
+        return {
+          kind: 'STATE_ASSIGN',
+          entity: cleanDisplay(mCopula[2]),
+          dimension: st.dimension,
+          value: st.value,
+          labelAr: st.labelAr,
+          labelEn: st.labelEn,
+          negated: false,
+          copulaMarker: mCopula[1],
+        };
+      }
+    }
     const mNeg = input.match(/^(?:ليس|ليست|ما)\s+([^\s]+)\s+([^\s]+)$/);
     if (mNeg) {
       const st = lookupStateAdjective(mNeg[2]);
@@ -1220,25 +1449,167 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
     }
 
     if (tokens.length >= 2) {
-      const verbClass = ARABIC_VERB_FRAME_MAP[normalizeVerbToken(tokens[0])];
+      const v0Norm = normalizeVerbToken(tokens[0]);
+      // 9A-VALENCE: Deterministic Valence & Semantic-Type Disambiguation (Form I vs. Form II without shadda!)
+      //   - V1: `علم المعلم الطالب الدرس` (3 args: S + O1[+human] + O2) eliminates Form I `عَلِمَ` -> proves Form II `عَلَّمَ`
+      //   - V2: `نظف العامل الغرفة` (stative Form I root + direct object) eliminates Form I -> proves Form II `نَظَّفَ`
+      //   - Monotransitive `علم الطالب الخبر` (2 args, [+info]) and bare 2-word `علم الطالب` are NEVER touched!
+      const valenceRes = disambiguateUnvoweledVerbByValence(tokens, negated);
+      if (valenceRes) {
+        return {
+          kind: 'FRAME_EVENT',
+          verbClass: 'morph_action',
+          negated,
+          agent: cleanDisplay(valenceRes.agent),
+          patient: cleanDisplay(valenceRes.patient),
+          secondaryTheme: valenceRes.secondaryTheme ? cleanDisplay(valenceRes.secondaryTheme) : undefined,
+          epistemicTransfer: valenceRes.epistemicTransfer,
+          valenceDisambiguationReason: valenceRes.reason,
+          rawVerbToken: tokens[0],
+          morphRoot: valenceRes.root,
+          morphForm: valenceRes.resolvedForm,
+        };
+      }
+
+      const decomp0Early = decomposeArabicVerb(tokens[0], { jussiveContext: negated });
+      const isExplicitFormIIOverride =
+        decomp0Early?.form === 'II' &&
+        decomp0Early.explicitDerived &&
+        ARABIC_VERB_FRAME_MAP[v0Norm] === 'know';
+      const verbClass = isExplicitFormIIOverride ? undefined : ARABIC_VERB_FRAME_MAP[v0Norm];
+      const pred0 = isExplicitFormIIOverride ? null : lookupArabicPredicate(v0Norm);
       if (verbClass) {
-        const parsed = parseArabicFrameArgs(verbClass, negated, tokens.slice(1));
+        const parsed = parseArabicFrameArgs(verbClass, negated, tokens.slice(1), tokens[0], pred0?.predId);
+        if (parsed) return parsed;
+      } else if (pred0) {
+        const parsed = parseArabicFrameArgs('causal_verb', negated, tokens.slice(1), tokens[0], pred0.predId);
         if (parsed) return parsed;
       }
-      // Also support Arabic SVO: "موسى دخل المطبخ" or "موسى لم يغادر المطبخ"
-      if (!negated && tokens.length >= 3) {
+      // Also support Arabic SVO: "موسى دخل المطبخ" or "موسى لم يغادر المطبخ" or "خالد فاز"
+      if (!negated && tokens.length >= 2) {
         const t1Norm = normalizeVerbToken(tokens[1]);
-        if (t1Norm === 'لم' || t1Norm === 'لا' || t1Norm === 'ما') {
-          const vc = ARABIC_VERB_FRAME_MAP[normalizeVerbToken(tokens[2])];
+        if ((t1Norm === 'لم' || t1Norm === 'لا' || t1Norm === 'ما') && tokens.length >= 3) {
+          const v2Norm = normalizeVerbToken(tokens[2]);
+          const vc = ARABIC_VERB_FRAME_MAP[v2Norm];
+          const pred2 = lookupArabicPredicate(v2Norm);
           if (vc) {
-            const parsed = parseArabicFrameArgs(vc, true, [tokens[0], ...tokens.slice(3)]);
+            const parsed = parseArabicFrameArgs(vc, true, [tokens[0], ...tokens.slice(3)], v2Norm, pred2?.predId);
+            if (parsed) return parsed;
+          } else if (pred2) {
+            const parsed = parseArabicFrameArgs('causal_verb', true, [tokens[0], ...tokens.slice(3)], v2Norm, pred2.predId);
             if (parsed) return parsed;
           }
         } else {
           const vc = ARABIC_VERB_FRAME_MAP[t1Norm];
-          if (vc) {
-            const parsed = parseArabicFrameArgs(vc, false, [tokens[0], ...tokens.slice(2)]);
+          const pred1 = lookupArabicPredicate(t1Norm);
+          if (vc && tokens.length >= 3) {
+            const parsed = parseArabicFrameArgs(vc, false, [tokens[0], ...tokens.slice(2)], t1Norm, pred1?.predId);
             if (parsed) return parsed;
+          } else if (pred1) {
+            const parsed = parseArabicFrameArgs('causal_verb', false, [tokens[0], ...tokens.slice(2)], t1Norm, pred1.predId);
+            if (parsed) return parsed;
+          }
+        }
+      }
+
+      // 9B. UNIVERSAL ARABIC MORPHOLOGICAL ACTION FALLBACK (`morph_action`):
+      //     Decomposes ANY unseen triliteral Arabic verb (Forms I-X, sound + weak/doubled/assimilated via FST)
+      //     into (root, form) while strictly enforcing soundness guards:
+      //       - Yields vocalized multi-word i'rab sentences (2+ case-marked words) to verifier.ts
+      //       - Yields Maqṣūr-both-ends-in-`ى` clauses (`ضرب موسى عيسى`) to AMBIGUOUS_TIE beam
+      //       - Yields Verb-Subject gender mismatches (`كتبت الطالب الدرس`) to HALT verifier
+      //       - Yields classic 2-word Verb/Iḍāfah homographs (`علم الطالب`) to AMBIGUOUS_TIE beam
+      const VERB_IDAFAH_HOMOGRAPHS = new Set([
+        'علم', 'درس', 'عمل', 'حكم', 'طلب', 'فهم', 'كتب', 'ضرب', 'قتل', 'شرب', 'اكل',
+      ]);
+      const vowelMarkedTokens = tokens.filter((t) => /[\u064E-\u0650\u064B-\u064D]/.test(t)).length;
+      const hasLatinOrDigit = /[A-Za-z0-9/\\=]/.test(input);
+      const hasMalformedArticle = tokens.some((t) => stripArabicDiacritics(t).startsWith('الال'));
+      if (vowelMarkedTokens < 2 && !hasLatinOrDigit && !hasMalformedArticle && tokens.length >= 2 && tokens.length <= 4) {
+        const decomp = decomposeArabicVerb(tokens[0], { jussiveContext: negated });
+        if (decomp && !tokens.slice(1).some((t) => ['ان', 'بان', 'لان', 'اذا', 'لو'].includes(normalizeVerbToken(t)))) {
+          const subjTok = tokens[1];
+          const subjBare = stripArabicDiacritics(subjTok);
+          const isGenderConflict = hasVerbSubjectGenderConflict(decomp.gender, subjTok);
+          const isVerbIdafahAmbiguous =
+            !negated &&
+            tokens.length === 2 &&
+            decomp.form === 'I' &&
+            !decomp.explicitDerived &&
+            VERB_IDAFAH_HOMOGRAPHS.has(v0Norm) &&
+            subjBare.startsWith('ال');
+
+          // Form VI reciprocal: "تقاتل خالد مع زيد" / "تصالح علي مع موسى"
+          if (!isGenderConflict && decomp.form === 'VI' && tokens.length === 4 && ['مع', 'و'].includes(normalizeVerbToken(tokens[2]))) {
+            return {
+              kind: 'FRAME_EVENT',
+              verbClass: 'morph_action',
+              negated,
+              agent: cleanDisplay(subjTok),
+              companion: cleanDisplay(tokens[3]),
+              rawVerbToken: tokens[0],
+              morphRoot: decomp.root,
+              morphForm: decomp.form,
+            };
+          }
+
+          // Transitive 3-token VSO: "أضحك علي زيداً" / "رسم طارق اللوحة" / "نظّف سالم الغرفة" / "استعان الطالب بالمعلم"
+          if (!isGenderConflict && tokens.length === 3) {
+            const objTok = tokens[2];
+            const objBare = stripArabicDiacritics(objTok);
+            // Soundness guard: Maqṣūr subject + Maqṣūr object (`ضرب موسى عيسى`) MUST yield to AMBIGUOUS_TIE!
+            const bothMaqsur = subjBare.endsWith('ى') && objBare.endsWith('ى');
+            if (!bothMaqsur && !['في', 'من', 'على', 'إلى', 'عن', 'مع'].includes(objBare)) {
+              // Strip attached preposition `بـ` before definite `ال` on derived verbs (e.g. `استعان الطالب بالمعلم` -> `المعلم`)
+              // and before proper nouns on Form X seeking-aid (`استعان زيد بعلي` -> `علي`).
+              const stripBiDefinite =
+                ['V', 'VII', 'VIII', 'X'].includes(decomp.form) && /^ب[\u064B-\u0652]?ال[\u0600-\u06FF]{2,}/.test(objTok);
+              const stripBiAidProper =
+                decomp.form === 'X' &&
+                decomp.root === 'ع-و-ن' &&
+                /^ب[\u064B-\u0652]?[\u0600-\u06FF]{3,}$/.test(objBare);
+              const cleanedObj =
+                stripBiDefinite || stripBiAidProper
+                  ? cleanDisplay(objTok.replace(/^ب[\u064B-\u0652]?/, ''))
+                  : cleanDisplay(objTok);
+              return {
+                kind: 'FRAME_EVENT',
+                verbClass: 'morph_action',
+                negated,
+                agent: cleanDisplay(subjTok),
+                patient: cleanedObj,
+                rawVerbToken: tokens[0],
+                morphRoot: decomp.root,
+                morphForm: decomp.form,
+              };
+            }
+          }
+
+          // Transitive 4-token V + S + Prep + O: "أثر الخبر على زيد" / "اقترب زيد من المدرسة" / "استعلم زيد عن الخبر"
+          if (!isGenderConflict && tokens.length === 4 && ['في', 'على', 'علي', 'عن', 'ب', 'من', 'الي', 'الى'].includes(normalizeVerbToken(tokens[2]))) {
+            return {
+              kind: 'FRAME_EVENT',
+              verbClass: 'morph_action',
+              negated,
+              agent: cleanDisplay(subjTok),
+              patient: cleanDisplay(tokens[3]),
+              rawVerbToken: tokens[0],
+              morphRoot: decomp.root,
+              morphForm: decomp.form,
+            };
+          }
+
+          // Intransitive 2-token VS: "ضحك زيد" / "تعلّم الطالب" / "انكسر الزجاج" / "اجتهد سالم"
+          if (!isGenderConflict && !isVerbIdafahAmbiguous && tokens.length === 2) {
+            return {
+              kind: 'FRAME_EVENT',
+              verbClass: 'morph_action',
+              negated,
+              agent: cleanDisplay(subjTok),
+              rawVerbToken: tokens[0],
+              morphRoot: decomp.root,
+              morphForm: decomp.form,
+            };
           }
         }
       }
@@ -1267,7 +1638,9 @@ function stripPrepL(token: string): string {
 function parseArabicFrameArgs(
   verbClass: VerbFrameClass,
   negated: boolean,
-  args: string[]
+  args: string[],
+  rawVerbToken?: string,
+  v7PredId?: string
 ): ParsedSituationStatement | null {
   if (args.length < 1) return null;
   // Yield subordinate `أنَّ / أن / بأن` clauses to the dedicated multiClause parser
@@ -1275,6 +1648,7 @@ function parseArabicFrameArgs(
     return null;
   }
   const agent = cleanDisplay(args[0]);
+  const meta = { rawVerbToken, v7PredId };
 
   switch (verbClass) {
     case 'die':
@@ -1284,7 +1658,24 @@ function parseArabicFrameArgs(
     case 'stand':
     case 'fall_ill':
     case 'recover': {
-      return { kind: 'FRAME_EVENT', verbClass, negated, agent };
+      return { kind: 'FRAME_EVENT', verbClass, negated, agent, ...meta };
+    }
+    case 'causal_verb': {
+      const predMeta = v7PredId ? getPredicateMeta(v7PredId) : undefined;
+      if (args.length >= 3 && ['مع', 'و'].includes(normalizeVerbToken(args[1]))) {
+        const companion = cleanDisplay(args.slice(2).join(' '));
+        return { kind: 'FRAME_EVENT', verbClass: 'causal_verb', negated, agent, companion, ...meta };
+      }
+      if (args.length >= 2) {
+        let idx = 1;
+        if (['في', 'على', 'علي', 'من', 'ب', 'الي', 'الى'].includes(normalizeVerbToken(args[idx]))) idx++;
+        const patient = idx < args.length ? cleanDisplay(args.slice(idx).join(' ')) : undefined;
+        return { kind: 'FRAME_EVENT', verbClass: 'causal_verb', negated, agent, patient, ...meta };
+      }
+      if (predMeta && !predMeta.transitive) {
+        return { kind: 'FRAME_EVENT', verbClass: 'causal_verb', negated, agent, ...meta };
+      }
+      return null;
     }
     case 'motion_in':
     case 'motion_out':
@@ -1299,7 +1690,7 @@ function parseArabicFrameArgs(
       }
       if (idx >= args.length) return null;
       const place = cleanDisplay(args.slice(idx).join(' '));
-      return { kind: 'FRAME_EVENT', verbClass, negated, agent, place };
+      return { kind: 'FRAME_EVENT', verbClass, negated, agent, place, ...meta };
     }
     case 'put': {
       // "وضع موسى المفتاح في المطبخ" / "ترك موسى المفتاح في الصالة"
@@ -1308,14 +1699,15 @@ function parseArabicFrameArgs(
       if (prepIdx >= 2 && prepIdx + 1 < args.length) {
         const patient = cleanDisplay(args.slice(1, prepIdx).join(' '));
         const place = cleanDisplay(args.slice(prepIdx + 1).join(' '));
-        return { kind: 'FRAME_EVENT', verbClass, negated, agent, patient, place };
+        return { kind: 'FRAME_EVENT', verbClass, negated, agent, patient, place, ...meta };
       }
       const patient = cleanDisplay(args[1]);
-      return { kind: 'FRAME_EVENT', verbClass, negated, agent, patient };
+      return { kind: 'FRAME_EVENT', verbClass, negated, agent, patient, ...meta };
     }
     case 'transfer':
-    case 'sell': {
-      // Form A: "أعطى موسى المفتاح إلى علي" / "باع خالد الكتاب إلى سالم"
+    case 'sell':
+    case 'send': {
+      // Form A: "أعطى موسى المفتاح إلى علي" / "أرسل موسى الرسالة إلى علي"
       const toIdx = args.findIndex((t, i) => i >= 2 && ['الي', 'الى', 'ل'].includes(normalizeVerbToken(t)));
       if (toIdx >= 2 && toIdx + 1 < args.length) {
         return {
@@ -1325,9 +1717,10 @@ function parseArabicFrameArgs(
           agent,
           patient: cleanDisplay(args.slice(1, toIdx).join(' ')),
           recipient: cleanDisplay(args.slice(toIdx + 1).join(' ')),
+          ...meta,
         };
       }
-      // Form B: "أعطى موسى المفتاح لعلي" (attached `ل`)
+      // Form B: "أعطى موسى المفتاح لعلي" / "بعث خالد الكتاب لعلي" (attached `ل`)
       if (args.length === 3 && /^ل[\u0600-\u06FF]{2,}/.test(stripArabicDiacritics(args[2]))) {
         return {
           kind: 'FRAME_EVENT',
@@ -1336,6 +1729,7 @@ function parseArabicFrameArgs(
           agent,
           patient: cleanDisplay(args[1]),
           recipient: stripPrepL(args[2]),
+          ...meta,
         };
       }
       // Form C: double-object Arabic "أعطى موسى علياً المفتاح" (recipient first, patient second)
@@ -1347,6 +1741,7 @@ function parseArabicFrameArgs(
           agent,
           recipient: cleanDisplay(args[1]),
           patient: cleanDisplay(args[2]),
+          ...meta,
         };
       }
       return null;
@@ -1356,7 +1751,7 @@ function parseArabicFrameArgs(
       if (args.length >= 3) {
         const rec = cleanDisplay(args[1]);
         const topic = cleanDisplay(args.slice(2).join(' ')).replace(/^ب[\u064B-\u0652]?/, '');
-        return { kind: 'FRAME_EVENT', verbClass, negated, agent, recipient: rec, patient: topic };
+        return { kind: 'FRAME_EVENT', verbClass, negated, agent, recipient: rec, patient: topic, ...meta };
       }
       return null;
     }
@@ -1371,19 +1766,23 @@ function parseArabicFrameArgs(
     case 'kill':
     case 'know':
     case 'forget':
-    case 'own': {
+    case 'own':
+    case 'create':
+    case 'perceive': {
       if (args.length < 2) return null;
       let idx = 1;
       if (['علي', 'على', 'ب', 'من'].includes(normalizeVerbToken(args[idx]))) idx++;
       if (idx >= args.length) return null;
       const patient = cleanDisplay(args.slice(idx).join(' '));
-      return { kind: 'FRAME_EVENT', verbClass, negated, agent, patient };
+      return { kind: 'FRAME_EVENT', verbClass, negated, agent, patient, ...meta };
     }
+    case 'morph_action':
+      return null;
   }
 }
 
 function parseEnglishFrameEvent(input: string): ParsedSituationStatement | null {
-  const negMatch = input.match(/^([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+(?:did\s+not|didn't|does\s+not|doesn't)\s+(.+)$/i);
+  const negMatch = input.match(/^([A-Za-z\u0600-\u06FF][A-Za-z\u0600-\u06FF0-9 _'-]{0,25}?)\s+(?:did\s+not|didn't|does\s+not|doesn't)\s+(.+)$/i);
   const negated = Boolean(negMatch);
   const subject = negMatch ? cleanDisplay(negMatch[1]) : null;
   const rest = negMatch ? negMatch[2].trim() : input;
@@ -1392,7 +1791,7 @@ function parseEnglishFrameEvent(input: string): ParsedSituationStatement | null 
   const actorOf = (m: RegExpMatchArray) => (negated ? subject! : cleanDisplay(m[1]));
   const g = (m: RegExpMatchArray, idx: number) => m[negated ? idx - 1 : idx];
 
-  const prefix = negated ? '^' : '^([A-Za-z][A-Za-z0-9 _\'-]{0,25}?)\\s+';
+  const prefix = negated ? '^' : '^([A-Za-z\\u0600-\\u06FF][A-Za-z\\u0600-\\u06FF0-9 _\'-]{0,25}?)\\s+';
 
   // Motion in / to / out / stay
   let m = tryMatch(new RegExp(`${prefix}(?:entered|enter|went\\s+into|walked\\s+into)\\s+(?:the\\s+)?([A-Za-z][A-Za-z0-9 _'-]{1,30})$`, 'i'));
@@ -1427,11 +1826,35 @@ function parseEnglishFrameEvent(input: string): ParsedSituationStatement | null 
   if (m) return { kind: 'FRAME_EVENT', verbClass: 'lose', negated, agent: actorOf(m), patient: cleanDisplay(g(m, 2)) };
 
   // Consume / Destroy
-  m = tryMatch(new RegExp(`${prefix}(?:ate|eat|drank|drink|consumed|consume)\\s+(?:the\\s+|a\\s+)?([A-Za-z][A-Za-z0-9 _'-]{1,25})$`, 'i'));
-  if (m) return { kind: 'FRAME_EVENT', verbClass: 'consume', negated, agent: actorOf(m), patient: cleanDisplay(g(m, 2)) };
+  m = tryMatch(new RegExp(`${prefix}(ate|eat|drank|drink|consumed|consume)\\s+(?:the\\s+|a\\s+)?([A-Za-z][A-Za-z0-9 _'-]{1,25})$`, 'i'));
+  if (m) {
+    const vWord = g(m, 2).toLowerCase();
+    return {
+      kind: 'FRAME_EVENT',
+      verbClass: 'consume',
+      negated,
+      agent: actorOf(m),
+      patient: cleanDisplay(g(m, 3)),
+      v7PredId: vWord.startsWith('eat') || vWord === 'ate' ? 'أكل|I' : vWord.startsWith('dr') ? 'شرب|I' : undefined,
+    };
+  }
 
   m = tryMatch(new RegExp(`${prefix}(?:broke|break|destroyed|destroy|smashed|smash|burned|burn)\\s+(?:the\\s+|a\\s+)?([A-Za-z][A-Za-z0-9 _'-]{1,25})$`, 'i'));
   if (m) return { kind: 'FRAME_EVENT', verbClass: 'destroy', negated, agent: actorOf(m), patient: cleanDisplay(g(m, 2)) };
+
+  // Create / Send / Perceive (completing all 30 v7 verb classes)
+  m = tryMatch(new RegExp(`${prefix}(?:built|build|created|create|made|make|founded|found)\\s+(?:the\\s+|a\\s+)?([A-Za-z][A-Za-z0-9 _'-]{1,25})$`, 'i'));
+  if (m) return { kind: 'FRAME_EVENT', verbClass: 'create', negated, agent: actorOf(m), patient: cleanDisplay(g(m, 2)) };
+
+  m = tryMatch(new RegExp(`${prefix}(?:sent|send)\\s+(?:the\\s+|a\\s+)?([A-Za-z][A-Za-z0-9 _'-]{1,25}?)\\s+to\\s+([A-Za-z][A-Za-z0-9 _'-]{1,25})$`, 'i'));
+  if (m) return { kind: 'FRAME_EVENT', verbClass: 'send', negated, agent: actorOf(m), patient: cleanDisplay(g(m, 2)), recipient: cleanDisplay(g(m, 3)) };
+
+  m = tryMatch(new RegExp(`${prefix}(saw|see|watched|watch|witnessed|witness|heard|hear|noticed|notice)\\s+(?:the\\s+|a\\s+)?([A-Za-z][A-Za-z0-9 _'-]{1,25})$`, 'i'));
+  if (m) {
+    const vWord = g(m, 2).toLowerCase();
+    const pred = lookupEnglishPredicate(vWord);
+    return { kind: 'FRAME_EVENT', verbClass: 'perceive', negated, agent: actorOf(m), patient: cleanDisplay(g(m, 3)), v7PredId: pred?.predId };
+  }
 
   // Open / Close / Ignite / Extinguish
   m = tryMatch(new RegExp(`${prefix}(?:opened|open|unlocked|unlock)\\s+(?:the\\s+|a\\s+)?([A-Za-z][A-Za-z0-9 _'-]{1,25})$`, 'i'));
@@ -1448,10 +1871,31 @@ function parseEnglishFrameEvent(input: string): ParsedSituationStatement | null 
   if (m) return { kind: 'FRAME_EVENT', verbClass: 'die', negated, agent: actorOf(m) };
 
   m = tryMatch(new RegExp(`${prefix}(?:fell\\s+asleep|slept|sleep)$`, 'i'));
-  if (m) return { kind: 'FRAME_EVENT', verbClass: 'sleep', negated, agent: actorOf(m) };
+  if (m) return { kind: 'FRAME_EVENT', verbClass: 'sleep', negated, agent: actorOf(m), v7PredId: 'نوم|I' };
 
   m = tryMatch(new RegExp(`${prefix}(?:woke\\s+up|wake\\s+up)$`, 'i'));
   if (m) return { kind: 'FRAME_EVENT', verbClass: 'wake', negated, agent: actorOf(m) };
+
+  // English v7 causal & entailment verbs (`Ali pleased Musa`, `Khalid won`, `Zaid dreamed`, `Ali sneezed`)
+  m = tryMatch(new RegExp(`${prefix}([A-Za-z]+)(?:\\s+(?:the\\s+|a\\s+)?([A-Za-z][A-Za-z0-9 _'-]{0,25}))?$`, 'i'));
+  if (m) {
+    const vWord = g(m, 2);
+    const pred = lookupEnglishPredicate(vWord);
+    if (pred) {
+      const pat = g(m, 3) ? cleanDisplay(g(m, 3)) : undefined;
+      if (pat || !pred.transitive) {
+        return {
+          kind: 'FRAME_EVENT',
+          verbClass: 'causal_verb',
+          negated,
+          agent: actorOf(m),
+          patient: pat,
+          rawVerbToken: vWord.toLowerCase(),
+          v7PredId: pred.predId,
+        };
+      }
+    }
+  }
 
   return null;
 }
@@ -1465,6 +1909,7 @@ function isPartitionClassKey(key: string): boolean {
 export function parseSituationQuery(rawInput: string): ParsedSituationQuery | null {
   const input = normalizeArabicDigits(rawInput)
     .trim()
+    .replace(/^[وف](?=(?:هل|من|أين|اين|كم|ما|ماذا|أي|اي|أيهما|ايهما|عمّ?)\s)/, '')
     .replace(/[؟?!.]+$/, '')
     .trim();
   if (!input || input.startsWith('/')) return null;
@@ -1554,15 +1999,32 @@ export function parseSituationQuery(rawInput: string): ParsedSituationQuery | nu
     }
   }
 
-  // 5. YES/NO LOCATION QUERY: "هل موسى في المطبخ؟" / "Is Musa in the kitchen?"
+  // 5. YES/NO LOCATION QUERY: "هل موسى في المطبخ؟" / "هل ما زال زيد في الغرفة الآن؟" / "Is Musa in the kitchen?"
   {
-    const mAr = input.match(/^هل\s+(?:ما\s+زال\s+|لا\s+يزال\s+)?([^\s]+)\s+(?:ما\s+زال\s+|لا\s+يزال\s+)?في\s+([^\s]+)$/);
+    const mAr = input.match(
+      /^هل\s+(?:(ما\s+زال|ما\s+زالت|لا\s+يزال|لا\s+تزال|ما\s+يزال|ما\s+تزال|مازال|مازالت|لايزال|لاتزال)\s+)?([^\s]+)\s+(?:(ما\s+زال|ما\s+زالت|لا\s+يزال|لا\s+تزال|ما\s+يزال|ما\s+تزال|مازال|مازالت|لايزال|لاتزال)\s+)?في\s+(.+?)(?:\s+(الآن|الان))?$/
+    );
     if (mAr) {
-      return { kind: 'YES_NO_LOCATION', entity: cleanDisplay(mAr[1]), place: cleanDisplay(mAr[2]) };
+      const placeRaw = mAr[4].trim();
+      if (placeRaw.split(/\s+/).length <= 2) {
+        return {
+          kind: 'YES_NO_LOCATION',
+          entity: cleanDisplay(mAr[2]),
+          place: cleanDisplay(placeRaw),
+          stillMarker: mAr[1] ?? mAr[3],
+          nowMarker: Boolean(mAr[5]),
+        };
+      }
     }
-    const mEn = input.match(/^is\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+(?:still\s+)?in\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 _'-]{0,25})$/i);
+    const mEn = input.match(/^is\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+(?:(still)\s+)?in\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 _'-]{0,25}?)(?:\s+(now))?$/i);
     if (mEn) {
-      return { kind: 'YES_NO_LOCATION', entity: cleanDisplay(mEn[1]), place: cleanDisplay(mEn[2]) };
+      return {
+        kind: 'YES_NO_LOCATION',
+        entity: cleanDisplay(mEn[1]),
+        place: cleanDisplay(mEn[3]),
+        stillMarker: mEn[2] ? 'still' : undefined,
+        nowMarker: Boolean(mEn[4]),
+      };
     }
   }
 
@@ -1578,33 +2040,57 @@ export function parseSituationQuery(rawInput: string): ParsedSituationQuery | nu
 
   // 7. YES/NO POSSESSION: "هل ما زال خالد يملك الكتاب؟" / "هل يملك خالد الكتاب؟" / "Does Khalid still have the book?"
   {
-    const mAr1 = input.match(/^هل\s+(?:ما\s+زال\s+|لا\s+يزال\s+)?([^\s]+)\s+(?:يملك|يمتلك|يحمل|تملك)\s+([^\s]+)$/);
+    const mAr1 = input.match(/^هل\s+(?:ما\s+زال|ما\s+زالت|لا\s+يزال|لا\s+تزال|مازال|مازالت)?\s*([^\s]+)\s+(?:(?:ما\s+زال|ما\s+زالت|لا\s+يزال|لا\s+تزال)\s+)?(?:يملك|يمتلك|يحمل|تملك)\s+([^\s]+)(?:\s+(?:الآن|الان))?$/);
     if (mAr1) return { kind: 'YES_NO_HAS', agent: cleanDisplay(mAr1[1]), object: cleanDisplay(mAr1[2]) };
-    const mAr2 = input.match(/^هل\s+(?:يملك|يمتلك|يحمل|مع|لدى)\s+([^\s]+)\s+([^\s]+)$/);
+    const mAr2 = input.match(/^هل\s+(?:يملك|يمتلك|يحمل|مع|لدى)\s+([^\s]+)\s+([^\s]+)(?:\s+(?:الآن|الان))?$/);
     if (mAr2) return { kind: 'YES_NO_HAS', agent: cleanDisplay(mAr2[1]), object: cleanDisplay(mAr2[2]) };
-    const mEn = input.match(/^does\s+([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+(?:still\s+)?(?:have|own|hold)\s+(?:the\s+|a\s+)?([A-Za-z][A-Za-z0-9 _'-]{0,25})$/i);
+    const mEn = input.match(/^does\s+([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+(?:still\s+)?(?:have|own|hold)\s+(?:the\s+|a\s+)?([A-Za-z][A-Za-z0-9 _'-]{0,25}?)(?:\s+now)?$/i);
     if (mEn) return { kind: 'YES_NO_HAS', agent: cleanDisplay(mEn[1]), object: cleanDisplay(mEn[2]) };
   }
 
-  // 8. YES/NO STATE: "هل الباب مغلق؟" / "هل زيد حي؟" / "Is the door closed?"
+  // 8. YES/NO STATE: "هل الباب مغلق؟" / "هل الباب ما زال مفتوحًا؟" / "هل الغرفة ما زالت نظيفة؟" / "هل الباب مفتوح الآن؟"
   {
-    const mAr = input.match(/^هل\s+(?:ما\s+زال\s+|لا\s+يزال\s+)?([^\s]+)\s+([^\s]+)$/);
-    if (mAr) {
-      const st = lookupStateAdjective(mAr[2]);
+    const mArPost = input.match(
+      /^هل\s+([^\s]+)\s+(ما\s+زال|ما\s+زالت|لا\s+يزال|لا\s+تزال|ما\s+يزال|ما\s+تزال|مازال|مازالت|لايزال|لاتزال)\s+([^\s]+)(?:\s+(الآن|الان))?$/
+    );
+    if (mArPost) {
+      const st = lookupStateAdjective(mArPost[3]);
       if (st) {
         return {
           kind: 'YES_NO_STATE',
-          entity: cleanDisplay(mAr[1]),
+          entity: cleanDisplay(mArPost[1]),
           dimension: st.dimension,
           targetValue: st.value,
           labelAr: st.labelAr,
           labelEn: st.labelEn,
+          rawAdjective: cleanPunct(mArPost[3]),
+          stillMarker: mArPost[2],
+          nowMarker: Boolean(mArPost[4]),
         };
       }
     }
-    const mEn = input.match(/^is\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+(?:still\s+)?([A-Za-z]+)$/i);
+    const mAr = input.match(
+      /^هل\s+(?:(ما\s+زال|ما\s+زالت|لا\s+يزال|لا\s+تزال|ما\s+يزال|ما\s+تزال|مازال|مازالت|لايزال|لاتزال)\s+)?([^\s]+)\s+([^\s]+)(?:\s+(الآن|الان))?$/
+    );
+    if (mAr) {
+      const st = lookupStateAdjective(mAr[3]);
+      if (st) {
+        return {
+          kind: 'YES_NO_STATE',
+          entity: cleanDisplay(mAr[2]),
+          dimension: st.dimension,
+          targetValue: st.value,
+          labelAr: st.labelAr,
+          labelEn: st.labelEn,
+          rawAdjective: cleanPunct(mAr[3]),
+          stillMarker: mAr[1],
+          nowMarker: Boolean(mAr[4]),
+        };
+      }
+    }
+    const mEn = input.match(/^is\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+(?:(still)\s+)?([A-Za-z]+)(?:\s+(now))?$/i);
     if (mEn) {
-      const st = lookupStateAdjective(mEn[2]);
+      const st = lookupStateAdjective(mEn[3]);
       if (st) {
         return {
           kind: 'YES_NO_STATE',
@@ -1613,17 +2099,263 @@ export function parseSituationQuery(rawInput: string): ParsedSituationQuery | nu
           targetValue: st.value,
           labelAr: st.labelAr,
           labelEn: st.labelEn,
+          rawAdjective: cleanPunct(mEn[3]),
+          stillMarker: mEn[2] ? 'still' : undefined,
+          nowMarker: Boolean(mEn[4]),
         };
       }
     }
   }
 
-  // 9. EPISTEMIC QUERY: "هل يعرف علي السر؟" / "Does Ali know the secret?"
+  // 9. EPISTEMIC QUERY: "هل يعرف علي السر؟" / "هل شاهد موسى المفتاح؟" / "Does Ali know the secret?"
   {
-    const mAr = input.match(/^هل\s+(?:يعرف|يعلم|عرف|علم)\s+([^\s]+)\s+([^\s]+)$/);
+    const mAr = input.match(/^هل\s+(?:يعرف|يعلم|عرف|علم|رأى|راى|يرى|شاهد|يشاهد|سمع|يسمع)\s+([^\s]+)\s+([^\s]+)$/);
     if (mAr) return { kind: 'YES_NO_KNOWS', agent: cleanDisplay(mAr[1]), topic: cleanDisplay(mAr[2]) };
-    const mEn = input.match(/^does\s+([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+know\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 _'-]{0,30})$/i);
+    const mEn = input.match(/^(?:does|did)\s+([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+(?:know|see|watch|hear|notice)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 _'-]{0,30})$/i);
     if (mEn) return { kind: 'YES_NO_KNOWS', agent: cleanDisplay(mEn[1]), topic: cleanDisplay(mEn[2]) };
+  }
+
+  // 10. V7 CAUSAL / VERB ENTAILMENT QUERY: "هل فرح موسى؟" / "هل سرّ علي موسى؟" / "Did Musa rejoice?"
+  {
+    const mArV = input.match(/^هل\s+([^\s]+)\s+([^\s]+)(?:\s+([^\s]+))?$/);
+    if (mArV) {
+      const pred = lookupArabicPredicate(normalizeVerbToken(mArV[1]));
+      if (pred) {
+        return {
+          kind: 'YES_NO_VERB_EVENT',
+          entity: cleanDisplay(mArV[2]),
+          patient: mArV[3] ? cleanDisplay(mArV[3]) : undefined,
+          predId: pred.predId,
+          labelAr: pred.arDisplay,
+          labelEn: pred.enPast,
+        };
+      }
+      // Also support SVO Arabic query: "هل موسى فرح؟"
+      if (!mArV[3]) {
+        const predSvo = lookupArabicPredicate(normalizeVerbToken(mArV[2]));
+        if (predSvo) {
+          return {
+            kind: 'YES_NO_VERB_EVENT',
+            entity: cleanDisplay(mArV[1]),
+            predId: predSvo.predId,
+            labelAr: predSvo.arDisplay,
+            labelEn: predSvo.enPast,
+          };
+        }
+      }
+    }
+    const mEnV = input.match(/^did\s+([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+([A-Za-z]+)(?:\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 _'-]{0,25}))?$/i);
+    if (mEnV) {
+      const pred = lookupEnglishPredicate(mEnV[2]);
+      if (pred) {
+        return {
+          kind: 'YES_NO_VERB_EVENT',
+          entity: cleanDisplay(mEnV[1]),
+          patient: mEnV[3] ? cleanDisplay(mEnV[3]) : undefined,
+          predId: pred.predId,
+          labelAr: pred.arDisplay,
+          labelEn: pred.enPast,
+        };
+      }
+    }
+  }
+
+  // 11. V7 HYPONYM QUERY: "هل المسجد بناء؟" / "هل الحمامة حيوان؟" / "Is a pigeon an animal?"
+  {
+    const mArH = input.match(/^هل\s+([^\s]+)\s+([^\s]+(?:\s+[^\s]+)?)$/);
+    if (mArH) {
+      const subK = normalizeEntityKey(mArH[1]);
+      const supK = normalizeEntityKey(mArH[2]);
+      if (subK !== supK && findV7HyponymPath(subK, supK)) {
+        return { kind: 'YES_NO_HYPONYM', subRaw: cleanDisplay(mArH[1]), superRaw: cleanDisplay(mArH[2]) };
+      }
+    }
+    const mEnH = input.match(/^is\s+(?:a|an|the)\s+([A-Za-z]+)\s+(?:a|an|the)\s+([A-Za-z][A-Za-z ]{1,25})$/i);
+    if (mEnH) {
+      const subK = normalizeEntityKey(mEnH[1]);
+      const supK = normalizeEntityKey(mEnH[2]);
+      if (findV7HyponymPath(subK, supK)) {
+        return { kind: 'YES_NO_HYPONYM', subRaw: cleanDisplay(mEnH[1]), superRaw: cleanDisplay(mEnH[2]) };
+      }
+    }
+  }
+
+  // 12. UNIVERSAL MORPHOLOGICAL QUERIES (PARTICIPLES, UNSEEN DERIVED VERBS, WHO-IS-AGENT, WHAT-IS-STATE):
+  //     - "ما حالة الزجاج؟" / "ما وضع الرسالة؟"
+  //     - "من الكاسر؟" / "من كاتب الرسالة؟" / "من راسم اللوحة؟"
+  //     - "هل الزجاج مكسور؟" / "هل الرسالة مكتوبة؟" / "هل الطالب متعلّم؟" / "هل زيد ضاحك؟"
+  //     - "هل ضحك زيد؟" / "هل تعلّم الطالب؟" / "هل انكسر الزجاج؟" / "هل تقاتل زيد؟"
+  {
+    // 12A. WHAT_STATE: "ما حالة الزجاج؟" / "ما وضع الرسالة؟" / "What is the state of the glass?"
+    const mWhatAr = input.match(/^ما\s+(?:حالة|حال|وضع|أثر|نتيجة)\s+([^\s]+)$/);
+    if (mWhatAr) {
+      return { kind: 'WHAT_STATE', entity: cleanDisplay(mWhatAr[1]) };
+    }
+    const mWhatEn = input.match(/^what\s+is\s+the\s+state\s+of\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 _'-]{0,25})$/i);
+    if (mWhatEn) {
+      return { kind: 'WHAT_STATE', entity: cleanDisplay(mWhatEn[1]) };
+    }
+
+    // 12A-GOAL. FORM X DESIDERATIVE GOAL LEDGER QUERIES (`seeks(agent, targetState)`):
+    //   - "ماذا يطلب زيد؟" / "ما هدف زيد؟" / "عمّ يستعلم زيد؟" / "What does Zayd seek?"
+    //   - "هل يستعلم زيد عن الخبر؟" / "هل يستفتح علي الباب؟" / "هل يستعين الطالب بالمعلم؟" / "هل يطلب زيد الخبر؟"
+    const mWhatSeeksAr = input.match(/^(?:ماذا\s+(?:يطلب|يريد|يلتمس)|ما\s+(?:هدف|مطلب|غاية)|عمّ?\s+(?:يستعلم|يسأل))\s+([^\s]+)$/);
+    if (mWhatSeeksAr) {
+      return { kind: 'WHAT_SEEKS', agent: cleanDisplay(mWhatSeeksAr[1]) };
+    }
+    const mWhatSeeksEn = input.match(/^what\s+does\s+([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+seek$/i);
+    if (mWhatSeeksEn) {
+      return { kind: 'WHAT_SEEKS', agent: cleanDisplay(mWhatSeeksEn[1]) };
+    }
+    const mGoalFormX4 = input.match(/^هل\s+([^\s]+)\s+([^\s]+)\s+(?:عن|في|على|علي|من|إلى|الى|ب)\s+([^\s]+)$/);
+    if (mGoalFormX4) {
+      const vDecX = decomposeArabicVerb(mGoalFormX4[1]);
+      if (vDecX && vDecX.form === 'X') {
+        return {
+          kind: 'YES_NO_GOAL_SEEK',
+          agent: cleanDisplay(mGoalFormX4[2]),
+          root: vDecX.root,
+          targetEntity: cleanDisplay(mGoalFormX4[3]),
+          rawQueryVerb: cleanDisplay(mGoalFormX4[1]),
+        };
+      }
+    }
+    const mGoalSeekExplicitAr = input.match(/^هل\s+(?:يطلب|يسعى|يلتمس)\s+([^\s]+)\s+(?:إلى\s+|الى\s+|ل\s+|في\s+)?([^\s]+)$/);
+    if (mGoalSeekExplicitAr) {
+      const targetRaw = cleanDisplay(mGoalSeekExplicitAr[2]).replace(/^ب[\u064B-\u0652]?(?=ال)/, '');
+      const adj = lookupStateAdjective(targetRaw);
+      return {
+        kind: 'YES_NO_GOAL_SEEK',
+        agent: cleanDisplay(mGoalSeekExplicitAr[1]),
+        dimension: adj?.dimension,
+        targetEntity: adj ? undefined : targetRaw,
+      };
+    }
+    const mGoalSeekEn = input.match(/^does\s+([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+seek\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 _'-]{0,25})$/i);
+    if (mGoalSeekEn) {
+      const targetRaw = cleanDisplay(mGoalSeekEn[2]);
+      const adj = lookupStateAdjective(targetRaw);
+      return {
+        kind: 'YES_NO_GOAL_SEEK',
+        agent: cleanDisplay(mGoalSeekEn[1]),
+        dimension: adj?.dimension,
+        targetEntity: adj ? undefined : targetRaw,
+      };
+    }
+
+    // 12B. WHO_MORPH_AGENT: "من الكاسر؟" / "من فتح الباب؟" / "Who opened the door?" / "Who broke the glass?"
+    const mWhoPart = input.match(/^من\s+([^\s]+)(?:\s+([^\s]+))?$/);
+    if (mWhoPart) {
+      const pDec = decomposeArabicParticiple(mWhoPart[1]);
+      if (pDec && (pDec.role === 'active_participle' || pDec.ambiguousVoice)) {
+        return {
+          kind: 'WHO_MORPH_AGENT',
+          root: pDec.root,
+          alternateRoots: pDec.alternateRoots,
+          form: pDec.form,
+          patient: mWhoPart[2] ? cleanDisplay(mWhoPart[2]) : undefined,
+          rawParticiple: cleanDisplay(mWhoPart[1]),
+        };
+      }
+      if (mWhoPart[2]) {
+        const vDecWho = decomposeArabicVerb(mWhoPart[1]);
+        if (vDecWho && ['I', 'II', 'III', 'IV'].includes(vDecWho.form)) {
+          return {
+            kind: 'WHO_MORPH_AGENT',
+            root: vDecWho.root,
+            form: vDecWho.form,
+            patient: cleanDisplay(mWhoPart[2]),
+            rawParticiple: cleanDisplay(mWhoPart[1]),
+            verbMode: true,
+          };
+        }
+      }
+    }
+    const mWhoEn = input.match(/^who\s+([A-Za-z]+)\s+(?:the\s+|a\s+|an\s+)?([A-Za-z][A-Za-z0-9 _'-]{0,25})$/i);
+    if (mWhoEn) {
+      const vEntry = lookupBilingualVerbByEnglish(mWhoEn[1]);
+      if (vEntry) {
+        return {
+          kind: 'WHO_MORPH_AGENT',
+          root: vEntry.root,
+          form: 'I',
+          patient: cleanDisplay(mWhoEn[2]),
+          rawParticiple: mWhoEn[1].toLowerCase(),
+          verbMode: true,
+        };
+      }
+    }
+
+    // 12C. YES_NO_MORPH_VERB (Any unseen Arabic verb across Forms I-X): "هل ضحك زيد؟" / "هل تعلّم الطالب؟" / "هل جلس موسى؟"
+    //      Checked BEFORE participle state so VSO `هل تعلّم الطالب؟` / `هل جلس موسى؟` never misparse subject as a participle!
+    const mVerbQ = input.match(/^هل\s+([^\s]+)\s+([^\s]+)(?:\s+([^\s]+))?$/);
+    if (mVerbQ) {
+      const vDec = decomposeArabicVerb(mVerbQ[1]);
+      if (vDec) {
+        if (vDec.form === 'X') {
+          const targetTok = mVerbQ[3]
+            ? cleanDisplay(mVerbQ[3].replace(/^ب[\u064B-\u0652]?(?=ال)/, ''))
+            : undefined;
+          return {
+            kind: 'YES_NO_GOAL_SEEK',
+            agent: cleanDisplay(mVerbQ[2]),
+            root: vDec.root,
+            targetEntity: targetTok,
+            rawQueryVerb: cleanDisplay(mVerbQ[1]),
+          };
+        }
+        return {
+          kind: 'YES_NO_MORPH_VERB',
+          entity: cleanDisplay(mVerbQ[2]),
+          patient: mVerbQ[3] ? cleanDisplay(mVerbQ[3]) : undefined,
+          root: vDec.root,
+          form: vDec.form,
+          rawVerb: cleanDisplay(mVerbQ[1]),
+        };
+      }
+    }
+
+    // 12D. YES_NO_MORPH_STATE (Participle predicate): "هل الزجاج مكسور؟" / "هل الزجاج ما زال مكسورًا؟"
+    const mPartQPost = input.match(
+      /^هل\s+([^\s]+)\s+(ما\s+زال|ما\s+زالت|لا\s+يزال|لا\s+تزال|ما\s+يزال|ما\s+تزال|مازال|مازالت|لايزال|لاتزال|أصبح|أصبحت|اصبح|اصبحت)\s+([^\s]+)(?:\s+(الآن|الان))?$/
+    );
+    if (mPartQPost) {
+      const pDec = decomposeArabicParticiple(mPartQPost[3]);
+      if (pDec) {
+        return {
+          kind: 'YES_NO_MORPH_STATE',
+          entity: cleanDisplay(mPartQPost[1]),
+          root: pDec.root,
+          alternateRoots: pDec.alternateRoots,
+          form: pDec.form,
+          role: pDec.role,
+          ambiguousVoice: pDec.ambiguousVoice,
+          rawParticiple: cleanDisplay(mPartQPost[3]),
+          stillMarker: mPartQPost[2],
+          nowMarker: Boolean(mPartQPost[4]),
+        };
+      }
+    }
+    const mPartQ = input.match(
+      /^هل\s+(?:(ما\s+زال|ما\s+زالت|لا\s+يزال|لا\s+تزال|ما\s+يزال|ما\s+تزال|مازال|مازالت|لايزال|لاتزال|أصبح|أصبحت|اصبح|اصبحت)\s+)?([^\s]+)\s+([^\s]+)(?:\s+(الآن|الان))?$/
+    );
+    if (mPartQ) {
+      const pDec = decomposeArabicParticiple(mPartQ[3]);
+      if (pDec) {
+        return {
+          kind: 'YES_NO_MORPH_STATE',
+          entity: cleanDisplay(mPartQ[2]),
+          root: pDec.root,
+          alternateRoots: pDec.alternateRoots,
+          form: pDec.form,
+          role: pDec.role,
+          ambiguousVoice: pDec.ambiguousVoice,
+          rawParticiple: cleanDisplay(mPartQ[3]),
+          stillMarker: mPartQ[1],
+          nowMarker: Boolean(mPartQ[4]),
+        };
+      }
+    }
   }
 
   return null;
@@ -1682,11 +2414,15 @@ function setEntityState(
   value: boolean,
   step: number,
   premise: string,
-  proofHash: string
+  proofHash: string,
+  overrideLabelAr?: string,
+  overrideLabelEn?: string
 ): EntityStateFact {
   const pair = V7_STATE_ANTONYM_PAIRS.find((p) => p.dimension === dimension);
-  const labelAr = pair ? (value ? pair.positiveAr : pair.negativeAr) : value ? 'نعم' : 'لا';
-  const labelEn = pair ? (value ? pair.positiveEn : pair.negativeEn) : String(value);
+  const rdLabel = !pair ? getRootDimensionLabel(dimension, value) : null;
+  const rawLabelAr = overrideLabelAr ?? (pair ? (value ? pair.positiveAr : pair.negativeAr) : rdLabel?.labelAr ?? (value ? 'نعم' : 'لا'));
+  const labelAr = inflectArabicAdjectiveForGender(rawLabelAr, entityDisplay);
+  const labelEn = overrideLabelEn ?? (pair ? (value ? pair.positiveEn : pair.negativeEn) : rdLabel?.labelEn ?? String(value));
   const fact: EntityStateFact = {
     entityKey,
     entityDisplay,
@@ -1706,7 +2442,8 @@ function setEntityState(
 
 export async function applySituationStatement(
   rawInput: string,
-  prevState: SituationWorldState
+  prevState: SituationWorldState,
+  meta?: { rawClause?: string; speaker?: string }
 ): Promise<SituationUpdateResult> {
   const parsed = parseSituationStatement(rawInput);
   if (!parsed) {
@@ -1725,6 +2462,7 @@ export async function applySituationStatement(
   next.stepCounter += 1;
   const step = next.stepCounter;
   const premise = rawInput.trim();
+  const displayPremise = meta?.rawClause?.trim() || premise;
 
   const seal = async (payload: Record<string, unknown>) =>
     sha256Hex(canonicalStringify({ step, premise, ...payload }));
@@ -2056,14 +2794,49 @@ export async function applySituationStatement(
   }
 
   // --------------------------------------------------------------------------
-  // D. DIRECT STATE ASSIGNMENT
+  // D. DIRECT STATE ASSIGNMENT (WITH TEMPORAL PERSISTENCE CONTRADICTION HALT)
   // --------------------------------------------------------------------------
   if (parsed.kind === 'STATE_ASSIGN') {
     const eKey = resolveKnownEntityKey(parsed.entity, next);
     recordDisplay(next, eKey, parsed.entity);
+    const eDisp = getDisplay(next, eKey);
+
+    // Phase 5 Soundness Guard: Temporal continuity claims ("ما زال" / "لا يزال") assert
+    // that an earlier state NEVER changed. If the established world state ALREADY holds
+    // the opposite boolean value on this dimension, HALT with CONTRADICTION_HALT citing
+    // the exact conflicting clause pair and preserve the established state untouched!
+    const existing = next.states[eKey]?.[parsed.dimension];
+    if (parsed.persistenceClaim && existing && existing.value !== parsed.value) {
+      const h = await seal({
+        halt: 'TEMPORAL_PERSISTENCE_CONTRADICTION',
+        entityKey: eKey,
+        dimension: parsed.dimension,
+        establishedValue: existing.value,
+        claimedValue: parsed.value,
+        priorStep: existing.step,
+        priorPremise: existing.premise,
+        conflictingClause: displayPremise,
+      });
+      const witness = `«${existing.premise}» ⊥ «${displayPremise}»`;
+      const speakerNote = meta?.speaker ? ` (ادّعاء ${meta.speaker})` : '';
+      return {
+        status: 'CONTRADICTION_HALT',
+        nextState: prevState,
+        explanation: `CONTRADICTION HALT: Temporal persistence claim "${displayPremise}" asserts ${eDisp}.${parsed.dimension}=${parsed.labelEn}, contradicting established state ${eDisp}.${parsed.dimension}=${existing.labelEn} from step #${existing.step} ("${existing.premise}").`,
+        arabicSummary: `توقّف تناقض منطقي${speakerNote}: العبارة «${displayPremise}» تدّعي استمرار كون «${eDisp}» ${parsed.labelAr}، وهو ما يناقض الحالة الثابتة مسبقًا في «${existing.premise}» («${eDisp}» ${existing.labelAr}).`,
+        proofSteps: [
+          `Established state (step #${existing.step}): «${existing.premise}» ⇒ State(${eDisp}, ${parsed.dimension}) = ${existing.labelEn} (${existing.labelAr})`,
+          `Conflicting persistence claim (step #${step}): «${displayPremise}» ⇒ claims still(${eDisp}, ${parsed.dimension} = ${parsed.labelEn})`,
+          `Contradiction witness: ${witness} — established state preserved.`,
+        ],
+        proofHash: h,
+        contradictionWitness: witness,
+      };
+    }
+
     const proofHash = await seal({ kind: 'STATE_ASSIGN', entityKey: eKey, dimension: parsed.dimension, value: parsed.value });
-    const fact = setEntityState(next, eKey, getDisplay(next, eKey), parsed.dimension, parsed.value, step, premise, proofHash);
-    next.eventLog.push({ step, kind: 'STATE_ASSIGN', premise, summary: `${fact.entityDisplay}.${fact.dimension}=${fact.labelEn}`, proofHash });
+    const fact = setEntityState(next, eKey, eDisp, parsed.dimension, parsed.value, step, displayPremise, proofHash);
+    next.eventLog.push({ step, kind: 'STATE_ASSIGN', premise: displayPremise, summary: `${fact.entityDisplay}.${fact.dimension}=${fact.labelEn}`, proofHash });
     return {
       status: 'VERIFIED',
       nextState: next,
@@ -2087,8 +2860,12 @@ export async function applySituationStatement(
     'acquire', 'transfer', 'sell', 'put', 'lose',
     'consume', 'destroy', 'open', 'close', 'ignite', 'extinguish',
     'kill', 'sleep', 'wake', 'sit', 'stand', 'tell', 'know', 'forget',
+    'create', 'send', 'perceive', 'causal_verb',
   ];
-  if (!parsed.negated && livingActionClasses.includes(parsed.verbClass)) {
+  const isAgentiveMorphAction =
+    parsed.verbClass === 'morph_action' &&
+    (!parsed.morphForm || !['V', 'VII'].includes(parsed.morphForm));
+  if (!parsed.negated && (livingActionClasses.includes(parsed.verbClass) || isAgentiveMorphAction)) {
     const deadCheck = checkAgentAlive(next, agentKey, premise);
     if (deadCheck.dead && deadCheck.deathFact) {
       const h = await seal({ halt: 'DEAD_AGENT_ACTION', agentKey, verbClass: parsed.verbClass, deathStep: deadCheck.deathFact.step });
@@ -2107,8 +2884,8 @@ export async function applySituationStatement(
     }
   }
 
-  // Precondition check: consumed/destroyed patient cannot be acquired/transferred/consumed again
-  if (!parsed.negated && parsed.patient && ['acquire', 'transfer', 'sell', 'put', 'consume'].includes(parsed.verbClass)) {
+  // Precondition check: consumed/destroyed patient cannot be acquired/transferred/sent/consumed again
+  if (!parsed.negated && parsed.patient && ['acquire', 'transfer', 'sell', 'send', 'put', 'consume'].includes(parsed.verbClass)) {
     const patKey = resolveKnownEntityKey(parsed.patient, next);
     const goneCheck = checkObjectIntact(next, patKey);
     if (goneCheck.gone && goneCheck.fact) {
@@ -2129,8 +2906,255 @@ export async function applySituationStatement(
     }
   }
 
-  const proofHash = await seal({ kind: 'FRAME_EVENT', verbClass: parsed.verbClass, negated: parsed.negated, agentKey, patient: parsed.patient, recipient: parsed.recipient, place: parsed.place });
+  const proofHash = await seal({ kind: 'FRAME_EVENT', verbClass: parsed.verbClass, negated: parsed.negated, agentKey, patient: parsed.patient, recipient: parsed.recipient, place: parsed.place, v7PredId: parsed.v7PredId });
   const proofSteps: string[] = [];
+
+  // Helper: record direct v7 predicate & fire strictly one-way causal/entailment & synonym closure
+  const fireV7Entailments = (patKey?: string, patDisp?: string): string[] => {
+    if (!parsed.v7PredId) return [];
+    const predMeta = getPredicateMeta(parsed.v7PredId);
+    const derivedSummaries: string[] = [];
+    if (!next.verbEvents[agentKey]) next.verbEvents[agentKey] = {};
+    next.verbEvents[agentKey][parsed.v7PredId] = {
+      entityKey: agentKey,
+      entityDisplay: agentDisp,
+      patientKey: patKey,
+      predId: parsed.v7PredId,
+      labelAr: predMeta?.arDisplay ?? parsed.v7PredId,
+      labelEn: predMeta?.enPast ?? parsed.v7PredId,
+      holds: !parsed.negated,
+      derived: false,
+      provenance: 'direct_premise',
+      chain: [`Direct step #${step}: "${premise}"`],
+      step,
+      premise,
+      proofHash,
+    };
+
+    // Soundness guard: negated premises NEVER fire positive causal/presupposition entailments!
+    if (parsed.negated) {
+      proofSteps.push(`Negated predicate ¬${parsed.v7PredId}(${agentDisp}): positive v7 entailments suppressed.`);
+      return derivedSummaries;
+    }
+
+    const entailed = computeV7Entailments({
+      sourcePredId: parsed.v7PredId,
+      agentKey,
+      agentDisplay: agentDisp,
+      patientKey: patKey,
+      patientDisplay: patDisp,
+    });
+
+    for (const ent of entailed) {
+      if (!next.verbEvents[ent.targetEntityKey]) next.verbEvents[ent.targetEntityKey] = {};
+      if (!next.verbEvents[ent.targetEntityKey][ent.targetPredId]?.holds) {
+        next.verbEvents[ent.targetEntityKey][ent.targetPredId] = {
+          entityKey: ent.targetEntityKey,
+          entityDisplay: ent.targetEntityDisplay,
+          predId: ent.targetPredId,
+          labelAr: ent.targetMeta?.arDisplay ?? ent.targetPredId,
+          labelEn: ent.targetMeta?.enPast ?? ent.targetPredId,
+          holds: true,
+          derived: true,
+          provenance: ent.provenance,
+          chain: [`Premise #${step}: "${premise}"`, ...ent.chain],
+          step,
+          premise,
+          proofHash,
+        };
+      }
+      if (ent.targetMeta?.stateSideEffect) {
+        const eff = ent.targetMeta.stateSideEffect;
+        setEntityState(
+          next,
+          ent.targetEntityKey,
+          ent.targetEntityDisplay,
+          eff.dimension,
+          eff.value,
+          step,
+          premise,
+          proofHash
+        );
+      }
+      const arDesc = `${ent.targetMeta?.arDisplay ?? ent.targetPredId}(${ent.targetEntityDisplay})`;
+      derivedSummaries.push(arDesc);
+      proofSteps.push(`v7 entailment (${ent.roleMapping}, ${ent.provenance}): ${ent.targetEntityDisplay} ⇒ ${ent.targetMeta?.enPast ?? ent.targetPredId} (${ent.targetMeta?.arDisplay ?? ent.targetPredId})`);
+    }
+    return derivedSummaries;
+  };
+
+  // Helper: Universal Arabic Root × Wazn Morphological Processing + Live FST Generation (Laws M1-M5)
+  const fireMorphologicalAlgebra = (
+    patKey?: string,
+    patDisp?: string,
+    compKey?: string,
+    compDisp?: string,
+    secThemeKey?: string,
+    secThemeDisp?: string
+  ): string[] => {
+    let morphRoot = parsed.morphRoot;
+    let morphForm = parsed.morphForm;
+    if ((!morphRoot || !morphForm) && parsed.rawVerbToken) {
+      const dec = decomposeArabicVerb(parsed.rawVerbToken, { jussiveContext: parsed.negated });
+      if (dec) {
+        morphRoot = dec.root;
+        morphForm = dec.form;
+      }
+    }
+    if (!morphRoot || !morphForm) return [];
+
+    if (parsed.valenceDisambiguationReason) {
+      proofSteps.push(parsed.valenceDisambiguationReason);
+    }
+
+    const morphKey = (r: string, f: VerbFormId, sl: MorphFactSlot) => `${r}|${f}|${sl}`;
+
+    // If negated, record direct event as holds=false and SUPPRESS all positive entailments!
+    if (parsed.negated) {
+      if (!next.morphFacts[agentKey]) next.morphFacts[agentKey] = {};
+      const genNeg = synthesizeMorphWord(morphRoot, morphForm, 'verb_active', 'M');
+      next.morphFacts[agentKey][morphKey(morphRoot, morphForm, 'verb_active')] = {
+        entityKey: agentKey,
+        entityDisplay: agentDisp,
+        root: morphRoot,
+        form: morphForm,
+        slot: 'verb_active',
+        holds: false,
+        generatedArabic: genNeg,
+        generatedClauseAr: `لم ${genNeg} ${agentDisp}`,
+        lawId: 'DIRECT_EVENT',
+        provenance: `morph:negated:${morphRoot}|${morphForm}`,
+        relatedEntityKey: patKey,
+        relatedEntityDisplay: patDisp,
+        step,
+        premise,
+        proofHash,
+      };
+      proofSteps.push(`Morphological Negation Guard ¬(${morphRoot}|${morphForm}): all positive M1–M5 derivations suppressed.`);
+      return [];
+    }
+
+    const derived = deriveMorphologicalEntailments({
+      root: morphRoot,
+      form: morphForm,
+      agentKey,
+      agentDisplay: agentDisp,
+      patientKey: patKey,
+      patientDisplay: patDisp,
+      companionKey: compKey,
+      companionDisplay: compDisp,
+      secondaryThemeKey: secThemeKey,
+      secondaryThemeDisplay: secThemeDisp,
+      negated: false,
+    });
+
+    const summaries: string[] = [];
+    for (const d of derived) {
+      if (!next.morphFacts[d.entityKey]) next.morphFacts[d.entityKey] = {};
+      next.morphFacts[d.entityKey][morphKey(d.root, d.form, d.slot)] = {
+        entityKey: d.entityKey,
+        entityDisplay: d.entityDisplay,
+        root: d.root,
+        form: d.form,
+        slot: d.slot,
+        holds: true,
+        generatedArabic: d.generatedArabic,
+        generatedClauseAr: d.generatedClauseAr,
+        lawId: d.lawId,
+        provenance: d.provenance,
+        relatedEntityKey: d.relatedEntityKey,
+        relatedEntityDisplay: d.relatedEntityDisplay,
+        step,
+        premise,
+        proofHash,
+      };
+      if (d.lawId !== 'DIRECT_EVENT') {
+        summaries.push(d.generatedClauseAr);
+        proofSteps.push(`MorphAlgebra [${d.lawId}] (${d.provenance}) → FST: «${d.generatedClauseAr}»`);
+      }
+    }
+
+    // COMPOSITIONAL ROOT-DIMENSION → WAZN CAUSAL STATE ALGEBRA (Forms I, II, IV, V, VII, VIII, X):
+    // Pure algebraic operators over `RootDimensionSpec` (zero hardcoded verb maps!):
+    //   - Form V/VII: updates grammatical subject state; STRICTLY refuses to infer an unstated agent
+    //   - Form VIII:  applies state transition strictly to the subject/agent itself
+    //   - Form X:     writes ONLY to `next.goals` (`seeks(agent, targetState)`) and NEVER asserts achieved state!
+    const causalTransitions = evaluateWaznCausalTransition({
+      root: morphRoot,
+      form: morphForm,
+      agentKey,
+      agentDisplay: agentDisp,
+      patientKey: patKey,
+      patientDisplay: patDisp,
+      secondaryThemeKey: secThemeKey,
+      secondaryThemeDisplay: secThemeDisp,
+      negated: parsed.negated,
+    });
+
+    for (const tr of causalTransitions) {
+      if (tr.kind === 'STATE_TRANSITION') {
+        const existingAtStep = next.states[tr.entityKey]?.[tr.dimension];
+        if (!existingAtStep || existingAtStep.step !== step) {
+          const stateFact = setEntityState(
+            next,
+            tr.entityKey,
+            tr.entityDisplay,
+            tr.dimension,
+            tr.value,
+            step,
+            premise,
+            proofHash,
+            tr.labelAr,
+            tr.labelEn
+          );
+          proofSteps.push(`WaznCausal [${tr.lawId}]: ${tr.provenance}`);
+          summaries.push(`${tr.entityDisplay} ${stateFact.labelAr}`);
+        }
+      } else if (tr.kind === 'EPISTEMIC_TRANSITION') {
+        const existingEp = next.epistemic[tr.knowerKey]?.[tr.topicKey];
+        if (!existingEp || existingEp.step !== step) {
+          if (!next.epistemic[tr.knowerKey]) next.epistemic[tr.knowerKey] = {};
+          next.epistemic[tr.knowerKey][tr.topicKey] = {
+            agentKey: tr.knowerKey,
+            agentDisplay: tr.knowerDisplay,
+            topicKey: tr.topicKey,
+            topicDisplay: tr.topicDisplay,
+            knows: tr.knows,
+            step,
+            premise,
+            proofHash,
+          };
+          proofSteps.push(`WaznCausal [${tr.lawId}]: ${tr.provenance}`);
+        }
+      } else if (tr.kind === 'GOAL_SEEK') {
+        if (!next.goals[tr.agentKey]) next.goals[tr.agentKey] = {};
+        const goalKey = `${tr.dimension}|${tr.targetEntityKey ?? '*'}`;
+        next.goals[tr.agentKey][goalKey] = {
+          agentKey: tr.agentKey,
+          agentDisplay: tr.agentDisplay,
+          root: tr.root,
+          form: 'X',
+          domain: tr.domain,
+          dimension: tr.dimension,
+          targetPolarity: tr.targetPolarity,
+          targetStateLabelAr: tr.targetStateLabelAr,
+          targetStateLabelEn: tr.targetStateLabelEn,
+          targetEntityKey: tr.targetEntityKey,
+          targetEntityDisplay: tr.targetEntityDisplay,
+          provenance: tr.provenance,
+          step,
+          premise,
+          proofHash,
+        };
+        proofSteps.push(`WaznCausal [WAZN_X_DESIDERATIVE_SEEK]: ${tr.provenance}`);
+        summaries.push(
+          `يطلب ${tr.agentDisplay} (${tr.targetStateLabelAr}${tr.targetEntityDisplay ? `: ${tr.targetEntityDisplay}` : ''})`
+        );
+      }
+    }
+
+    return summaries;
+  };
 
   // 1. MOTION_IN / MOTION_TO / STAY
   if (parsed.verbClass === 'motion_in' || parsed.verbClass === 'motion_to' || parsed.verbClass === 'stay') {
@@ -2189,6 +3213,9 @@ export async function applySituationStatement(
         proofSteps.push(`Object-carrying axiom: ${poss.objectDisplay} (held by ${agentDisp}) moved to ${placeDisplay}.`);
       }
     }
+
+    // Fire reviewed v7 verb synonyms (`ذهب ↔ سفر|III`, `رجع ↔ عود|I`)
+    fireV7Entailments();
 
     next.eventLog.push({ step, kind: parsed.verbClass, premise, summary: `in(${agentDisp}, ${placeDisplay})${carriedNames.length ? ` carrying [${carriedNames.join(', ')}]` : ''}`, proofHash });
     return {
@@ -2306,8 +3333,8 @@ export async function applySituationStatement(
     };
   }
 
-  // 4. TRANSFER / SELL
-  if (parsed.verbClass === 'transfer' || parsed.verbClass === 'sell') {
+  // 4. TRANSFER / SELL / SEND
+  if (parsed.verbClass === 'transfer' || parsed.verbClass === 'sell' || parsed.verbClass === 'send') {
     const objKey = resolveKnownEntityKey(parsed.patient!, next);
     const recKey = resolveKnownEntityKey(parsed.recipient!, next);
     recordDisplay(next, objKey, parsed.patient!);
@@ -2465,6 +3492,9 @@ export async function applySituationStatement(
     const effectiveValue = parsed.negated ? !trans.value : trans.value;
     const fact = setEntityState(next, tKey, tDisp, trans.dimension, effectiveValue, step, premise, proofHash);
     proofSteps.push(`State transition (${parsed.verbClass}): ${tDisp}.${trans.dimension} := ${fact.labelEn} (${fact.labelAr})`);
+    // Fire v7 sub-event entailments (e.g., `أكل|I ⇒ مضغ|I + لوك|I`) AND Universal Root-Pattern Algebra (M1-M5)
+    fireV7Entailments(trans.target === 'PATIENT' ? tKey : undefined, trans.target === 'PATIENT' ? tDisp : undefined);
+    fireMorphologicalAlgebra(trans.target === 'PATIENT' ? tKey : undefined, trans.target === 'PATIENT' ? tDisp : undefined);
     next.eventLog.push({ step, kind: parsed.verbClass, premise, summary: `${tDisp}.${trans.dimension}=${fact.labelEn}`, proofHash });
     return {
       status: 'VERIFIED',
@@ -2476,7 +3506,185 @@ export async function applySituationStatement(
     };
   }
 
-  // 8. EPISTEMIC VERBS (tell / know / forget)
+  // 8. CREATE (brings entity into intact existence)
+  if (parsed.verbClass === 'create') {
+    const objKey = resolveKnownEntityKey(parsed.patient!, next);
+    recordDisplay(next, objKey, parsed.patient!);
+    const objDisp = getDisplay(next, objKey);
+    const fact = setEntityState(next, objKey, objDisp, 'intact', !parsed.negated, step, premise, proofHash);
+    proofSteps.push(`Creation frame (${parsed.verbClass}): ${agentDisp} created ${objDisp} ⇒ ${objDisp}.intact = ${fact.labelEn} (${fact.labelAr})`);
+    if (!parsed.negated) {
+      next.possessions[objKey] = {
+        objectKey: objKey,
+        objectDisplay: objDisp,
+        ownerKey: agentKey,
+        ownerDisplay: agentDisp,
+        formerOwnerKeys: [],
+        step,
+        premise,
+        proofHash,
+      };
+      proofSteps.push(`Creation possession: ${agentDisp} now holds ${objDisp}.`);
+    }
+    const agentLoc = next.locations[agentKey];
+    if (agentLoc && !parsed.negated) {
+      next.locations[objKey] = {
+        entityKey: objKey,
+        entityDisplay: objDisp,
+        placeKey: agentLoc.placeKey,
+        placeDisplay: agentLoc.placeDisplay,
+        step,
+        premise,
+        proofHash,
+      };
+      proofSteps.push(`Co-location on creation: ${objDisp} created at ${agentLoc.placeDisplay}.`);
+    }
+    fireMorphologicalAlgebra(objKey, objDisp);
+    next.eventLog.push({ step, kind: 'create', premise, summary: `create(${agentDisp}, ${objDisp})`, proofHash });
+    return {
+      status: 'VERIFIED',
+      nextState: next,
+      explanation: `${agentDisp} created ${objDisp} (${objDisp} is now ${fact.labelEn}).`,
+      arabicSummary: `تمّ الإنشاء: أنشأ «${agentDisp}» «${objDisp}» وأصبح ${fact.labelAr}.`,
+      proofSteps,
+      proofHash,
+    };
+  }
+
+  // 9. PERCEIVE (epistemic observation + v7 entailments e.g. `شهد|III ⇒ نظر|I`)
+  if (parsed.verbClass === 'perceive') {
+    const patKey = resolveKnownEntityKey(parsed.patient!, next);
+    recordDisplay(next, patKey, parsed.patient!);
+    const patDisp = getDisplay(next, patKey);
+    const knows = !parsed.negated;
+    if (!next.epistemic[agentKey]) next.epistemic[agentKey] = {};
+    next.epistemic[agentKey][patKey] = {
+      agentKey,
+      agentDisplay: agentDisp,
+      topicKey: patKey,
+      topicDisplay: patDisp,
+      knows,
+      step,
+      premise,
+      proofHash,
+    };
+    proofSteps.push(`Perception frame: ${agentDisp} ${knows ? 'perceived' : 'did not perceive'} ${patDisp} ⇒ knows = ${knows}`);
+    fireV7Entailments(patKey, patDisp);
+    fireMorphologicalAlgebra(patKey, patDisp);
+    next.eventLog.push({ step, kind: 'perceive', premise, summary: `perceive(${agentDisp}, ${patDisp})=${knows}`, proofHash });
+    return {
+      status: 'VERIFIED',
+      nextState: next,
+      explanation: `Recorded perception: ${agentDisp} ${knows ? 'perceived' : 'did not perceive'} ${patDisp}.`,
+      arabicSummary: `تمّ تسجيل الإدراك: «${agentDisp}» ${knows ? 'أدرك/شاهد' : 'لم يدرك'} «${patDisp}».`,
+      proofSteps,
+      proofHash,
+    };
+  }
+
+  // 10. CAUSAL & PRESUPPOSITION ENTAILMENT VERBS (48 reviewed v7 rules + Universal Root-Pattern Algebra)
+  if (parsed.verbClass === 'causal_verb') {
+    const patKey = parsed.patient ? resolveKnownEntityKey(parsed.patient, next) : undefined;
+    if (patKey && parsed.patient) recordDisplay(next, patKey, parsed.patient);
+    const patDisp = patKey ? getDisplay(next, patKey, parsed.patient) : undefined;
+    const compKey = parsed.companion ? resolveKnownEntityKey(parsed.companion, next) : undefined;
+    if (compKey && parsed.companion) recordDisplay(next, compKey, parsed.companion);
+    const compDisp = compKey ? getDisplay(next, compKey, parsed.companion) : undefined;
+    const derivedV7 = fireV7Entailments(patKey, patDisp);
+    // Reciprocal Form VI symmetry (`تقاتل خالد مع زيد`): mirror v7 predicate onto companion too!
+    if (compKey && compDisp && !parsed.negated && parsed.v7PredId && parsed.v7PredId.endsWith('|VI')) {
+      const predMetaRec = getPredicateMeta(parsed.v7PredId);
+      if (!next.verbEvents[compKey]) next.verbEvents[compKey] = {};
+      next.verbEvents[compKey][parsed.v7PredId] = {
+        entityKey: compKey,
+        entityDisplay: compDisp,
+        predId: parsed.v7PredId,
+        labelAr: predMetaRec?.arDisplay ?? parsed.v7PredId,
+        labelEn: predMetaRec?.enPast ?? parsed.v7PredId,
+        holds: true,
+        derived: true,
+        provenance: `M5:reciprocal(${parsed.v7PredId})`,
+        chain: [`Premise #${step}: "${premise}"`, `M5 Reciprocal Form VI symmetry → ${compDisp}`],
+        step,
+        premise,
+        proofHash,
+      };
+    }
+    const derivedMorph = fireMorphologicalAlgebra(patKey, patDisp, compKey, compDisp);
+    const combinedDerived = [...derivedV7, ...derivedMorph.slice(0, 3)];
+    const predMeta = parsed.v7PredId ? getPredicateMeta(parsed.v7PredId) : undefined;
+    const summaryAr = combinedDerived.length > 0
+      ? `تمّ تسجيل الحدث (${predMeta?.arDisplay ?? parsed.rawVerbToken}) واستنتاج: ${combinedDerived.join('، ')}.`
+      : `تمّ تسجيل الحدث: «${premise}».`;
+    const summaryEn = combinedDerived.length > 0
+      ? `Recorded event "${premise}" and deduced entailments: ${combinedDerived.join(', ')}.`
+      : `Recorded event "${premise}"${parsed.negated ? ' (negated — entailments suppressed)' : ''}.`;
+    next.eventLog.push({ step, kind: 'causal_verb', premise, summary: `${parsed.v7PredId}(${agentDisp}${patDisp ? `, ${patDisp}` : ''})${combinedDerived.length ? ` ⇒ [${combinedDerived.join(', ')}]` : ''}`, proofHash });
+    return {
+      status: 'VERIFIED',
+      nextState: next,
+      explanation: summaryEn,
+      arabicSummary: summaryAr,
+      proofSteps,
+      proofHash,
+    };
+  }
+
+  // 10B. UNIVERSAL ARABIC MORPHOLOGICAL ACTION (`morph_action`: ANY triliteral root via Laws M1-M5 + Live FST Synthesis!)
+  if (parsed.verbClass === 'morph_action') {
+    const patKey = parsed.patient ? resolveKnownEntityKey(parsed.patient, next) : undefined;
+    if (patKey && parsed.patient) recordDisplay(next, patKey, parsed.patient);
+    const patDisp = patKey ? getDisplay(next, patKey, parsed.patient) : undefined;
+    const compKey = parsed.companion ? resolveKnownEntityKey(parsed.companion, next) : undefined;
+    if (compKey && parsed.companion) recordDisplay(next, compKey, parsed.companion);
+    const compDisp = compKey ? getDisplay(next, compKey, parsed.companion) : undefined;
+    const secThemeKey = parsed.secondaryTheme ? resolveKnownEntityKey(parsed.secondaryTheme, next) : undefined;
+    if (secThemeKey && parsed.secondaryTheme) recordDisplay(next, secThemeKey, parsed.secondaryTheme);
+    const secThemeDisp = secThemeKey ? getDisplay(next, secThemeKey, parsed.secondaryTheme) : undefined;
+
+    const derivedMorph = fireMorphologicalAlgebra(patKey, patDisp, compKey, compDisp, secThemeKey, secThemeDisp);
+
+    // Ditransitive Cognitive Form II epistemic transfer (`علم المعلم الطالب الدرس` ⇒ knows(الطالب, الدرس) = true)
+    if (!parsed.negated && parsed.epistemicTransfer && patKey && patDisp && secThemeKey && secThemeDisp) {
+      if (!next.epistemic[patKey]) next.epistemic[patKey] = {};
+      next.epistemic[patKey][secThemeKey] = {
+        agentKey: patKey,
+        agentDisplay: patDisp,
+        topicKey: secThemeKey,
+        topicDisplay: secThemeDisp,
+        knows: true,
+        step,
+        premise,
+        proofHash,
+      };
+      proofSteps.push(`Ditransitive Cognitive Entailment: knows(${patDisp}, ${secThemeDisp}) := true`);
+    }
+
+    const summaryAr = derivedMorph.length > 0
+      ? `تمّ التحليل والتوليد الصرفي (الجذر «${parsed.morphRoot}» · الوزن ${parsed.morphForm}): ${derivedMorph.join('، ')}.`
+      : `تمّ تسجيل الحدث الصرفي (الجذر «${parsed.morphRoot}» · الوزن ${parsed.morphForm}): «${premise}»${parsed.negated ? ' (منفي — تمّ حجب اللوازم الإيجابية)' : ''}.`;
+    const summaryEn = derivedMorph.length > 0
+      ? `Morphological algebra (${parsed.morphRoot} | Form ${parsed.morphForm}) synthesized: ${derivedMorph.join(' ; ')}.`
+      : `Recorded morphological event (${parsed.morphRoot} | Form ${parsed.morphForm}): "${premise}"${parsed.negated ? ' (negated — entailments suppressed)' : ''}.`;
+
+    next.eventLog.push({
+      step,
+      kind: 'morph_action',
+      premise,
+      summary: `morph(${parsed.morphRoot}|${parsed.morphForm}) ⇒ [${derivedMorph.join(', ')}]`,
+      proofHash,
+    });
+    return {
+      status: 'VERIFIED',
+      nextState: next,
+      explanation: summaryEn,
+      arabicSummary: summaryAr,
+      proofSteps,
+      proofHash,
+    };
+  }
+
+  // 11. EPISTEMIC VERBS (tell / know / forget)
   if (parsed.verbClass === 'tell' || parsed.verbClass === 'know' || parsed.verbClass === 'forget') {
     const knowerRaw = parsed.verbClass === 'tell' ? parsed.recipient! : parsed.agent;
     const knowerKey = resolveKnownEntityKey(knowerRaw, next);
@@ -2557,6 +3765,8 @@ export async function querySituationState(
     };
   }
 
+  const queryIsEn = !/[\u0600-\u06FF]/.test(rawQuery);
+
   // 1. WHERE QUERY
   if (parsed.kind === 'WHERE') {
     const eKey = resolveKnownEntityKey(parsed.entity, state);
@@ -2566,25 +3776,35 @@ export async function querySituationState(
         `Location(${loc.entityDisplay}) = ${loc.placeDisplay} (step #${loc.step}: "${loc.premise}")`,
         ...(loc.carriedBy ? [`Carried by ${loc.carriedBy} via object-carrying frame axiom.`] : []),
       ];
+      const enEnt = capEnSentenceStart(toEnglishEntitySurface(loc.entityDisplay));
+      const enPlace = formatEnPlacePhrase(loc.placeDisplay);
+      const enCarrier = loc.carriedBy ? toEnglishEntitySurface(loc.carriedBy) : '';
+      const arEnt = toArabicEntitySurface(loc.entityDisplay, state.entityDisplays);
+      const arPlace = toArabicEntitySurface(loc.placeDisplay, state.entityDisplays);
+      const arCarrier = loc.carriedBy ? toArabicEntitySurface(loc.carriedBy, state.entityDisplays) : '';
       return {
         status: 'PROVEN_VALUE',
-        value: loc.placeDisplay,
-        answer: `${loc.entityDisplay} is in ${loc.placeDisplay}${loc.carriedBy ? ` (carried by ${loc.carriedBy})` : ''}.`,
-        arabicAnswer: `${loc.entityDisplay} في ${loc.placeDisplay}${loc.carriedBy ? ` (يحمله ${loc.carriedBy})` : ''}.`,
+        value: queryIsEn ? canonicalizePlaceEntry(loc.placeDisplay).display : loc.placeDisplay,
+        answer: queryIsEn
+          ? `${enEnt} is in ${enPlace}${loc.carriedBy ? ` (carried by ${enCarrier})` : ''}.`
+          : `${loc.entityDisplay} is in ${loc.placeDisplay}${loc.carriedBy ? ` (carried by ${loc.carriedBy})` : ''}.`,
+        arabicAnswer: `${arEnt} في ${arPlace}${loc.carriedBy ? ` (يحمله ${arCarrier})` : ''}.`,
         proofSteps: steps,
         proofHash: await seal({ status: 'PROVEN_VALUE', entity: eKey, place: loc.placeKey, step: loc.step }),
       };
     }
     const negs = state.negatedLocations[eKey];
     const negList = negs ? Object.values(negs).map((n) => n.placeDisplay) : [];
+    const enTarget = toEnglishEntitySurface(parsed.entity);
+    const arTarget = toArabicEntitySurface(parsed.entity, state.entityDisplays);
     return {
       status: 'INSUFFICIENT_EVIDENCE',
       answer: negList.length > 0
-        ? `Insufficient evidence to pinpoint the exact current location of ${parsed.entity} (proven NOT in: ${negList.join(', ')}). Refusing to guess.`
-        : `No verified location recorded for ${parsed.entity}. Refusing to guess.`,
+        ? `Insufficient evidence to pinpoint the exact current location of ${enTarget} (proven NOT in: ${negList.map((n) => toEnglishEntitySurface(n)).join(', ')}). Refusing to guess.`
+        : `No verified location recorded for ${enTarget}. Refusing to guess.`,
       arabicAnswer: negList.length > 0
-        ? `لا توجد أدلّة كافية لتحديد الموقع الحالي لـ«${parsed.entity}» (ثبت أنه ليس في: ${negList.join('، ')}). يمتنع الميزان عن التخمين.`
-        : `لا يوجد موقع مُثبت لـ«${parsed.entity}». يمتنع الميزان عن التخمين.`,
+        ? `لا توجد أدلّة كافية لتحديد الموقع الحالي لـ«${arTarget}» (ثبت أنه ليس في: ${negList.map((n) => toArabicEntitySurface(n, state.entityDisplays)).join('، ')}). يمتنع الميزان عن التخمين.`
+        : `لا يوجد موقع مُثبت لـ«${arTarget}». يمتنع الميزان عن التخمين.`,
       proofSteps: negList.length > 0 ? [`Known exclusions: ¬in(${parsed.entity}, {${negList.join(', ')}})`] : ['No location premise found.'],
       proofHash: await seal({ status: 'INSUFFICIENT_EVIDENCE', entity: eKey }),
     };
@@ -2596,22 +3816,49 @@ export async function querySituationState(
     const { key: placeKey, display: placeDisplay } = resolvePlaceDisplay(parsed.place);
     const loc = state.locations[eKey];
     if (loc) {
+      const enEnt = toEnglishEntitySurface(loc.entityDisplay);
+      const enPlace = formatEnPlacePhrase(loc.placeDisplay);
+      const enQueryPlace = formatEnPlacePhrase(placeDisplay);
+      const arEnt = toArabicEntitySurface(loc.entityDisplay, state.entityDisplays);
+      const arPlace = toArabicEntitySurface(loc.placeDisplay, state.entityDisplays);
+      const arQueryPlace = toArabicEntitySurface(placeDisplay, state.entityDisplays);
       if (loc.placeKey === placeKey) {
         return {
           status: 'PROVEN_YES',
           value: 'YES',
-          answer: `Yes — ${loc.entityDisplay} is in ${loc.placeDisplay}.`,
-          arabicAnswer: `نعم، ${loc.entityDisplay} في ${loc.placeDisplay}.`,
+          answer: queryIsEn ? `Yes, ${enEnt} is in ${enPlace}.` : `Yes — ${loc.entityDisplay} is in ${loc.placeDisplay}.`,
+          arabicAnswer: `نعم، ${arEnt} في ${arPlace}.`,
           proofSteps: [`Step #${loc.step}: "${loc.premise}" ⇒ in(${loc.entityDisplay}, ${loc.placeDisplay})`],
           proofHash: await seal({ status: 'PROVEN_YES', entity: eKey, place: placeKey }),
+        };
+      }
+      // v7 Hyponym location inheritance (e.g., `مسجد ⊆ مكان عبادة ⊆ مكان / بناء`)
+      const hypPath =
+        findV7HyponymPath(loc.placeKey, placeKey) ??
+        findV7HyponymPath(normalizeEntityKey(loc.placeDisplay), normalizeEntityKey(parsed.place));
+      if (hypPath && hypPath.length >= 2) {
+        return {
+          status: 'PROVEN_YES',
+          value: 'YES',
+          answer: queryIsEn
+            ? `Yes, ${enEnt} is in ${enPlace} (${hypPath.join(' ⊆ ')}).`
+            : `Yes — ${loc.entityDisplay} is in ${loc.placeDisplay}, and ${hypPath.join(' ⊆ ')} (v7 hyponym inheritance).`,
+          arabicAnswer: `نعم، ${arEnt} في ${arPlace}، و«${arPlace}» يندرج تحت «${arQueryPlace}» (${hypPath.join(' ⊆ ')}).`,
+          proofSteps: [
+            `Step #${loc.step}: "${loc.premise}" ⇒ in(${loc.entityDisplay}, ${loc.placeDisplay})`,
+            `v7 hyponym chain: ${hypPath.join(' ⊆ ')} ⇒ in(${loc.entityDisplay}, ${placeDisplay})`,
+          ],
+          proofHash: await seal({ status: 'PROVEN_YES', entity: eKey, place: placeKey, hypPath }),
         };
       }
       if (areDisjointPlaces(loc.placeKey, placeKey)) {
         return {
           status: 'PROVEN_NO',
           value: 'NO',
-          answer: `No — ${loc.entityDisplay} is in ${loc.placeDisplay}, which is disjoint from ${placeDisplay} (v7 house-part exclusivity).`,
-          arabicAnswer: `لا، ${loc.entityDisplay} في ${loc.placeDisplay}، وهو مكان منفصل عن ${placeDisplay}.`,
+          answer: queryIsEn
+            ? `No, ${enEnt} is in ${enPlace}, not ${enQueryPlace}.`
+            : `No — ${loc.entityDisplay} is in ${loc.placeDisplay}, which is disjoint from ${placeDisplay} (v7 house-part exclusivity).`,
+          arabicAnswer: `لا، ${arEnt} في ${arPlace}، وهو مكان منفصل عن ${arQueryPlace}.`,
           proofSteps: [
             `Step #${loc.step}: "${loc.premise}" ⇒ in(${loc.entityDisplay}, ${loc.placeDisplay})`,
             `Disjoint-places axiom: ${loc.placeDisplay} ∩ ${placeDisplay} = ∅ ⇒ ¬in(${loc.entityDisplay}, ${placeDisplay})`,
@@ -2622,19 +3869,27 @@ export async function querySituationState(
     }
     const explicitNeg = state.negatedLocations[eKey]?.[placeKey];
     if (explicitNeg) {
+      const enEnt = toEnglishEntitySurface(getDisplay(state, eKey, parsed.entity));
+      const enNegPlace = formatEnPlacePhrase(explicitNeg.placeDisplay);
+      const arEnt = toArabicEntitySurface(getDisplay(state, eKey, parsed.entity), state.entityDisplays);
+      const arNegPlace = toArabicEntitySurface(explicitNeg.placeDisplay, state.entityDisplays);
       return {
         status: 'PROVEN_NO',
         value: 'NO',
-        answer: `No — ${getDisplay(state, eKey, parsed.entity)} is not in ${explicitNeg.placeDisplay} (step #${explicitNeg.step}: "${explicitNeg.premise}").`,
-        arabicAnswer: `لا، ${getDisplay(state, eKey, parsed.entity)} ليس في ${explicitNeg.placeDisplay}.`,
+        answer: queryIsEn
+          ? `No, ${enEnt} is not in ${enNegPlace}.`
+          : `No — ${getDisplay(state, eKey, parsed.entity)} is not in ${explicitNeg.placeDisplay} (step #${explicitNeg.step}: "${explicitNeg.premise}").`,
+        arabicAnswer: `لا، ${arEnt} ليس في ${arNegPlace}.`,
         proofSteps: [`Step #${explicitNeg.step}: "${explicitNeg.premise}" ⇒ ¬in(${eKey}, ${placeKey})`],
         proofHash: await seal({ status: 'PROVEN_NO', entity: eKey, place: placeKey, negatedStep: explicitNeg.step }),
       };
     }
     return {
       status: 'INSUFFICIENT_EVIDENCE',
-      answer: `Insufficient evidence to prove whether ${parsed.entity} is in ${placeDisplay} (places are not known to be disjoint). Refusing to guess.`,
-      arabicAnswer: `لا توجد أدلّة كافية لإثبات وجود «${parsed.entity}» في «${placeDisplay}». يمتنع الميزان عن التخمين.`,
+      answer: queryIsEn
+        ? `Insufficient evidence to prove whether ${toEnglishEntitySurface(parsed.entity)} is in ${formatEnPlacePhrase(placeDisplay)}.`
+        : `Insufficient evidence to prove whether ${parsed.entity} is in ${placeDisplay} (places are not known to be disjoint). Refusing to guess.`,
+      arabicAnswer: `لا توجد أدلّة كافية لإثبات وجود «${toArabicEntitySurface(parsed.entity, state.entityDisplays)}» في «${toArabicEntitySurface(placeDisplay, state.entityDisplays)}». يمتنع الميزان عن التخمين.`,
       proofSteps: loc
         ? [`Current location ${loc.placeDisplay} is not in a disjoint-place group with ${placeDisplay} (soundness guard: containment possible).`]
         : ['No location facts recorded for this entity.'],
@@ -2647,11 +3902,17 @@ export async function querySituationState(
     const objKey = resolveKnownEntityKey(parsed.object, state);
     const poss = state.possessions[objKey];
     if (poss && poss.ownerKey && poss.ownerDisplay) {
+      const enOwner = toEnglishEntitySurface(poss.ownerDisplay);
+      const enObj = toEnglishEntitySurface(poss.objectDisplay);
+      const arOwner = toArabicEntitySurface(poss.ownerDisplay, state.entityDisplays);
+      const arObj = toArabicEntitySurface(poss.objectDisplay, state.entityDisplays);
       return {
         status: 'PROVEN_VALUE',
-        value: poss.ownerDisplay,
-        answer: `${poss.ownerDisplay} currently holds ${poss.objectDisplay}.`,
-        arabicAnswer: `${poss.ownerDisplay} يملك/يحمل ${poss.objectDisplay} حالياً.`,
+        value: queryIsEn ? enOwner : poss.ownerDisplay,
+        answer: queryIsEn
+          ? `${enOwner} currently holds ${enObj}.`
+          : `${poss.ownerDisplay} currently holds ${poss.objectDisplay}.`,
+        arabicAnswer: `${arOwner} يملك/يحمل ${arObj} حالياً.`,
         proofSteps: [`Step #${poss.step}: "${poss.premise}" ⇒ owner(${poss.objectDisplay}) = ${poss.ownerDisplay}`],
         proofHash: await seal({ status: 'PROVEN_VALUE', object: objKey, owner: poss.ownerKey }),
       };
@@ -2659,7 +3920,7 @@ export async function querySituationState(
     return {
       status: 'INSUFFICIENT_EVIDENCE',
       answer: `No current holder is proven for ${parsed.object}. Refusing to guess.`,
-      arabicAnswer: `لا يوجد حائز حالي مُثبت لـ«${parsed.object}». يمتنع الميزان عن التخمين.`,
+      arabicAnswer: `لا يوجد حائز حالي مُثبت لـ«${toArabicEntitySurface(parsed.object, state.entityDisplays)}». يمتنع الميزان عن التخمين.`,
       proofSteps: [poss ? `Object was released/lost at step #${poss.step}: "${poss.premise}".` : 'No possession record found.'],
       proofHash: await seal({ status: 'INSUFFICIENT_EVIDENCE', object: objKey }),
     };
@@ -2671,23 +3932,30 @@ export async function querySituationState(
     const objKey = resolveKnownEntityKey(parsed.object, state);
     const poss = state.possessions[objKey];
     if (poss) {
+      const enOwner = poss.ownerDisplay ? toEnglishEntitySurface(poss.ownerDisplay) : undefined;
+      const enObj = toEnglishEntitySurface(poss.objectDisplay);
+      const arOwner = poss.ownerDisplay ? toArabicEntitySurface(poss.ownerDisplay, state.entityDisplays) : undefined;
+      const arObj = toArabicEntitySurface(poss.objectDisplay, state.entityDisplays);
       if (poss.ownerKey === aKey) {
         return {
           status: 'PROVEN_YES',
           value: 'YES',
-          answer: `Yes — ${poss.ownerDisplay} holds ${poss.objectDisplay}.`,
-          arabicAnswer: `نعم، ${poss.ownerDisplay} يملك/يحمل ${poss.objectDisplay}.`,
+          answer: queryIsEn
+            ? `Yes, ${enOwner ?? poss.ownerDisplay} holds ${enObj}.`
+            : `Yes — ${poss.ownerDisplay} holds ${poss.objectDisplay}.`,
+          arabicAnswer: `نعم، ${arOwner ?? poss.ownerDisplay} يملك/يحمل ${arObj}.`,
           proofSteps: [`Step #${poss.step}: "${poss.premise}" ⇒ owner(${poss.objectDisplay}) = ${poss.ownerDisplay}`],
           proofHash: await seal({ status: 'PROVEN_YES', agent: aKey, object: objKey }),
         };
       }
       if (poss.formerOwnerKeys.includes(aKey) || (poss.ownerKey !== null && poss.ownerKey !== aKey)) {
-        const currentNote = poss.ownerDisplay ? `It is now held by ${poss.ownerDisplay}` : 'It was released or lost';
+        const currentNote = enOwner ? `It is now held by ${enOwner}` : 'It was released or lost';
+        const arAgent = toArabicEntitySurface(getDisplay(state, aKey, parsed.agent), state.entityDisplays);
         return {
           status: 'PROVEN_NO',
           value: 'NO',
-          answer: `No — ${getDisplay(state, aKey, parsed.agent)} does not hold ${poss.objectDisplay}. ${currentNote} (step #${poss.step}).`,
-          arabicAnswer: `لا، لم يعد ${getDisplay(state, aKey, parsed.agent)} يملك ${poss.objectDisplay}${poss.ownerDisplay ? `؛ بل هو مع ${poss.ownerDisplay}` : ''}.`,
+          answer: `No — ${toEnglishEntitySurface(getDisplay(state, aKey, parsed.agent))} does not hold ${enObj}. ${currentNote} (step #${poss.step}).`,
+          arabicAnswer: `لا، لم يعد ${arAgent} يملك ${arObj}${arOwner ? `؛ بل هو مع ${arOwner}` : ''}.`,
           proofSteps: [`Step #${poss.step}: "${poss.premise}" ⇒ owner(${poss.objectDisplay}) = ${poss.ownerDisplay ?? 'NONE'}`],
           proofHash: await seal({ status: 'PROVEN_NO', agent: aKey, object: objKey, actualOwner: poss.ownerKey }),
         };
@@ -2705,26 +3973,67 @@ export async function querySituationState(
   // 5. YES/NO STATE
   if (parsed.kind === 'YES_NO_STATE') {
     const eKey = resolveKnownEntityKey(parsed.entity, state);
-    const stFact = state.states[eKey]?.[parsed.dimension];
+    let dim = parsed.dimension;
+    let targetVal = parsed.targetValue;
+    let qLabelAr = parsed.labelAr;
+    let qLabelEn = parsed.labelEn;
+    let stFact = state.states[eKey]?.[dim];
+    // Polysemous adjective fallback (e.g. `سليم` -> `health` for humans, `intact` for physical objects)
+    if (!stFact && parsed.rawAdjective) {
+      const rdAlt = lookupRootDimensionStateAdjective(parsed.rawAdjective);
+      if (rdAlt && rdAlt.dimension !== dim && state.states[eKey]?.[rdAlt.dimension]) {
+        dim = rdAlt.dimension;
+        targetVal = rdAlt.value;
+        qLabelAr = rdAlt.labelAr;
+        qLabelEn = rdAlt.labelEn;
+        stFact = state.states[eKey][dim];
+      }
+    }
     if (stFact) {
-      const holds = stFact.value === parsed.targetValue;
+      const holds = stFact.value === targetVal;
+      const enEnt = toEnglishEntitySurface(stFact.entityDisplay);
+      const arEnt = toArabicEntitySurface(stFact.entityDisplay, state.entityDisplays);
+      const agreedStLabelAr = inflectArabicAdjectiveForGender(stFact.labelAr, arEnt);
+      const agreedQLabelAr = inflectArabicAdjectiveForGender(qLabelAr, arEnt);
       return {
         status: holds ? 'PROVEN_YES' : 'PROVEN_NO',
         value: holds ? 'YES' : 'NO',
-        answer: holds
-          ? `Yes — ${stFact.entityDisplay} is ${stFact.labelEn} (step #${stFact.step}).`
-          : `No — ${stFact.entityDisplay} is ${stFact.labelEn}, not ${parsed.labelEn} (v7 antonym exclusivity, step #${stFact.step}).`,
+        answer: queryIsEn
+          ? holds
+            ? `Yes, ${enEnt} is ${stFact.labelEn}.`
+            : `No, ${enEnt} is ${stFact.labelEn}, not ${qLabelEn}.`
+          : holds
+            ? `Yes — ${stFact.entityDisplay} is ${stFact.labelEn} (step #${stFact.step}).`
+            : `No — ${stFact.entityDisplay} is ${stFact.labelEn}, not ${qLabelEn} (v7 antonym exclusivity, step #${stFact.step}).`,
         arabicAnswer: holds
-          ? `نعم، ${stFact.entityDisplay} ${stFact.labelAr}.`
-          : `لا، ${stFact.entityDisplay} ${stFact.labelAr} وليس ${parsed.labelAr}.`,
-        proofSteps: [`Step #${stFact.step}: "${stFact.premise}" ⇒ ${stFact.entityDisplay}.${stFact.dimension} = ${stFact.labelEn} (${stFact.labelAr})`],
-        proofHash: await seal({ status: holds ? 'PROVEN_YES' : 'PROVEN_NO', entity: eKey, dimension: parsed.dimension, value: stFact.value }),
+          ? `نعم، ${arEnt} ${agreedStLabelAr}.`
+          : `لا، ${arEnt} ${agreedStLabelAr} وليس ${agreedQLabelAr}.`,
+        proofSteps: [`Step #${stFact.step}: "${stFact.premise}" ⇒ ${stFact.entityDisplay}.${stFact.dimension} = ${stFact.labelEn} (${agreedStLabelAr})`],
+        proofHash: await seal({ status: holds ? 'PROVEN_YES' : 'PROVEN_NO', entity: eKey, dimension: dim, value: stFact.value }),
       };
+    }
+    // Fallback to Universal Morphological Participle states (e.g., `أجلس خالد موسى` ⇒ `هل موسى جالس؟`)
+    const partDecomp = decomposeArabicParticiple(parsed.labelAr);
+    if (partDecomp) {
+      const mFact = state.morphFacts?.[eKey]?.[`${partDecomp.root}|${partDecomp.form}|${partDecomp.role}`];
+      if (mFact && mFact.holds) {
+        return {
+          status: 'PROVEN_YES',
+          value: 'YES',
+          answer: `Yes — ${mFact.entityDisplay} is ${mFact.generatedArabic} (${mFact.lawId}: ${mFact.provenance}, step #${mFact.step}).`,
+          arabicAnswer: `نعم، ${mFact.generatedClauseAr} (توليد صرفي حيّ من الجذر «${mFact.root}» · ${mFact.provenance}).`,
+          proofSteps: [
+            `Premise #${mFact.step}: "${mFact.premise}"`,
+            `Morphological Algebra [${mFact.lawId}]: ${mFact.provenance} → FST «${mFact.generatedClauseAr}»`,
+          ],
+          proofHash: await seal({ status: 'PROVEN_YES', entity: eKey, root: mFact.root, form: mFact.form, slot: mFact.slot }),
+        };
+      }
     }
     return {
       status: 'INSUFFICIENT_EVIDENCE',
       answer: `Insufficient evidence about the "${parsed.dimension}" state of ${parsed.entity}.`,
-      arabicAnswer: `لا توجد أدلّة كافية حول حالة «${parsed.entity}».`,
+      arabicAnswer: `لا توجد أدلّة كافية حول حالة «${toArabicEntitySurface(parsed.entity, state.entityDisplays)}».`,
       proofSteps: [`No state recorded for (${eKey}, ${parsed.dimension}).`],
       proofHash: await seal({ status: 'INSUFFICIENT_EVIDENCE', entity: eKey, dimension: parsed.dimension }),
     };
@@ -2968,6 +4277,326 @@ export async function querySituationState(
     };
   }
 
+  // 11. V7 CAUSAL / VERB ENTAILMENT QUERY (STRICTLY ONE-WAY, ZERO CONVERSE GUESSING!)
+  if (parsed.kind === 'YES_NO_VERB_EVENT') {
+    const eKey = resolveKnownEntityKey(parsed.entity, state);
+    const ev = state.verbEvents?.[eKey]?.[parsed.predId];
+    const patientMatches =
+      !parsed.patient ||
+      (ev?.patientKey !== undefined && ev.patientKey === resolveKnownEntityKey(parsed.patient, state));
+    if (ev && patientMatches) {
+      return {
+        status: ev.holds ? 'PROVEN_YES' : 'PROVEN_NO',
+        value: ev.holds ? 'YES' : 'NO',
+        answer: ev.holds
+          ? `Yes — ${ev.entityDisplay} ${ev.labelEn} (${ev.derived ? `entailed via ${ev.provenance}` : `step #${ev.step}`}).`
+          : `No — ${ev.entityDisplay} did not ${ev.labelEn} (negated at step #${ev.step}).`,
+        arabicAnswer: ev.holds
+          ? `نعم، ${ev.labelAr} ${ev.entityDisplay}${ev.derived ? ` (استدلال سببي/لوازمي v7: ${ev.provenance})` : ''}.`
+          : `لا، لم ${ev.labelAr} ${ev.entityDisplay}.`,
+        proofSteps: ev.chain,
+        proofHash: await seal({ status: ev.holds ? 'PROVEN_YES' : 'PROVEN_NO', entity: eKey, predId: parsed.predId, provenance: ev.provenance }),
+      };
+    }
+    return {
+      status: 'INSUFFICIENT_EVIDENCE',
+      answer: `Insufficient evidence to prove that ${parsed.entity} ${parsed.labelEn} (one-way entailment guard: refusing converse or ungrounded inference).`,
+      arabicAnswer: `لا توجد أدلّة كافية لإثبات «${parsed.labelAr} ${parsed.entity}» (يمتنع الميزان عن الاستنتاج العكسي أو التخمين).`,
+      proofSteps: [`No direct or entailed v7 event (${parsed.predId}) proven for ${eKey}.`],
+      proofHash: await seal({ status: 'INSUFFICIENT_EVIDENCE', entity: eKey, predId: parsed.predId }),
+    };
+  }
+
+  // 12. V7 HYPONYM QUERY (`مسجد ⊆ بناء`, `حمامة ⊆ طائر ⊆ حيوان`)
+  if (parsed.kind === 'YES_NO_HYPONYM') {
+    const subK = normalizeEntityKey(parsed.subRaw);
+    const supK = normalizeEntityKey(parsed.superRaw);
+    const hypPath = findV7HyponymPath(subK, supK);
+    if (hypPath && hypPath.length >= 2) {
+      return {
+        status: 'PROVEN_YES',
+        value: 'YES',
+        answer: `Yes — ${parsed.subRaw} is a ${parsed.superRaw} via v7 hyponym chain: ${hypPath.join(' ⊆ ')}.`,
+        arabicAnswer: `نعم، «${parsed.subRaw}» يُعَدّ «${parsed.superRaw}» وفق تسلسل v7: ${hypPath.join(' ⊆ ')}.`,
+        proofSteps: [`v7 hyponym chain: ${hypPath.join(' ⊆ ')}`],
+        proofHash: await seal({ status: 'PROVEN_YES', subK, supK, hypPath }),
+      };
+    }
+    return {
+      status: 'INSUFFICIENT_EVIDENCE',
+      answer: `No verified hyponym path from "${parsed.subRaw}" to "${parsed.superRaw}".`,
+      arabicAnswer: `لا يوجد تسلسل تصنيفي مُثبت بين «${parsed.subRaw}» و«${parsed.superRaw}».`,
+      proofSteps: ['No hyponym edge found.'],
+      proofHash: await seal({ status: 'INSUFFICIENT_EVIDENCE', subK, supK }),
+    };
+  }
+
+  // 13. UNIVERSAL MORPHOLOGICAL STATE QUERY (Participle: "هل الزجاج مكسور؟", "هل السيارة مبيعة؟", "هل الطالب متعلّم؟")
+  if (parsed.kind === 'YES_NO_MORPH_STATE') {
+    const eKey = resolveKnownEntityKey(parsed.entity, state);
+    const entityMorph = state.morphFacts?.[eKey] ?? {};
+    const candidateRoots = [parsed.root, ...(parsed.alternateRoots ?? [])];
+    let matched: MorphFactRecord | undefined;
+    for (const r of candidateRoots) {
+      matched = entityMorph[`${r}|${parsed.form}|${parsed.role}`];
+      if (!matched && parsed.ambiguousVoice) {
+        const altRole: MorphFactSlot = parsed.role === 'passive_participle' ? 'active_participle' : 'passive_participle';
+        matched = entityMorph[`${r}|${parsed.form}|${altRole}`];
+      }
+      if (matched) break;
+    }
+    if (matched && matched.holds) {
+      return {
+        status: 'PROVEN_YES',
+        value: 'YES',
+        answer: `Yes — ${matched.entityDisplay} is ${matched.generatedArabic} (derived via ${matched.lawId}: ${matched.provenance}, step #${matched.step}).`,
+        arabicAnswer: `نعم، ${matched.generatedClauseAr} (توليد صرفي حيّ من الجذر «${matched.root}» · الوزن ${matched.form} · ${matched.provenance}).`,
+        proofSteps: [
+          `Premise #${matched.step}: "${matched.premise}"`,
+          `Morphological Law [${matched.lawId}]: ${matched.provenance} → FST generated «${matched.generatedClauseAr}»`,
+        ],
+        proofHash: await seal({ status: 'PROVEN_YES', entity: eKey, root: matched.root, form: matched.form, slot: matched.slot, generated: matched.generatedArabic }),
+      };
+    }
+    return {
+      status: 'INSUFFICIENT_EVIDENCE',
+      answer: `Insufficient evidence that ${parsed.entity} has morphological state "${parsed.rawParticiple}" (${parsed.root}|${parsed.form}).`,
+      arabicAnswer: `لا توجد أدلّة كافية لإثبات «${parsed.entity} ${parsed.rawParticiple}» (الجذر «${parsed.root}» · الوزن ${parsed.form}).`,
+      proofSteps: [`No proven morphological fact for (${eKey}, ${parsed.root}|${parsed.form}|${parsed.role}).`],
+      proofHash: await seal({ status: 'INSUFFICIENT_EVIDENCE', entity: eKey, root: parsed.root, form: parsed.form, role: parsed.role }),
+    };
+  }
+
+  // 14. UNIVERSAL MORPHOLOGICAL VERB QUERY (Any unseen Arabic verb: "هل ضحك زيد؟", "هل تعلّم الطالب؟", "هل انكسر الزجاج؟")
+  if (parsed.kind === 'YES_NO_MORPH_VERB') {
+    const eKey = resolveKnownEntityKey(parsed.entity, state);
+    const entityMorph = state.morphFacts?.[eKey] ?? {};
+    const activeFact = entityMorph[`${parsed.root}|${parsed.form}|verb_active`];
+    const passiveFact = entityMorph[`${parsed.root}|${parsed.form}|verb_passive`];
+    const candidate = activeFact ?? passiveFact;
+    const patientMatches =
+      !parsed.patient ||
+      (candidate?.relatedEntityKey !== undefined &&
+        candidate.relatedEntityKey === resolveKnownEntityKey(parsed.patient, state));
+
+    if (candidate && patientMatches) {
+      return {
+        status: candidate.holds ? 'PROVEN_YES' : 'PROVEN_NO',
+        value: candidate.holds ? 'YES' : 'NO',
+        answer: candidate.holds
+          ? `Yes — ${candidate.generatedClauseAr} (${candidate.lawId}: ${candidate.provenance}, step #${candidate.step}).`
+          : `No — ${candidate.generatedClauseAr} (negated at step #${candidate.step}).`,
+        arabicAnswer: candidate.holds
+          ? `نعم، ${candidate.generatedClauseAr} (${candidate.provenance}).`
+          : `لا، ${candidate.generatedClauseAr}.`,
+        proofSteps: [
+          `Premise #${candidate.step}: "${candidate.premise}"`,
+          `Morphological Algebra [${candidate.lawId}]: ${candidate.provenance} → FST «${candidate.generatedClauseAr}»`,
+        ],
+        proofHash: await seal({ status: candidate.holds ? 'PROVEN_YES' : 'PROVEN_NO', entity: eKey, root: candidate.root, form: candidate.form, generated: candidate.generatedArabic }),
+      };
+    }
+    return {
+      status: 'INSUFFICIENT_EVIDENCE',
+      answer: `Insufficient evidence for "${parsed.rawVerb} ${parsed.entity}" (${parsed.root}|${parsed.form}) — strictly one-way morphological guard.`,
+      arabicAnswer: `لا توجد أدلّة كافية لإثبات «${parsed.rawVerb} ${parsed.entity}» (يمتنع الميزان عن الاستنتاج العكسي أو التخمين).`,
+      proofSteps: [`No proven morphological verb (${parsed.root}|${parsed.form}) for ${eKey}.`],
+      proofHash: await seal({ status: 'INSUFFICIENT_EVIDENCE', entity: eKey, root: parsed.root, form: parsed.form }),
+    };
+  }
+
+  // 15. WHO_MORPH_AGENT ("من الكاسر؟", "من كاتب الرسالة؟", "من فتح الباب؟", "من نظّف الغرفة؟")
+  //     STRICT ONE-WAY GUARD: Form V / VII medio-passive events (`انفتح الباب`, `انكسر الزجاج`, `تنظّفت الغرفة`)
+  //     NEVER populate an external agent, so asking "من فتح الباب؟" MUST return INSUFFICIENT_EVIDENCE!
+  if (parsed.kind === 'WHO_MORPH_AGENT') {
+    const targetPatientKey = parsed.patient ? resolveKnownEntityKey(parsed.patient, state) : undefined;
+    const candidateRoots = [parsed.root, ...(parsed.alternateRoots ?? [])];
+    const allowedForms: VerbFormId[] = parsed.verbMode
+      ? parsed.form === 'I'
+        ? ['I', 'II', 'IV']
+        : [parsed.form]
+      : [parsed.form];
+    const matches: MorphFactRecord[] = [];
+    for (const perEntity of Object.values(state.morphFacts ?? {})) {
+      let f: MorphFactRecord | undefined;
+      for (const r of candidateRoots) {
+        for (const formCand of allowedForms) {
+          f = perEntity[`${r}|${formCand}|active_participle`];
+          if (f && f.holds) break;
+        }
+        if (f && f.holds) break;
+      }
+      if (!f || !f.holds) continue;
+      if (targetPatientKey && f.relatedEntityKey !== targetPatientKey) continue;
+      matches.push(f);
+    }
+    if (matches.length === 1) {
+      const m = matches[0];
+      const arAgent = toArabicEntitySurface(m.entityDisplay, state.entityDisplays);
+      const enAgent = toEnglishEntitySurface(m.entityDisplay);
+      const verbEntry = lookupBilingualVerbByRoot(m.root);
+      const enPastVerb = verbEntry?.egressPast ?? parsed.rawParticiple;
+      const enPatient = parsed.patient
+        ? toEnglishEntitySurface(m.relatedEntityDisplay ?? parsed.patient)
+        : undefined;
+      return {
+        status: 'PROVEN_VALUE',
+        value: queryIsEn ? enAgent : m.entityDisplay,
+        answer: queryIsEn
+          ? enPatient
+            ? `${enAgent} ${enPastVerb} ${enPatient}.`
+            : `${enAgent} did.`
+          : `${m.entityDisplay} — ${m.generatedClauseAr} (${m.provenance}, step #${m.step}).`,
+        arabicAnswer: `${arAgent} — (${m.generatedClauseAr} · الجذر «${m.root}»).`,
+        proofSteps: [
+          `Premise #${m.step}: "${m.premise}"`,
+          `Morphological Agent Resolution [${m.lawId}]: ${m.generatedClauseAr}`,
+        ],
+        proofHash: await seal({ status: 'PROVEN_VALUE', agent: m.entityKey, root: m.root, form: m.form }),
+      };
+    }
+    if (matches.length > 1) {
+      const cands = queryIsEn
+        ? matches.map((m) => toEnglishEntitySurface(m.entityDisplay))
+        : matches.map((m) => m.entityDisplay);
+      const arCands = matches.map((m) => toArabicEntitySurface(m.entityDisplay, state.entityDisplays));
+      const arPart = /[A-Za-z]/.test(parsed.rawParticiple)
+        ? (synthesizeMorphWord(parsed.root, parsed.form === 'II' || parsed.form === 'IV' ? parsed.form : 'I', 'verb_active', 'M') ?? parsed.rawParticiple).replace(/[\u064B-\u065F\u0670]/g, '')
+        : parsed.rawParticiple;
+      return {
+        status: 'AMBIGUOUS_TIE',
+        competingCandidates: cands,
+        answer: `Multiple agents satisfy ${parsed.rawParticiple}: ${cands.join(', ')}.`,
+        arabicAnswer: `يوجد أكثر من فاعل ينطبق عليه «${arPart}»: ${arCands.join('، ')}.`,
+        proofSteps: matches.map((m) => `Candidate: ${m.generatedClauseAr} (#${m.step})`),
+        proofHash: await seal({ status: 'AMBIGUOUS_TIE', candidates: cands }),
+      };
+    }
+    const enVerb = lookupBilingualVerbByRoot(parsed.root)?.egressPast ?? parsed.rawParticiple;
+    const enPat = parsed.patient ? toEnglishEntitySurface(parsed.patient) : undefined;
+    const arVerbFallback = /[A-Za-z]/.test(parsed.rawParticiple)
+      ? (synthesizeMorphWord(parsed.root, parsed.form === 'II' || parsed.form === 'IV' ? parsed.form : 'I', 'verb_active', 'M') ?? parsed.rawParticiple).replace(/[\u064B-\u065F\u0670]/g, '')
+      : parsed.rawParticiple;
+    const arPatFallback = parsed.patient
+      ? toArabicEntitySurface(parsed.patient, state.entityDisplays)
+      : undefined;
+    return {
+      status: 'INSUFFICIENT_EVIDENCE',
+      answer: queryIsEn
+        ? `Insufficient evidence to determine who ${enVerb}${enPat ? ` ${enPat}` : ''} (strict one-way guard: refusing to infer an unstated agent).`
+        : `Insufficient evidence to identify an external agent for "${parsed.rawParticiple}${parsed.patient ? ` ${parsed.patient}` : ''}" (strict one-way guard: refusing to infer an unstated agent).`,
+      arabicAnswer: `لا توجد أدلّة كافية لتحديد الفاعل لـ«${arVerbFallback}${arPatFallback ? ` ${arPatFallback}` : ''}» (يمتنع الميزان عن افتراض فاعل غير مذكور).`,
+      proofSteps: [`No external agent record for ${parsed.root}|${allowedForms.join('/')}.`],
+      proofHash: await seal({ status: 'INSUFFICIENT_EVIDENCE', root: parsed.root, form: parsed.form }),
+    };
+  }
+
+  // 15B. FORM X DESIDERATIVE GOAL LEDGER QUERIES (`YES_NO_GOAL_SEEK` & `WHAT_SEEKS`)
+  if (parsed.kind === 'YES_NO_GOAL_SEEK') {
+    const aKey = resolveKnownEntityKey(parsed.agent, state);
+    const targetKey = parsed.targetEntity ? resolveKnownEntityKey(parsed.targetEntity, state) : undefined;
+    const agentGoals = Object.values(state.goals?.[aKey] ?? {});
+    const match = agentGoals.find((g) => {
+      if (parsed.root && g.root !== parsed.root) return false;
+      if (parsed.dimension && g.dimension !== parsed.dimension) return false;
+      if (targetKey && g.targetEntityKey !== targetKey) return false;
+      return true;
+    });
+    if (match) {
+      return {
+        status: 'PROVEN_YES',
+        value: 'YES',
+        answer: `Yes — ${match.agentDisplay} seeks ${match.targetStateLabelEn}${match.targetEntityDisplay ? ` (${match.targetEntityDisplay})` : ''} [Form X goal ledger, achieved state NOT asserted].`,
+        arabicAnswer: `نعم، يسعى «${match.agentDisplay}» إلى «${match.targetStateLabelAr}»${match.targetEntityDisplay ? ` (${match.targetEntityDisplay})` : ''} (سجلّ طلب الوزن X — دون إثبات تحقق النتيجة).`,
+        proofSteps: [
+          `Premise #${match.step}: "${match.premise}"`,
+          `Goal Ledger [WAZN_X_DESIDERATIVE_SEEK]: ${match.provenance}`,
+        ],
+        proofHash: await seal({ status: 'PROVEN_YES', agent: aKey, root: match.root, dimension: match.dimension, target: match.targetEntityKey }),
+      };
+    }
+    return {
+      status: 'INSUFFICIENT_EVIDENCE',
+      answer: `No recorded Form X desiderative goal for ${parsed.agent}.`,
+      arabicAnswer: `لا يوجد طلب مُسجّل في سجلّ الأهداف لـ«${parsed.agent}».`,
+      proofSteps: [`No matching goal entry in state.goals[${aKey}].`],
+      proofHash: await seal({ status: 'INSUFFICIENT_EVIDENCE', agent: aKey, root: parsed.root, dimension: parsed.dimension, target: targetKey }),
+    };
+  }
+
+  if (parsed.kind === 'WHAT_SEEKS') {
+    const aKey = resolveKnownEntityKey(parsed.agent, state);
+    const aDisp = getDisplay(state, aKey, parsed.agent);
+    const agentGoals = Object.values(state.goals?.[aKey] ?? {});
+    if (agentGoals.length > 0) {
+      const first = agentGoals[0];
+      const labelsAr = agentGoals.map(
+        (g) => `${g.targetStateLabelAr}${g.targetEntityDisplay ? ` (${g.targetEntityDisplay})` : ''}`
+      );
+      const labelsEn = agentGoals.map(
+        (g) => `${g.targetStateLabelEn}${g.targetEntityDisplay ? ` (${g.targetEntityDisplay})` : ''}`
+      );
+      return {
+        status: 'PROVEN_VALUE',
+        value: first.targetEntityDisplay ?? first.targetStateLabelAr,
+        answer: `${aDisp} seeks: ${labelsEn.join(', ')} (goal ledger only — achieved state not asserted).`,
+        arabicAnswer: `يطلب «${aDisp}»: ${labelsAr.join('، ')} (سجلّ طلب الوزن X فقط).`,
+        proofSteps: agentGoals.map((g) => `Goal #${g.step}: ${g.provenance}`),
+        proofHash: await seal({ status: 'PROVEN_VALUE', agent: aKey, goals: labelsAr }),
+      };
+    }
+    return {
+      status: 'INSUFFICIENT_EVIDENCE',
+      answer: `No desiderative goals recorded for ${aDisp}.`,
+      arabicAnswer: `لا توجد أهداف أو مطالب مُسجّلة لـ«${aDisp}».`,
+      proofSteps: [`No entries in state.goals[${aKey}].`],
+      proofHash: await seal({ status: 'INSUFFICIENT_EVIDENCE', agent: aKey }),
+    };
+  }
+
+  // 16. WHAT_STATE ("ما حالة الزجاج؟", "ما حالة الرسالة؟") — Synthesizes ALL FST morphological & physical states!
+  if (parsed.kind === 'WHAT_STATE') {
+    const eKey = resolveKnownEntityKey(parsed.entity, state);
+    const eDisp = getDisplay(state, eKey, parsed.entity);
+    const physStates = Object.values(state.states[eKey] ?? {});
+    const morphStates = Object.values(state.morphFacts?.[eKey] ?? {}).filter(
+      (m) => m.holds && (m.slot === 'passive_participle' || m.slot === 'active_participle')
+    );
+    const partsAr: string[] = [];
+    const partsEn: string[] = [];
+    const steps: string[] = [];
+    for (const m of morphStates) {
+      partsAr.push(m.generatedArabic);
+      partsEn.push(`${m.generatedArabic} (${m.root}|${m.form})`);
+      steps.push(`FST State [${m.lawId}]: ${m.generatedClauseAr} (#${m.step})`);
+    }
+    for (const p of physStates) {
+      if (!partsAr.includes(p.labelAr)) {
+        partsAr.push(p.labelAr);
+        partsEn.push(`${p.labelEn} (${p.labelAr})`);
+        steps.push(`Physical State: ${p.entityDisplay}.${p.dimension} = ${p.labelEn} (#${p.step})`);
+      }
+    }
+    if (partsAr.length > 0) {
+      const valueAr = partsAr.join('، ');
+      return {
+        status: 'PROVEN_VALUE',
+        value: partsAr[0],
+        answer: `${eDisp}: ${partsEn.join(', ')}.`,
+        arabicAnswer: `${eDisp} ${valueAr}.`,
+        proofSteps: steps,
+        proofHash: await seal({ status: 'PROVEN_VALUE', entity: eKey, states: partsAr }),
+      };
+    }
+    return {
+      status: 'INSUFFICIENT_EVIDENCE',
+      answer: `No recorded physical or morphological state for ${eDisp}.`,
+      arabicAnswer: `لا توجد حالة مسجّلة لـ«${eDisp}».`,
+      proofSteps: [`No state facts for ${eKey}.`],
+      proofHash: await seal({ status: 'INSUFFICIENT_EVIDENCE', entity: eKey }),
+    };
+  }
+
   return {
     status: 'NOT_MATCHED',
     answer: '',
@@ -2975,6 +4604,134 @@ export async function querySituationState(
     proofSteps: [],
     proofHash: await seal({ status: 'NOT_MATCHED' }),
   };
+}
+
+/**
+ * Mirrors a classical vocalized Arabic clause that was verified by `verifier.ts`
+ * (e.g. `كَتَبَ الطَّالِبُ الدَّرْسَ`) directly into `SituationWorldState` via the
+ * Universal Morphological Processing & Generation Algebra (Laws M1–M5), so follow-up
+ * morphological queries (`هل الدرس مكتوب؟`, `من كاتب الدرس؟`) work seamlessly!
+ */
+export async function recordVerifiedClauseMorphology(
+  params: {
+    root: string;
+    form: VerbFormId;
+    agentDisplay: string;
+    patientDisplay?: string;
+    premise: string;
+  },
+  state: SituationWorldState
+): Promise<SituationWorldState> {
+  const next = cloneState(state);
+  next.stepCounter += 1;
+  const step = next.stepCounter;
+  const agentKey = resolveKnownEntityKey(params.agentDisplay, next);
+  recordDisplay(next, agentKey, params.agentDisplay);
+  const agentDisp = getDisplay(next, agentKey);
+  const patKey = params.patientDisplay ? resolveKnownEntityKey(params.patientDisplay, next) : undefined;
+  if (patKey && params.patientDisplay) recordDisplay(next, patKey, params.patientDisplay);
+  const patDisp = patKey ? getDisplay(next, patKey, params.patientDisplay) : undefined;
+  const proofHash = await sha256Hex(
+    canonicalStringify({ kind: 'VERIFIED_CLAUSE_MORPH', root: params.root, form: params.form, agentKey, patKey })
+  );
+
+  const derived = deriveMorphologicalEntailments({
+    root: params.root,
+    form: params.form,
+    agentKey,
+    agentDisplay: agentDisp,
+    patientKey: patKey,
+    patientDisplay: patDisp,
+    negated: false,
+  });
+
+  for (const d of derived) {
+    if (!next.morphFacts[d.entityKey]) next.morphFacts[d.entityKey] = {};
+    next.morphFacts[d.entityKey][`${d.root}|${d.form}|${d.slot}`] = {
+      entityKey: d.entityKey,
+      entityDisplay: d.entityDisplay,
+      root: d.root,
+      form: d.form,
+      slot: d.slot,
+      holds: true,
+      generatedArabic: d.generatedArabic,
+      generatedClauseAr: d.generatedClauseAr,
+      lawId: d.lawId,
+      provenance: d.provenance,
+      relatedEntityKey: d.relatedEntityKey,
+      relatedEntityDisplay: d.relatedEntityDisplay,
+      step,
+      premise: params.premise,
+      proofHash,
+    };
+  }
+
+  const causalTransitions = evaluateWaznCausalTransition({
+    root: params.root,
+    form: params.form,
+    agentKey,
+    agentDisplay: agentDisp,
+    patientKey: patKey,
+    patientDisplay: patDisp,
+    negated: false,
+  });
+
+  for (const tr of causalTransitions) {
+    if (tr.kind === 'STATE_TRANSITION') {
+      setEntityState(
+        next,
+        tr.entityKey,
+        tr.entityDisplay,
+        tr.dimension,
+        tr.value,
+        step,
+        params.premise,
+        proofHash,
+        tr.labelAr,
+        tr.labelEn
+      );
+    } else if (tr.kind === 'EPISTEMIC_TRANSITION') {
+      if (!next.epistemic[tr.knowerKey]) next.epistemic[tr.knowerKey] = {};
+      next.epistemic[tr.knowerKey][tr.topicKey] = {
+        agentKey: tr.knowerKey,
+        agentDisplay: tr.knowerDisplay,
+        topicKey: tr.topicKey,
+        topicDisplay: tr.topicDisplay,
+        knows: tr.knows,
+        step,
+        premise: params.premise,
+        proofHash,
+      };
+    } else if (tr.kind === 'GOAL_SEEK') {
+      if (!next.goals[tr.agentKey]) next.goals[tr.agentKey] = {};
+      const goalKey = `${tr.dimension}|${tr.targetEntityKey ?? '*'}`;
+      next.goals[tr.agentKey][goalKey] = {
+        agentKey: tr.agentKey,
+        agentDisplay: tr.agentDisplay,
+        root: tr.root,
+        form: 'X',
+        domain: tr.domain,
+        dimension: tr.dimension,
+        targetPolarity: tr.targetPolarity,
+        targetStateLabelAr: tr.targetStateLabelAr,
+        targetStateLabelEn: tr.targetStateLabelEn,
+        targetEntityKey: tr.targetEntityKey,
+        targetEntityDisplay: tr.targetEntityDisplay,
+        provenance: tr.provenance,
+        step,
+        premise: params.premise,
+        proofHash,
+      };
+    }
+  }
+  next.eventLog.push({
+    step,
+    kind: 'verified_morph_mirror',
+    premise: params.premise,
+    summary: `mirror(${params.root}|${params.form}, ${agentDisp}${patDisp ? `, ${patDisp}` : ''})`,
+    proofHash,
+  });
+  return next;
 }
 
 // ============================================================================
@@ -2991,7 +4748,13 @@ export interface SituationBenchmarkCase {
     | 'COMPARATIVE_CYCLE_HALT'
     | 'PARTIAL_ORDER_REFUSAL'
     | 'PARTITION_CONSERVATION'
-    | 'BIGINT_INVENTORY_LEDGER';
+    | 'BIGINT_INVENTORY_LEDGER'
+    | 'V7_CAUSAL_ENTAILMENT'
+    | 'V7_FRAMES_AND_HYPONYMS'
+    | 'MORPH_ALGEBRA_UNSEEN_ROOTS'
+    | 'FST_GENERATION_GENDER_RECIPROCAL'
+    | 'WEAK_ROOT_FST_ROUNDTRIP'
+    | 'VALENCE_FORM_I_VS_II_DISAMBIGUATION';
   title: string;
   llmFailureMode: string;
   passed: boolean;
@@ -3259,6 +5022,210 @@ export async function runSituationBenchmarkSuite(): Promise<SituationBenchmarkRe
     });
   }
 
+  // Case 9: v7 Causal & Presupposition Entailment + One-Way Converse & Negation Soundness
+  {
+    const t0 = performance.now();
+    const { state } = await runStory([
+      'سرّ علي موسى',
+      'أغضب خالد زيداً',
+      'حلم طارق',
+      'أكل موسى التفاحة',
+      'تمرّن سالم',
+      'لم يفز عمر',
+    ]);
+    const qJoy = await querySituationState('هل فرح موسى؟', state);
+    const qAnger = await querySituationState('هل غضب زيد؟', state);
+    const qSleep = await querySituationState('هل طارق نائم؟', state);
+    const qChew = await querySituationState('هل مضغ موسى؟', state);
+    const qConverse = await querySituationState('هل برع سالم؟', state);
+    const qNegBlock = await querySituationState('هل تنافس عمر؟', state);
+    const passed =
+      qJoy.status === 'PROVEN_YES' &&
+      qAnger.status === 'PROVEN_YES' &&
+      qSleep.status === 'PROVEN_YES' &&
+      qChew.status === 'PROVEN_YES' &&
+      qConverse.status === 'INSUFFICIENT_EVIDENCE' &&
+      qNegBlock.status === 'INSUFFICIENT_EVIDENCE';
+    cases.push({
+      id: 'SIT-09',
+      category: 'V7_CAUSAL_ENTAILMENT',
+      title: 'v7 Causal/Presupposition Entailments + Converse & Negation Soundness',
+      llmFailureMode: 'LLMs conflate cause with converse ("practiced => excelled") or leak entailments past negation.',
+      passed,
+      output: `Joy=YES | Anger=YES | Dream⇒Asleep=YES | Chew=YES | Converse=${qConverse.status} | NegBlock=${qNegBlock.status}`,
+      durationMs: Number((performance.now() - t0).toFixed(2)),
+      proofHash: qJoy.proofHash,
+    });
+  }
+
+  // Case 10: Complete 30-Class v7 Frames (create/send/perceive) + Hyponym Location Inheritance
+  {
+    const t0 = performance.now();
+    const { state } = await runStory([
+      'بنى موسى الصندوق',
+      'أرسل موسى الصندوق إلى علي',
+      'شاهد علي الصندوق',
+      'دخل موسى المسجد',
+      'مات زيد',
+    ]);
+    const qWho = await querySituationState('من يملك الصندوق؟', state);
+    const qLook = await querySituationState('هل نظر علي؟', state);
+    const qWorship = await querySituationState('هل موسى في مكان عبادة؟', state);
+    const qPigeon = await querySituationState('هل الحمامة حيوان؟', state);
+    const deadCreate = await applySituationStatement('صنع زيد كرسياً', state);
+    const passed =
+      qWho.status === 'PROVEN_VALUE' &&
+      qWho.value === 'علي' &&
+      qLook.status === 'PROVEN_YES' &&
+      qWorship.status === 'PROVEN_YES' &&
+      qPigeon.status === 'PROVEN_YES' &&
+      deadCreate.status === 'CONTRADICTION_HALT';
+    cases.push({
+      id: 'SIT-10',
+      category: 'V7_FRAMES_AND_HYPONYMS',
+      title: '30-Class v7 Frames (create/send/perceive) & Hyponym Location Inheritance',
+      llmFailureMode: 'LLMs fail to combine object creation, sending transfers, perceptual entailments, and type hierarchies.',
+      passed,
+      output: `Owner=${qWho.value} | شاهد⇒نظر=${qLook.status} | مسجد⊆مكان عبادة=${qWorship.status} | DeadCreate=${deadCreate.status}`,
+      durationMs: Number((performance.now() - t0).toFixed(2)),
+      proofHash: qWorship.proofHash,
+    });
+  }
+
+  // Case 11: Universal Root-Pattern Algebra on Unseen Arabic Roots (Laws M1-M3 + Converse/Negation Guards)
+  {
+    const t0 = performance.now();
+    const { state } = await runStory([
+      'أضحك علي زيداً',
+      'علّم المعلم الطالب',
+      'كسر خالد الزجاج',
+      'لم يرسم طارق اللوحة',
+      'ضحك سالم',
+    ]);
+    const qLaugh = await querySituationState('هل ضحك زيد؟', state);
+    const qLaughPart = await querySituationState('هل زيد ضاحك؟', state);
+    const qLearn = await querySituationState('هل تعلّم الطالب؟', state);
+    const qBroken = await querySituationState('هل الزجاج مكسور؟', state);
+    const qBrokeVII = await querySituationState('هل انكسر الزجاج؟', state);
+    const qNegPaint = await querySituationState('هل اللوحة مرسومة؟', state);
+    const qConverse = await querySituationState('هل أضحك علي سالماً؟', state);
+    const passed =
+      qLaugh.status === 'PROVEN_YES' &&
+      qLaughPart.status === 'PROVEN_YES' &&
+      qLearn.status === 'PROVEN_YES' &&
+      qBroken.status === 'PROVEN_YES' &&
+      qBrokeVII.status === 'PROVEN_YES' &&
+      qNegPaint.status === 'INSUFFICIENT_EVIDENCE' &&
+      qConverse.status === 'INSUFFICIENT_EVIDENCE';
+    cases.push({
+      id: 'SIT-11',
+      category: 'MORPH_ALGEBRA_UNSEEN_ROOTS',
+      title: 'Universal Root×Wazn Processing Algebra (M1–M3 on Unseen Verbs + Soundness Guards)',
+      llmFailureMode: 'Static lookup systems fail on unseen roots while LLMs hallucinate converses and negated states.',
+      passed,
+      output: `أضحك⇒ضحك=${qLaugh.status} | علّم⇒تعلّم=${qLearn.status} | كسر⇒مكسور/انكسر=${qBroken.status}/${qBrokeVII.status} | Neg=${qNegPaint.status}`,
+      durationMs: Number((performance.now() - t0).toFixed(2)),
+      proofHash: qBroken.proofHash,
+    });
+  }
+
+  // Case 12: Live FST Morphological Generation (Gender Agreement + Who-Agent + Reciprocal Form VI)
+  {
+    const t0 = performance.now();
+    const { state } = await runStory([
+      'كتب علي الرسالة',
+      'نظّف سالم الغرفة',
+      'تقاتل خالد مع زيد',
+    ]);
+    const qLetterState = await querySituationState('ما حالة الرسالة؟', state);
+    const qRoomClean = await querySituationState('هل الغرفة منظّفة؟', state);
+    const qWriter = await querySituationState('من كاتب الرسالة؟', state);
+    const qRecip = await querySituationState('هل تقاتل زيد؟', state);
+    const passed =
+      qLetterState.status === 'PROVEN_VALUE' &&
+      qLetterState.value === 'مَكْتُوبَةٌ' &&
+      qRoomClean.status === 'PROVEN_YES' &&
+      qWriter.status === 'PROVEN_VALUE' &&
+      qWriter.value === 'علي' &&
+      qRecip.status === 'PROVEN_YES';
+    cases.push({
+      id: 'SIT-12',
+      category: 'FST_GENERATION_GENDER_RECIPROCAL',
+      title: 'Live Bidirectional FST Synthesis (Gender-Agreed Participles + Form VI Reciprocal Symmetry)',
+      llmFailureMode: 'Template engines cannot synthesize gender-agreed vocalized participles from unseen roots.',
+      passed,
+      output: `FST(الرسالة)=${qLetterState.value} | من الكاتب=${qWriter.value} | الغرفة منظفة=${qRoomClean.status} | تقاتل(زيد)=${qRecip.status}`,
+      durationMs: Number((performance.now() - t0).toFixed(2)),
+      proofHash: qLetterState.proofHash,
+    });
+  }
+
+  // Case 13: FST Round-Trip Weak/Doubled/Assimilated Roots (Hollow باع, Defective بنى, Doubled مدّ, Negated Jussive لم يرم)
+  {
+    const t0 = performance.now();
+    const { state } = await runStory([
+      'باع خالد السيارة',
+      'بنى المهندس البيت',
+      'مدّ العامل الحبل',
+      'لم يرم زيد الكرة',
+    ]);
+    const qCarSold = await querySituationState('هل السيارة مبيعة؟', state);
+    const qSeller = await querySituationState('من بائع السيارة؟', state);
+    const qHouseBuilt = await querySituationState('هل البيت مبني؟', state);
+    const qRopeStretched = await querySituationState('هل الحبل ممدود؟', state);
+    const qBallNotThrown = await querySituationState('هل الكرة مرمية؟', state);
+    const passed =
+      qCarSold.status === 'PROVEN_YES' &&
+      qSeller.status === 'PROVEN_VALUE' &&
+      qSeller.value === 'خالد' &&
+      qHouseBuilt.status === 'PROVEN_YES' &&
+      qRopeStretched.status === 'PROVEN_YES' &&
+      qBallNotThrown.status === 'INSUFFICIENT_EVIDENCE';
+    cases.push({
+      id: 'SIT-13',
+      category: 'WEAK_ROOT_FST_ROUNDTRIP',
+      title: 'FST Round-Trip Weak & Doubled Roots (Hollow/Defective/Doubled + Jussive Negation)',
+      llmFailureMode: 'Naive Arabic stemmers corrupt weak radicals (باع→ب-ا-ع) or fail on jussive weak drops (لم يرم).',
+      passed,
+      output: `باع⇒مبيعة=${qCarSold.status} | بائع=${qSeller.value} | بنى⇒مبني=${qHouseBuilt.status} | مدّ⇒ممدود=${qRopeStretched.status} | لم يرم=${qBallNotThrown.status}`,
+      durationMs: Number((performance.now() - t0).toFixed(2)),
+      proofHash: qCarSold.proofHash,
+    });
+  }
+
+  // Case 14: Deterministic Valence & Semantic-Type Disambiguation (Unvoweled Form I vs. Form II without shadda!)
+  {
+    const t0 = performance.now();
+    const { state } = await runStory([
+      'علم المعلم الطالب الدرس',
+      'علم زيد الخبر',
+      'نظف العامل الغرفة',
+    ]);
+    const qLearned = await querySituationState('هل تعلّم الطالب؟', state);
+    const qLearnerState = await querySituationState('هل الطالب متعلّم؟', state);
+    const qStudentKnowsLesson = await querySituationState('هل يعرف الطالب الدرس؟', state);
+    const qZaidKnowsNews = await querySituationState('هل يعرف زيد الخبر؟', state);
+    const qNewsNotLearner = await querySituationState('هل تعلّم الخبر؟', state);
+    const qRoomClean = await querySituationState('هل الغرفة منظّفة؟', state);
+    const passed =
+      qLearned.status === 'PROVEN_YES' &&
+      qLearnerState.status === 'PROVEN_YES' &&
+      qStudentKnowsLesson.status === 'PROVEN_YES' &&
+      qZaidKnowsNews.status === 'PROVEN_YES' &&
+      qNewsNotLearner.status === 'INSUFFICIENT_EVIDENCE' &&
+      qRoomClean.status === 'PROVEN_YES';
+    cases.push({
+      id: 'SIT-14',
+      category: 'VALENCE_FORM_I_VS_II_DISAMBIGUATION',
+      title: 'Deterministic Valence Disambiguation (Unvoweled Form I vs. Form II Without Shadda)',
+      llmFailureMode: 'Unvoweled علم collapses Form I (knew) and Form II (taught); valence + types eliminate ambiguity without guessing.',
+      passed,
+      output: `علم(3-arg)⇒تعلّم=${qLearned.status}/يعرف=${qStudentKnowsLesson.status} | علم(2-arg)⇒يعرف=${qZaidKnowsNews.status}/¬تعلّم=${qNewsNotLearner.status} | نظف⇒منظّفة=${qRoomClean.status}`,
+      durationMs: Number((performance.now() - t0).toFixed(2)),
+      proofHash: qLearned.proofHash,
+    });
+  }
+
   const passedCases = cases.filter((c) => c.passed).length;
   const totalDurationMs = Number((performance.now() - suiteStart).toFixed(2));
   const bundleSha256 = await sha256Hex(
@@ -3278,4 +5245,26 @@ export async function runSituationBenchmarkSuite(): Promise<SituationBenchmarkRe
     bundleSha256,
     cases,
   };
+}
+
+/**
+ * Deterministically splits Arabic coordinated situation clauses such as
+ * `انفتح الباب وانكسر الزجاج` or `دخل زيد المطبخ وخرج علي من الغرفة`
+ * into atomic clauses ONLY when every non-final piece satisfies `isSituationStatement`
+ * and the final piece satisfies `isSituationStatement || isSituationQuery`.
+ */
+export function splitCoordinatedSituationClauses(clause: string): string[] {
+  const trimmed = clause.trim();
+  if (!trimmed || trimmed.startsWith('/')) return [trimmed].filter(Boolean);
+  const rawParts = trimmed
+    .split(/\s+(?:و(?=\S)|ثم\s+|ف(?=(?:ان|اِن|ت|است|اِسْت)))/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (rawParts.length < 2) return [trimmed];
+  const allValid = rawParts.every((part, idx) =>
+    idx < rawParts.length - 1
+      ? isSituationStatement(part)
+      : isSituationStatement(part) || isSituationQuery(part)
+  );
+  return allValid ? rawParts : [trimmed];
 }

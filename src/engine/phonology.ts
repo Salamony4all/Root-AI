@@ -7,6 +7,11 @@ export type MorphSlot =
   | 'past_active_3fs'
   | 'past_active_3md'
   | 'past_active_3mp'
+  | 'past_active_1sg'
+  | 'past_active_2ms'
+  | 'past_active_2fs'
+  | 'past_active_1pl'
+  | 'past_active_3fp'
   | 'past_passive_3ms'
   | 'past_passive_3fs'
   | 'present_active_3ms'
@@ -17,11 +22,37 @@ export type MorphSlot =
   | 'present_active_3mp'
   | 'present_passive_3ms'
   | 'present_passive_3fs'
+  | 'imperative_2ms'
+  | 'imperative_2fs'
   | 'active_participle'
   | 'passive_participle'
   | 'masdar'
   | 'noun_template'
   | 'broken_plural';
+
+/**
+ * Orthogonal phonological trait vector for ANY triliteral Classical Arabic root.
+ * Eliminates scalar-class collisions on double-weak (`اللفيف المفروق والمقرون`)
+ * and combined hamzated+weak roots (`أ-ت-ي`, `ج-ي-أ`, `ر-أ-ي`) by decomposing
+ * weak-radical and hamza traits independently across ordered rewrite stages.
+ */
+export interface RootPhonologyTraits {
+  primaryClass: RootClass;
+  isAssimilatedWaw: boolean;
+  isHollow: boolean;
+  isDefective: boolean;
+  isDoubled: boolean;
+  /** C1 === 'و' && C3 weak (لفيف مفروق: و-ف-ي، و-ق-ي، و-ع-ي، و-ل-ي) */
+  isLafifMafruq: boolean;
+  /** C2 weak && C3 weak && C2 !== C3 (لفيف مقرون: ر-و-ي، ط-و-ي، ش-و-ي) */
+  isLafifMaqrun: boolean;
+  hamzaInitial: boolean;
+  hamzaMedial: boolean;
+  hamzaFinal: boolean;
+  isHamzated: boolean;
+  /** Combined hamzated + weak root (e.g., أ-ت-ي، ج-ي-أ، ر-أ-ي) */
+  isCombinedHamzaWeak: boolean;
+}
 
 export interface PhonologyRuleTrace {
   ruleId: string;
@@ -36,6 +67,7 @@ export interface PhonologyRewriteResult {
   underlying: string;
   surface: string;
   rootClass: RootClass;
+  traits?: RootPhonologyTraits;
   rulesApplied: PhonologyRuleTrace[];
 }
 
@@ -45,20 +77,58 @@ export interface PhonologyContext {
 }
 
 const WEAK_LETTERS = new Set(['و', 'ي', 'ى']);
+const HAMZA_LETTERS = new Set(['أ', 'إ', 'ؤ', 'ئ', 'ء', 'آ']);
 const FORM8_EMPHATICS = new Set(['ص', 'ض', 'ط', 'ظ']);
 const FORM8_VOICED_DENTALS = new Set(['د', 'ذ', 'ز']);
 
+/** Classical Arabic hamza-initial verbs whose Form I imperative elides C1 hamza (`أ-ك-ل → كُلْ`, `أ-خ-ذ → خُذْ`, `أ-م-ر → مُرْ`) */
+const HAMZA_IMPERATIVE_ELISION_ROOTS = new Set(['أ-ك-ل', 'أ-خ-ذ', 'أ-م-ر']);
+
 /**
- * Classifies any triliteral Arabic root (C1, C2, C3) into its classical
- * morphological-phonological root class.
+ * Classifies any triliteral Arabic root (C1, C2, C3) into its backward-compatible
+ * primary morphological-phonological root class.
  */
 export function classifyRoot(radicals: [string, string, string]): RootClass {
   const [c1, c2, c3] = radicals;
   if (c2 === c3) return 'doubled';
-  if (c2 === 'و' || c2 === 'ي') return 'hollow';
   if (WEAK_LETTERS.has(c3)) return 'defective';
+  if (c2 === 'و' || c2 === 'ي') return 'hollow';
   if (c1 === 'و') return 'assimilated';
   return 'sound';
+}
+
+/**
+ * Computes the complete orthogonal phonological trait vector for any triliteral root,
+ * enabling clean composition of double-weak (`لفيف`) and hamzated+weak (`مهموز + معتل`) rules.
+ */
+export function analyzeRootTraits(radicals: [string, string, string]): RootPhonologyTraits {
+  const [c1, c2, c3] = radicals;
+  const isDoubled = c2 === c3;
+  const isDefective = WEAK_LETTERS.has(c3) && !isDoubled;
+  const isHollow = (c2 === 'و' || c2 === 'ي') && !isDoubled;
+  const isAssimilatedWaw = c1 === 'و';
+  const isLafifMafruq = isAssimilatedWaw && isDefective;
+  const isLafifMaqrun = isHollow && isDefective;
+  const hamzaInitial = HAMZA_LETTERS.has(c1);
+  const hamzaMedial = HAMZA_LETTERS.has(c2);
+  const hamzaFinal = HAMZA_LETTERS.has(c3);
+  const isHamzated = hamzaInitial || hamzaMedial || hamzaFinal;
+  const isCombinedHamzaWeak = isHamzated && (isAssimilatedWaw || isHollow || isDefective);
+
+  return {
+    primaryClass: classifyRoot(radicals),
+    isAssimilatedWaw,
+    isHollow,
+    isDefective,
+    isDoubled,
+    isLafifMafruq,
+    isLafifMaqrun,
+    hamzaInitial,
+    hamzaMedial,
+    hamzaFinal,
+    isHamzated,
+    isCombinedHamzaWeak,
+  };
 }
 
 export function rootClassArabicLabel(rootClass: RootClass): string {
@@ -76,10 +146,135 @@ export function rootClassArabicLabel(rootClass: RootClass): string {
   }
 }
 
+function isConsonantPastSuffixSlot(slot: MorphSlot): boolean {
+  return (
+    slot === 'past_active_1sg' ||
+    slot === 'past_active_2ms' ||
+    slot === 'past_active_2fs' ||
+    slot === 'past_active_1pl' ||
+    slot === 'past_active_3fp'
+  );
+}
+
+function pastPersonSuffix(slot: MorphSlot): string {
+  switch (slot) {
+    case 'past_active_1sg':
+      return 'ت\u064F';
+    case 'past_active_2ms':
+      return 'ت\u064E';
+    case 'past_active_2fs':
+      return 'ت\u0650';
+    case 'past_active_1pl':
+      return 'ن\u064Eا';
+    case 'past_active_3fp':
+      return 'ن\u064E';
+    default:
+      return '';
+  }
+}
+
 /**
- * Deterministic Classical Arabic phonological rewrite engine (إعلال / إبدال / إدغام).
- * Takes the underlying uncontracted root+pattern string and applies ordered,
- * traceable phonological rules to derive the authentic Classical/MSA surface form.
+ * Deterministic Classical Arabic Hamza Orthography & Maddah Seat-Shift Pass (`قواعد كتابة الهمزة`).
+ * Runs STRICTLY AFTER weak-radical `iʿlāl`/`ibdāl`/`idghām` stages so combined
+ * hamzated+weak roots (`أ-ت-ي`, `ج-ي-أ`, `ر-أ-ي`) compose with zero rewrite-order collisions.
+ */
+function applyHamzaOrthographyRules(
+  surface: string,
+  record: (
+    ruleId: string,
+    ruleName: string,
+    arabicTerm: string,
+    next: string,
+    explanation: string
+  ) => void
+): string {
+  let out = surface;
+
+  // H1. Maddah contraction & initial double-hamza (`أَ+ا → آ`, `أَ+أْ → آ`, `إِ+أْ → إِي`, `أُ+أْ → أُو`)
+  {
+    const next = out
+      .replace(/أ\u064Eا/g, 'آ')
+      .replace(/أ\u064Eأ\u0652/g, 'آ')
+      .replace(/إ\u0650أ\u0652/g, 'إ\u0650ي')
+      .replace(/أ\u064Fأ\u0652/g, 'أ\u064Fو');
+    if (next !== out) {
+      record(
+        'HAMZA_MADDAH_CONTRACTION',
+        'Hamza Maddah / Initial Double-Hamza Contraction',
+        'قلب الهمزتين أو الهمزة والألف مدّةً (أَا/أَأْ → آ)',
+        next,
+        'Initial hamza followed by alif or quiescent hamza contracts into maddah (آ) or long vowel.'
+      );
+      out = next;
+    }
+  }
+
+  // H2. Final-position hamza seat shift (before optional trailing short vowel or feminine suffix `تْ`)
+  //     - After long vowel `ا` / `و` / `ي` or sukūn -> hamza on the line (`ء`): جَاأَ → جَاءَ، يَجِيأُ → يَجِيءُ، مَقْرُوأ → مَقْرُوء
+  //     - After kasra (`ِأ`) -> hamza on yāʾ (`ئ`): قَارِأ → قَارِئ، يَجِأْ → يَجِئْ، قُرِأَ → قُرِئَ
+  //     - After damma (`ُأ`) -> hamza on wāw (`ؤ`): يَجْرُأُ → يَجْرُؤُ
+  {
+    let next = out;
+    // After long vowel ا/و/ي or sukūn at word end (or before final vowel / feminine `تْ`)
+    next = next.replace(/([اوي\u0652])أ([\u064B-\u0650\u0652]?(?:ت\u0652)?)$/u, '$1ء$2');
+    // After kasra at word end (or before final vowel / feminine `تْ`)
+    next = next.replace(/\u0650أ([\u064B-\u0650\u0652]?(?:ت\u0652)?)$/u, '\u0650ئ$1');
+    // After damma at word end (or before final vowel)
+    next = next.replace(/\u064Fأ([\u064B-\u0650\u0652]?)$/u, '\u064Fؤ$1');
+    if (next !== out) {
+      record(
+        'HAMZA_FINAL_SEAT_SHIFT',
+        'Final Hamza Seat Orthography (ء / ئ / ؤ)',
+        'رسم الهمزة المتطرفة حسب حركة ما قبلها',
+        next,
+        'Final hamza takes seat ء after long vowel/sukūn, ئ after kasra, and ؤ after ḍamma.'
+      );
+      out = next;
+    }
+  }
+
+  // H3. Medial-position hamza seat shift (`قوة الحركات`: kasra > ḍamma > fatḥa > sukūn)
+  {
+    let next = out;
+    // After long alif + kasra -> ئ (سَاأِل → سَائِل, رَاأِي → رَائِي)
+    next = next.replace(/اأ\u0650/g, 'ائ\u0650');
+    // After long alif + fatḥa -> ء (تَسَاأَلَ → تَسَاءَلَ)
+    next = next.replace(/اأ\u064E/g, 'اء\u064E');
+    // After long alif + ḍamma -> ؤ (تَسَاأُل → تَسَاؤُل)
+    next = next.replace(/اأ\u064F/g, 'اؤ\u064F');
+    // After long yāʾ (medial) -> ئ (جِيأِي → جِيئِي)
+    next = next.replace(/يأ([\u064E-\u0650\u0652])/g, 'يئ$1');
+    // Medial hamza carrying kasra or preceded by kasra -> ئ (سُأِلَ → سُئِلَ, مَرْأِيّ → مَرْئِيّ, جِأْتُ → جِئْتُ)
+    next = next.replace(/(?<=.)أ\u0650/g, 'ئ\u0650');
+    next = next.replace(/\u0650أ([\u064E-\u0652])/g, '\u0650ئ$1');
+    // Medial hamza carrying ḍamma or preceded by ḍamma (no kasra adjacent) -> ؤ (مَسْأُول → مَسْؤُول, يُأْمِنُ → يُؤْمِنُ)
+    next = next.replace(/(?<=.)أ\u064F/g, 'ؤ\u064F');
+    next = next.replace(/\u064Fأ([\u064E\u064F\u0652])/g, '\u064Fؤ$1');
+    if (next !== out) {
+      record(
+        'HAMZA_MEDIAL_SEAT_SHIFT',
+        'Medial Hamza Seat Orthography (قوة الحركات)',
+        'رسم الهمزة المتوسطة حسب قوة الحركات',
+        next,
+        'Medial hamza shifts to ئ under kasra dominance, ؤ under ḍamma dominance, or ء after long alif.'
+      );
+      out = next;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Deterministic Classical Arabic phonological rewrite engine (إعلال / إبدال / إدغام / فكّ الإدغام / همز).
+ * Uses orthogonal root traits (`analyzeRootTraits`) in a collision-free 7-stage pipeline:
+ *   1. Form VIII Ibdāl
+ *   2. Hollow (excluding Maqrūn defective)
+ *   3. Defective + Combined Lafīf Mafrūq (`و-ف-ي`, `و-ق-ي`) + `ر-أ-ي` elision
+ *   4. Assimilated Wāw (non-defective)
+ *   5. Doubled Idghām & Fakk al-Idghām (`مَدَّ` vs `مَدَدْتُ / يَمْدُدْ`)
+ *   6. Sound 1st/2nd-person past & Imperative (`كُلْ / خُذْ / فِ / قِ / اُمْدُدْ`)
+ *   7. Universal Hamza Orthography & Maddah Pass (`آكِل / سَائِل / مَسْؤُول / قَارِئ / جَاءَ / آتِي`)
  */
 export function applyPhonologicalRewrites(
   underlying: string,
@@ -87,7 +282,9 @@ export function applyPhonologicalRewrites(
   context: PhonologyContext
 ): PhonologyRewriteResult {
   const [c1, c2, c3] = radicals;
-  const rootClass = classifyRoot(radicals);
+  const rootStr = `${c1}-${c2}-${c3}`;
+  const traits = analyzeRootTraits(radicals);
+  const rootClass = traits.primaryClass;
   const rulesApplied: PhonologyRuleTrace[] = [];
   let current = underlying;
 
@@ -112,11 +309,11 @@ export function applyPhonologicalRewrites(
   };
 
   // =========================================================================
-  // 1. FORM VIII IBDAL (إبدال تاء الافتعال) — applies across all root classes
+  // STAGE 1. FORM VIII IBDAL (إبدال تاء الافتعال) — runs before weak stages!
   // =========================================================================
   if (context.form === 'VIII') {
     if (c1 === 'و') {
-      // Assimilated C1=و in Form VIII: اِوْتَC2َC3َ -> اِتَّC2َC3َ (e.g., اِتَّصَلَ، يَتَّصِلُ، مُتَّصِل)
+      // Assimilated & Lafīf Mafrūq C1=و in Form VIII: اِوْتَC2َC3َ -> اِتَّC2َC3َ (e.g., اِتَّصَلَ، اِتَّقَى)
       const replaced = current
         .replace('وْتَ', 'تَّ')
         .replace('وْتِ', 'تِّ')
@@ -127,6 +324,19 @@ export function applyPhonologicalRewrites(
         'إبدال الواو تاءً وإدغامها',
         replaced,
         `Initial weak radical و before Form VIII infix ت assimilates into geminated تّ.`
+      );
+    } else if (rootStr === 'أ-خ-ذ') {
+      // Classical Form VIII hamza assimilation: اِأْتَخَذَ -> اِتَّخَذَ
+      const replaced = current
+        .replace('أْتَ', 'تَّ')
+        .replace('أْتِ', 'تِّ')
+        .replace('أْتُ', 'تُّ');
+      record(
+        'IBDAL_FORM8_HAMZA',
+        'Form VIII Hamza→Tāʾ Assimilation (اتّخذ)',
+        'إبدال الهمزة تاءً وإدغامها في اتّخذ',
+        replaced,
+        'Initial hamza of أ-خ-ذ assimilates into Form VIII infix تّ (اِتَّخَذَ).'
       );
     } else if (FORM8_EMPHATICS.has(c1)) {
       const replaced = current.replace(`${c1}ْت`, `${c1}ْط`).replace(`${c1}ت`, `${c1}ط`);
@@ -150,9 +360,10 @@ export function applyPhonologicalRewrites(
   }
 
   // =========================================================================
-  // 2. HOLLOW ROOTS (أجوف: C2 = و or ي) — e.g., ق-و-ل -> قَالَ، ب-ي-ع -> بَاعَ، ك-و-ن -> كَانَ
+  // STAGE 2. HOLLOW ROOTS (أجوف: C2 = و or ي, excluding Maqrūn defective)
+  //          Cleanly composes with hamza-final (`ج-ي-أ` -> جَاءَ / يَجِيءُ / جِئْتُ)!
   // =========================================================================
-  if (rootClass === 'hollow') {
+  if (traits.isHollow && !traits.isDefective) {
     const isWaw = c2 === 'و';
     const longPresVowel = isWaw ? '\u064Fو' : '\u0650ي'; // ـُو vs ـِي
     const shortJussiveVowel = isWaw ? '\u064F' : '\u0650'; // ـُ vs ـِ
@@ -189,6 +400,16 @@ export function applyPhonologicalRewrites(
           'إعلال بالقلب في الجمع',
           `${c1}\u064Eا${c3}\u064Fوا`,
           `Medial weak radical (${c2}) contracts to alif in 3rd masc. plural past.`
+        );
+      } else if (isConsonantPastSuffixSlot(context.slot)) {
+        // Hollow past with consonant subject suffix: medial glide drops -> قُلْتُ / بِعْتُ / جِئْتُ
+        const sfx = pastPersonSuffix(context.slot);
+        record(
+          'ILAL_HOLLOW_PAST_SHORTEN',
+          'Hollow Past Glide Deletion Before Consonant Suffix',
+          'حذف عين الأجوف لالتقاء الساكنين (قَوَلْتُ → قُلْتُ / جَيَأْتُ → جِئْتُ)',
+          `${c1}${shortJussiveVowel}${c3}\u0652${sfx}`,
+          `Consonant suffix triggers sukūn on C3, deleting medial ${c2} and leaving homorganic ${shortJussiveVowel}.`
         );
       } else if (context.slot === 'past_passive_3ms') {
         record(
@@ -253,6 +474,22 @@ export function applyPhonologicalRewrites(
           'حذف حرف العلة لالتقاء الساكنين للمؤنث',
           `ت\u064E${c1}${shortJussiveVowel}${c3}\u0652`,
           `Jussive sukūn on C3 drops the weak medial glide.`
+        );
+      } else if (context.slot === 'imperative_2ms') {
+        record(
+          'ILAL_HOLLOW_IMPERATIVE_2MS',
+          'Hollow Imperative Glide Deletion (قُلْ / بِعْ / جِئْ)',
+          'بناء أمر الأجوف وحذف عينه لالتقاء الساكنين',
+          `${c1}${shortJussiveVowel}${c3}\u0652`,
+          `Imperative sukūn drops medial ${c2}, yielding ${c1}${shortJussiveVowel}${c3}ْ.`
+        );
+      } else if (context.slot === 'imperative_2fs') {
+        record(
+          'ILAL_HOLLOW_IMPERATIVE_2FS',
+          'Hollow Feminine Imperative (قُولِي / بِيعِي / جِيئِي)',
+          'بناء أمر الأجوف للمخاطبة وعودة حرف العلة',
+          `${c1}${longPresVowel}${c3}\u0650ي`,
+          `Before feminine yāʾ suffix, C3 carries kasra so medial ${c2} is restored.`
         );
       } else if (context.slot === 'present_passive_3ms') {
         record(
@@ -376,11 +613,13 @@ export function applyPhonologicalRewrites(
   }
 
   // =========================================================================
-  // 3. DEFECTIVE ROOTS (ناقص: C3 = و / ي / ى) — e.g., د-ع-و -> دَعَا، ر-م-ي -> رَمَى
+  // STAGE 3. DEFECTIVE ROOTS (ناقص) + COMBINED LAFĪF MAFRŪQ (`و-ف-ي`, `و-ق-ي`)
+  //          + LAFĪF MAQRŪN (`ر-و-ي`) + COMBINED HAMZA+DEFECTIVE (`أ-ت-ي`, `ر-أ-ي`)
   // =========================================================================
-  if (rootClass === 'defective') {
+  if (traits.isDefective) {
     const isWawFinal = c3 === 'و';
     const finalAlif = isWawFinal ? 'ا' : 'ى';
+    const isRaa = rootStr === 'ر-أ-ي';
 
     if (context.form === 'I') {
       if (context.slot === 'past_active_3ms') {
@@ -399,6 +638,17 @@ export function applyPhonologicalRewrites(
           `${c1}\u064E${c2}\u064Eت\u0652`,
           `Long final alif drops before quiescent feminine suffix تْ.`
         );
+      } else if (isConsonantPastSuffixSlot(context.slot)) {
+        // Defective/Lafīf past with consonant suffix restores original final glide: رَمَيْتُ / دَعَوْتُ / وَفَيْتُ / أَتَيْتُ / رَأَيْتُ
+        const glide = isWawFinal ? 'و' : 'ي';
+        const sfx = pastPersonSuffix(context.slot);
+        record(
+          'ILAL_DEFECTIVE_PAST_GLIDE_RESTORE',
+          'Defective Past Original Glide Restoration',
+          'ردّ لام الناقص إلى أصلها مع ضمير الرفع المتحرك (رَمَيْتُ / دَعَوْتُ)',
+          `${c1}\u064E${c2}\u064E${glide}\u0652${sfx}`,
+          `Before consonant subject suffix, final weak radical surfaces as original ${glide}ْ.`
+        );
       } else if (context.slot === 'past_passive_3ms') {
         record(
           'ILAL_DEFECTIVE_PAST_PASSIVE',
@@ -407,42 +657,116 @@ export function applyPhonologicalRewrites(
           `${c1}\u064F${c2}\u0650ي\u064E`,
           `After kasra on C2, final weak radical surfaces as يَ.`
         );
-      } else if (context.slot === 'present_active_3ms') {
-        const finalPres = isWawFinal ? '\u064Fو' : '\u0650ي';
-        record(
-          'ILAL_DEFECTIVE_PRES_ISKAN',
-          'Defective Imperfect Final Quiescence',
-          'إعلال بالتسكين للاستثقال (يَدْعُوُ → يَدْعُو / يَرْمِيُ → يَرْمِي)',
-          `ي\u064E${c1}\u0652${c2}${finalPres}`,
-          `Nominative ḍamma is dropped on final ${c3} due to phonological weight (استثقال).`
-        );
-      } else if (context.slot === 'present_active_3fs') {
-        const finalPres = isWawFinal ? '\u064Fو' : '\u0650ي';
-        record(
-          'ILAL_DEFECTIVE_PRES_ISKAN_3FS',
-          'Defective Feminine Imperfect Quiescence',
-          'إعلال بالتسكين للمؤنث',
-          `ت\u064E${c1}\u0652${c2}${finalPres}`,
-          `Final ḍamma suppressed on weak radical ${c3}.`
-        );
-      } else if (context.slot === 'present_active_jussive_3ms') {
-        const shortV = isWawFinal ? '\u064F' : '\u0650';
-        record(
-          'ILAL_DEFECTIVE_JUSSIVE_DROP',
-          'Defective Jussive Final Radical Deletion',
-          'جزم الفعل الناقص بحذف حرف العلة',
-          `ي\u064E${c1}\u0652${c2}${shortV}`,
-          `Jussive mood deletes the final weak radical ${c3}, leaving its short homorganic vowel.`
-        );
-      } else if (context.slot === 'present_active_jussive_3fs') {
-        const shortV = isWawFinal ? '\u064F' : '\u0650';
-        record(
-          'ILAL_DEFECTIVE_JUSSIVE_DROP_3FS',
-          'Defective Feminine Jussive Deletion',
-          'جزم الناقص المؤنث بحذف حرف العلة',
-          `ت\u064E${c1}\u0652${c2}${shortV}`,
-          `Jussive mood deletes final weak radical ${c3}.`
-        );
+      } else if (context.slot === 'present_active_3ms' || context.slot === 'present_active_3fs') {
+        const pfx = context.slot === 'present_active_3fs' ? 'ت' : 'ي';
+        if (isRaa) {
+          // Classical `ر-أ-ي` imperfect hamza elision: يَرْأَيُ -> يَرَى / تَرَى
+          record(
+            'ILAL_RAA_IMPERFECT_HAMZA_ELISION',
+            'Classical ر-أ-ي Imperfect Hamza Elision (يَرْأَيُ → يَرَى)',
+            'حذف همزة رأى في المضارع تخفيفاً ونقل حركتها',
+            `${pfx}\u064Eر\u064Eى`,
+            'Medial hamza of ر-أ-ي elides in Form I imperfect, transferring fatḥa onto ر (يَرَى).'
+          );
+        } else if (traits.isLafifMafruq) {
+          // ORTHOGONAL COMPOSITION: BOTH initial-و drop (Assimilated) AND final quiescence (Defective)!
+          const step1 = `${pfx}\u064E${c2}\u0650ي\u064F`;
+          record(
+            'ILAL_ASSIMILATED_WAW_DROP',
+            'Lafīf Mafrūq Initial Wāw Deletion (يَوْفِي → يَفِي)',
+            'حذف فاء اللفيف المفروق في المضارع',
+            step1,
+            `Initial weak radical و of Lafīf Mafrūq (${rootStr}) drops between ${pfx}َ and kasra on C2 (${c2}ِ).`
+          );
+          record(
+            'ILAL_DEFECTIVE_PRES_ISKAN',
+            'Lafīf Mafrūq Final Quiescence',
+            'إعلال بالتسكين في لام اللفيف المفروق',
+            `${pfx}\u064E${c2}\u0650ي`,
+            `Final ḍamma is dropped on weak radical ${c3} due to phonological weight.`
+          );
+        } else {
+          const finalPres = isWawFinal ? '\u064Fو' : '\u0650ي';
+          record(
+            context.slot === 'present_active_3fs' ? 'ILAL_DEFECTIVE_PRES_ISKAN_3FS' : 'ILAL_DEFECTIVE_PRES_ISKAN',
+            'Defective Imperfect Final Quiescence',
+            'إعلال بالتسكين للاستثقال (يَدْعُوُ → يَدْعُو / يَرْمِيُ → يَرْمِي)',
+            `${pfx}\u064E${c1}\u0652${c2}${finalPres}`,
+            `Nominative ḍamma is dropped on final ${c3} due to phonological weight (استثقال).`
+          );
+        }
+      } else if (
+        context.slot === 'present_active_jussive_3ms' ||
+        context.slot === 'present_active_jussive_3fs'
+      ) {
+        const pfx = context.slot === 'present_active_jussive_3fs' ? 'ت' : 'ي';
+        if (isRaa) {
+          record(
+            'ILAL_RAA_JUSSIVE_ELISION',
+            'Classical ر-أ-ي Jussive Hamza + Glide Deletion (يَرَ)',
+            'حذف همزة رأى ولامها في الجزم',
+            `${pfx}\u064Eر\u064E`,
+            'In jussive mood, ر-أ-ي deletes both medial hamza and final alif maqṣūra (يَرَ).'
+          );
+        } else if (traits.isLafifMafruq) {
+          // ORTHOGONAL COMPOSITION: initial-و drop + final weak radical jussive deletion -> يَفِ / يَقِ!
+          const step1 = `${pfx}\u064E${c2}\u0650ي`;
+          record(
+            'ILAL_ASSIMILATED_WAW_DROP_JUSS',
+            'Lafīf Mafrūq Jussive Initial Wāw Deletion',
+            'حذف فاء اللفيف المفروق في المجزوم',
+            step1,
+            `Initial radical و drops in Lafīf Mafrūq imperfect jussive.`
+          );
+          record(
+            'ILAL_DEFECTIVE_JUSSIVE_DROP',
+            'Lafīf Mafrūq Jussive Final Radical Deletion (يَفِ / يَقِ)',
+            'جزم اللفيف المفروق بحذف حرف العلة الأخير',
+            `${pfx}\u064E${c2}\u0650`,
+            `Jussive deletes final weak radical ${c3}, yielding ${pfx}َ${c2}ِ.`
+          );
+        } else {
+          const shortV = isWawFinal ? '\u064F' : '\u0650';
+          record(
+            context.slot === 'present_active_jussive_3fs'
+              ? 'ILAL_DEFECTIVE_JUSSIVE_DROP_3FS'
+              : 'ILAL_DEFECTIVE_JUSSIVE_DROP',
+            'Defective Jussive Final Radical Deletion',
+            'جزم الفعل الناقص بحذف حرف العلة',
+            `${pfx}\u064E${c1}\u0652${c2}${shortV}`,
+            `Jussive mood deletes the final weak radical ${c3}, leaving its short homorganic vowel.`
+          );
+        }
+      } else if (context.slot === 'imperative_2ms' || context.slot === 'imperative_2fs') {
+        const isFem = context.slot === 'imperative_2fs';
+        if (isRaa) {
+          record(
+            'ILAL_RAA_IMPERATIVE',
+            'Classical ر-أ-ي Imperative (رَ / رَيْ)',
+            'أمر الفعل رأى',
+            isFem ? 'ر\u064Eي\u0652' : 'ر\u064E',
+            'Imperative of ر-أ-ي drops medial hamza and final weak radical.'
+          );
+        } else if (traits.isLafifMafruq) {
+          // Classical 1-letter Lafīf Mafrūq imperative: و-ف-ي -> فِ / فِي ; و-ق-ي -> قِ / قِي!
+          record(
+            'ILAL_LAFIF_MAFRUQ_IMPERATIVE',
+            `Lafīf Mafrūq Imperative (${c2}ِ / ${c2}ِي)`,
+            'أمر اللفيف المفروق بحذف الفاء واللام (فِ / قِ)',
+            isFem ? `${c2}\u0650ي` : `${c2}\u0650`,
+            `Both initial و and final ${c3} drop in 2ms imperative of Lafīf Mafrūq (${rootStr}).`
+          );
+        } else {
+          const hamzaWasl = isWawFinal ? 'ا\u064F' : 'ا\u0650';
+          const shortV = isWawFinal ? '\u064F' : '\u0650';
+          record(
+            'ILAL_DEFECTIVE_IMPERATIVE',
+            'Defective Imperative Final Deletion (اِرْمِ / اُدْعُ)',
+            'بناء أمر الناقص على حذف حرف العلة',
+            isFem ? `${hamzaWasl}${c1}\u0652${c2}\u0650ي` : `${hamzaWasl}${c1}\u0652${c2}${shortV}`,
+            `Imperative of defective root takes hamzat waṣl and deletes final weak ${c3}.`
+          );
+        }
       } else if (context.slot === 'active_participle') {
         record(
           'ILAL_DEFECTIVE_AP',
@@ -465,42 +789,73 @@ export function applyPhonologicalRewrites(
       }
     } else if (context.slot === 'past_active_3ms') {
       // Derived forms II–X with defective C3 always end in ى (alif maqṣūra) in 3ms past
-      const replaced = current.replace(new RegExp(`${c3}\\u064E$`), 'ى');
-      record(
-        'ILAL_DEFECTIVE_DERIVED_PAST',
-        `Form ${context.form} Defective Final Alif Maqṣūra`,
-        'قلب لام المزيد ألفاً مقصورة',
-        replaced,
-        `In derived Form ${context.form} (4+ letters), final weak radical converts to ى.`
-      );
+      if (context.form === 'IV' && isRaa) {
+        record(
+          'ILAL_RAA_FORM4_PAST',
+          'Form IV ر-أ-ي Hamza Elision (أَرْأَى → أَرَى)',
+          'حذف همزة أرى في وزن أَفْعَلَ',
+          'أ\u064Eر\u064Eى',
+          'Form IV of ر-أ-ي elides medial hamza, producing أَرَى.'
+        );
+      } else {
+        const replaced = current.replace(new RegExp(`${c3}\\u064E$`), 'ى');
+        record(
+          'ILAL_DEFECTIVE_DERIVED_PAST',
+          `Form ${context.form} Defective Final Alif Maqṣūra`,
+          'قلب لام المزيد ألفاً مقصورة',
+          replaced,
+          `In derived Form ${context.form} (4+ letters), final weak radical converts to ى.`
+        );
+      }
     } else if (context.slot === 'past_active_3fs') {
-      const replaced = current.replace(new RegExp(`${c3}\\u064Eت\\u0652$`), 'ت\u0652');
-      record(
-        'ILAL_DEFECTIVE_DERIVED_PAST_3FS',
-        `Form ${context.form} Defective Feminine Deletion`,
-        'حذف لام المزيد المؤنث لالتقاء الساكنين',
-        replaced,
-        `Final weak radical drops before quiescent تْ.`
-      );
+      if (context.form === 'IV' && isRaa) {
+        record(
+          'ILAL_RAA_FORM4_PAST_3FS',
+          'Form IV ر-أ-ي Feminine Past (أَرَتْ)',
+          'حذف همزة ولام أرى للمؤنث',
+          'أ\u064Eر\u064Eت\u0652',
+          'Form IV feminine past of ر-أ-ي elides medial hamza and final glide (أَرَتْ).'
+        );
+      } else {
+        const replaced = current.replace(new RegExp(`${c3}\\u064E(?:ت\\u0652)?$`), 'ت\u0652');
+        record(
+          'ILAL_DEFECTIVE_DERIVED_PAST_3FS',
+          `Form ${context.form} Defective Feminine Deletion`,
+          'حذف لام المزيد المؤنث لالتقاء الساكنين',
+          replaced,
+          `Final weak radical drops before quiescent تْ.`
+        );
+      }
     } else if (
       context.slot === 'present_active_3ms' ||
       context.slot === 'present_active_3fs'
     ) {
-      const replaced = current.replace(new RegExp(`${c3}\\u064F$`), 'ي');
-      record(
-        'ILAL_DEFECTIVE_DERIVED_PRES',
-        `Form ${context.form} Defective Imperfect Quiescence`,
-        'إعلال بالتسكين في مضارع المزيد الناقص',
-        replaced,
-        `Final ḍamma suppressed on derived imperfect weak ending.`
-      );
+      if (context.form === 'IV' && isRaa) {
+        const pfx = context.slot === 'present_active_3fs' ? 'ت' : 'ي';
+        record(
+          'ILAL_RAA_FORM4_PRES',
+          'Form IV ر-أ-ي Imperfect Hamza Elision (يُرْئِي → يُرِي)',
+          'حذف همزة يُري في مضارع أَفْعَلَ',
+          `${pfx}\u064Fر\u0650ي`,
+          'Form IV imperfect of ر-أ-ي elides medial hamza, producing يُرِي / تُرِي.'
+        );
+      } else {
+        const replaced = current.replace(new RegExp(`${c3}\\u064F$`), 'ي');
+        record(
+          'ILAL_DEFECTIVE_DERIVED_PRES',
+          `Form ${context.form} Defective Imperfect Quiescence`,
+          'إعلال بالتسكين في مضارع المزيد الناقص',
+          replaced,
+          `Final ḍamma suppressed on derived imperfect weak ending.`
+        );
+      }
     }
   }
 
   // =========================================================================
-  // 4. ASSIMILATED ROOTS (مثال: C1 = و) — e.g., و-ص-ل -> يَصِلُ، و-ج-د -> يَجِدُ
+  // STAGE 4. ASSIMILATED ROOTS (مثال: C1 = و, non-defective — Mafrūq handled above!)
   // =========================================================================
-  if (rootClass === 'assimilated') {
+  if (traits.isAssimilatedWaw && !traits.isDefective) {
     if (context.form === 'I') {
       if (context.slot === 'present_active_3ms') {
         record(
@@ -534,6 +889,22 @@ export function applyPhonologicalRewrites(
           `ت\u064E${c2}\u0650${c3}\u0652`,
           `Initial و drops in feminine jussive.`
         );
+      } else if (context.slot === 'imperative_2ms') {
+        record(
+          'ILAL_ASSIMILATED_IMPERATIVE',
+          'Assimilated Imperative Initial Wāw Deletion (صِلْ / قِفْ)',
+          'حذف فاء المثال الواوي في الأمر',
+          `${c2}\u0650${c3}\u0652`,
+          `Initial و drops in Form I imperative (${c2}ِ${c3}ْ).`
+        );
+      } else if (context.slot === 'imperative_2fs') {
+        record(
+          'ILAL_ASSIMILATED_IMPERATIVE_2FS',
+          'Assimilated Feminine Imperative (صِلِي / قِفِي)',
+          'حذف فاء المثال الواوي في أمر المخاطبة',
+          `${c2}\u0650${c3}\u0650ي`,
+          `Initial و drops in feminine imperative.`
+        );
       } else if (context.slot === 'present_active_3md') {
         record(
           'ILAL_ASSIMILATED_WAW_DROP_3MD',
@@ -563,9 +934,9 @@ export function applyPhonologicalRewrites(
   }
 
   // =========================================================================
-  // 5. DOUBLED ROOTS (مضعّف: C2 === C3) — e.g., م-د-د -> مَدَّ، ع-د-د -> عَدَّ
+  // STAGE 5. DOUBLED / GEMINATE ROOTS (مضعّف: C2 === C3) — IDGHĀM & FAKK AL-IDGHĀM
   // =========================================================================
-  if (rootClass === 'doubled') {
+  if (traits.isDoubled) {
     if (context.form === 'I') {
       if (context.slot === 'past_active_3ms') {
         record(
@@ -599,6 +970,16 @@ export function applyPhonologicalRewrites(
           `${c1}\u064E${c2}\u0651\u064Fوا`,
           `Identical radicals merge into ${c2}ُّوا.`
         );
+      } else if (isConsonantPastSuffixSlot(context.slot)) {
+        // OBLIGATORY FAKK AL-IDGHĀM (فكّ الإدغام وجوباً) before consonant subject pronouns: مَدَدْتُ / مَدَدْتَ / مَدَدْنَا / مَدَدْنَ
+        const sfx = pastPersonSuffix(context.slot);
+        record(
+          `FAKK_IDGHAM_${context.slot.toUpperCase()}`,
+          'Obligatory Fakk al-Idghām Before Consonant Suffix',
+          'فكّ الإدغام وجوباً لاتصال الفعل بضمير رفع متحرك (مَدَّ → مَدَدْتُ)',
+          `${c1}\u064E${c2}\u064E${c3}\u0652${sfx}`,
+          `Consonant subject suffix forces sukūn on C3, unmerging geminate ${c2}ّ into ${c2}َ${c3}ْ.`
+        );
       } else if (context.slot === 'past_passive_3ms') {
         record(
           'IDGHAM_DOUBLED_PAST_PASSIVE',
@@ -622,6 +1003,27 @@ export function applyPhonologicalRewrites(
           'نقل الحركة وإدغام المثلين للمؤنث',
           `ت\u064E${c1}\u064F${c2}\u0651\u064F`,
           `Vowel transfers to C1 and identical radicals geminate.`
+        );
+      } else if (
+        context.slot === 'present_active_jussive_3ms' ||
+        context.slot === 'present_active_jussive_3fs'
+      ) {
+        const pfx = context.slot === 'present_active_jussive_3fs' ? 'ت' : 'ي';
+        record(
+          'FAKK_IDGHAM_JUSSIVE',
+          'Doubled Jussive Fakk al-Idghām (يَمْدُدْ)',
+          'فكّ الإدغام في المضارع المجزوم (يَمُدُّ → لَمْ يَمْدُدْ)',
+          `${pfx}\u064E${c1}\u0652${c2}\u064F${c3}\u0652`,
+          `Jussive sukūn on C3 permits/triggers fakk al-idghām, restoring ${c2}ُ${c3}ْ.`
+        );
+      } else if (context.slot === 'imperative_2ms' || context.slot === 'imperative_2fs') {
+        const isFem = context.slot === 'imperative_2fs';
+        record(
+          'FAKK_IDGHAM_IMPERATIVE',
+          'Doubled Imperative Fakk al-Idghām (اُمْدُدْ)',
+          'فكّ الإدغام في أمر المضعّف (اُمْدُدْ)',
+          isFem ? `ا\u064F${c1}\u0652${c2}\u064F${c3}\u0650ي` : `ا\u064F${c1}\u0652${c2}\u064F${c3}\u0652`,
+          `Unmerged imperative of doubled root takes hamzat waṣl and exposes both C2 and C3.`
         );
       } else if (context.slot === 'present_passive_3ms') {
         record(
@@ -649,6 +1051,15 @@ export function applyPhonologicalRewrites(
           `أ\u064E${c1}\u064E${c2}\u0651\u064E`,
           `Fatḥa shifts to C1 and C2+C3 geminate.`
         );
+      } else if (isConsonantPastSuffixSlot(context.slot)) {
+        const sfx = pastPersonSuffix(context.slot);
+        record(
+          'FAKK_IDGHAM_FORM4_PAST',
+          'Form IV Doubled Fakk al-Idghām (أَمْدَدْتُ)',
+          'فكّ الإدغام في وزن أَفْعَلَ مع ضمير الرفع المتحرك',
+          `أ\u064E${c1}\u0652${c2}\u064E${c3}\u0652${sfx}`,
+          `Consonant suffix unmerges Form IV doubled stem (أَمْدَدْتُ).`
+        );
       } else if (context.slot === 'present_active_3ms') {
         record(
           'IDGHAM_DOUBLED_FORM4_PRES',
@@ -674,6 +1085,15 @@ export function applyPhonologicalRewrites(
           'إدغام المثلين في وزن اِفْتَعَلَ',
           `ا\u0650${c1}\u0652ت\u064E${c2}\u0651\u064E`,
           `Identical C2+C3 merge into geminated ${c2}َّ.`
+        );
+      } else if (isConsonantPastSuffixSlot(context.slot)) {
+        const sfx = pastPersonSuffix(context.slot);
+        record(
+          'FAKK_IDGHAM_FORM8_PAST',
+          'Form VIII Doubled Fakk al-Idghām (اِمْتَدَدْتُ)',
+          'فكّ الإدغام في وزن اِفْتَعَلَ',
+          `ا\u0650${c1}\u0652ت\u064E${c2}\u064E${c3}\u0652${sfx}`,
+          `Consonant suffix unmerges Form VIII doubled stem (اِمْتَدَدْتُ).`
         );
       } else if (context.slot === 'present_active_3ms') {
         record(
@@ -701,6 +1121,15 @@ export function applyPhonologicalRewrites(
           `ا\u0650س\u0652ت\u064E${c1}\u064E${c2}\u0651\u064E`,
           `Fatḥa shifts to C1 and C2+C3 geminate.`
         );
+      } else if (isConsonantPastSuffixSlot(context.slot)) {
+        const sfx = pastPersonSuffix(context.slot);
+        record(
+          'FAKK_IDGHAM_FORM10_PAST',
+          'Form X Doubled Fakk al-Idghām (اِسْتَمْدَدْتُ)',
+          'فكّ الإدغام في وزن اِسْتَفْعَلَ',
+          `ا\u0650س\u0652ت\u064E${c1}\u0652${c2}\u064E${c3}\u0652${sfx}`,
+          `Consonant suffix unmerges Form X doubled stem (اِسْتَمْدَدْتُ).`
+        );
       } else if (context.slot === 'present_active_3ms') {
         record(
           'IDGHAM_DOUBLED_FORM10_PRES',
@@ -715,16 +1144,102 @@ export function applyPhonologicalRewrites(
           'Form X Doubled Active Participle',
           'إدغام اسم فاعل اِسْتَفْعَلَ المضعّف',
           `م\u064Fس\u0652ت\u064E${c1}\u0650${c2}\u0651`,
-          `Kasra shifts to C1 and C2+C3 geminate.`
+          `Kasra shifts to C1 and identical radicals geminate.`
         );
       }
     }
+  }
+
+  // =========================================================================
+  // STAGE 6. SOUND / HAMZATED 1ST/2ND-PERSON PAST & IMPERATIVE DERIVATION
+  //          (Including Classical Hamza-Initial Elisions: كُلْ / خُذْ / مُرْ!)
+  // =========================================================================
+  if (
+    isConsonantPastSuffixSlot(context.slot) &&
+    !rulesApplied.some(
+      (r) =>
+        r.ruleId.startsWith('FAKK_IDGHAM_') ||
+        r.ruleId === 'ILAL_HOLLOW_PAST_SHORTEN' ||
+        r.ruleId === 'ILAL_DEFECTIVE_PAST_GLIDE_RESTORE'
+    )
+  ) {
+    const stemBase = current.replace(/[\u064E-\u0650]$/, '');
+    const sfx = pastPersonSuffix(context.slot);
+    record(
+      'PAST_CONSONANT_SUFFIX',
+      'Past Active Consonant-Initial Subject Suffix',
+      'اتصال الماضي بضمير الرفع المتحرك',
+      `${stemBase}\u0652${sfx}`,
+      `Final radical takes sukūn before consonant subject pronoun ${sfx}.`
+    );
+  }
+
+  if (
+    (context.slot === 'imperative_2ms' || context.slot === 'imperative_2fs') &&
+    !rulesApplied.some((r) => r.ruleId.includes('IMPERATIVE'))
+  ) {
+    const isFem = context.slot === 'imperative_2fs';
+    if (context.form === 'I' && HAMZA_IMPERATIVE_ELISION_ROOTS.has(rootStr)) {
+      // Classical obligatory hamza elision: أ-ك-ل -> كُلْ / كُلِي ; أ-خ-ذ -> خُذْ / خُذِي ; أ-م-ر -> مُرْ / مُرِي
+      record(
+        'ELISION_HAMZA_IMPERATIVE',
+        `Classical Hamza-Initial Imperative Elision (${c2}ُ${c3}ْ)`,
+        'حذف همزة الأمر تخفيفاً (أُأْكُلْ → كُلْ / أُأْخُذْ → خُذْ / أُأْمُرْ → مُرْ)',
+        isFem ? `${c2}\u064F${c3}\u0650ي` : `${c2}\u064F${c3}\u0652`,
+        `Initial hamza of ${rootStr} obligatorily elides in Form I imperative.`
+      );
+    } else if (context.form === 'I') {
+      // Derive Form I imperative from imperfect stem `يَفْعُلُ / يَفْعِلُ / يَفْعَلُ`
+      const stripped = current.replace(/^ي[\u064E-\u0650]/, '').replace(/[\u064E-\u0650]$/, '');
+      const hasDammaOnC2 = new RegExp(`${c2}\u064F`).test(stripped);
+      const wasl = hasDammaOnC2 ? 'ا\u064F' : 'ا\u0650';
+      const imp = isFem ? `${wasl}${stripped}\u0650ي` : `${wasl}${stripped}\u0652`;
+      record(
+        'IMPERATIVE_FORM1_DERIVATION',
+        'Form I Imperative with Hamzat Waṣl',
+        'اشتقاق فعل الأمر الثلاثي بهمزة الوصل',
+        imp,
+        `Imperfect prefix stripped and hamzat waṣl (${wasl}) prepended before quiescent C1.`
+      );
+    } else if (context.form === 'IV') {
+      const stripped = current.replace(/^ي[\u064E-\u0650]/, '').replace(/[\u064E-\u0650]$/, '');
+      const imp = isFem ? `أ\u064E${stripped}\u0650ي` : `أ\u064E${stripped}\u0652`;
+      record(
+        'IMPERATIVE_FORM4_DERIVATION',
+        'Form IV Imperative (أَفْعِلْ)',
+        'اشتقاق أمر وزن أَفْعَلَ بهمزة القطع',
+        imp,
+        'Form IV imperative restores open hamzat qaṭʿ (أَ).'
+      );
+    } else {
+      const stripped = current.replace(/^ي[\u064E-\u0650]/, '').replace(/[\u064E-\u0650]$/, '');
+      const needsWasl = context.form === 'VII' || context.form === 'VIII' || context.form === 'IX' || context.form === 'X';
+      const base = needsWasl ? `ا\u0650${stripped}` : stripped;
+      const imp = isFem ? `${base}\u0650ي` : `${base}\u0652`;
+      record(
+        `IMPERATIVE_FORM_${context.form}_DERIVATION`,
+        `Form ${context.form} Imperative Derivation`,
+        `اشتقاق أمر الوزن ${context.form}`,
+        imp,
+        `Derived Form ${context.form} imperative from jussive imperfect stem.`
+      );
+    }
+  }
+
+  // =========================================================================
+  // STAGE 7. UNIVERSAL HAMZA SEAT-SHIFT & MADDAH PASS (`قواعد الهمزة`)
+  //          Runs strictly LAST so combined hamzated+weak (`أ-ت-ي`, `ج-ي-أ`, `ر-أ-ي`)
+  //          never suffer rewrite-order collisions!
+  // =========================================================================
+  if (traits.isHamzated) {
+    current = applyHamzaOrthographyRules(current, record);
   }
 
   return {
     underlying: underlying.normalize('NFC'),
     surface: current.normalize('NFC'),
     rootClass,
+    traits,
     rulesApplied,
   };
 }

@@ -12,8 +12,10 @@ import { SynthesizedToolContract } from './agenticAdapter';
 import { VerifiedFact } from './factStore';
 import { HornRule } from './generalReasoner';
 import { canonicalStringify, sha256Hex } from './proof';
+import { EntitySalienceRegister } from './pragmatics';
 import { QuantTemporalStore } from './quantTemporal';
 import { SerializedRootGraphSnapshot } from './rootGraphTransformer';
+import { SituationWorldState } from './situationEngine';
 import { InstalledMarkdownSkill } from './skillMdAdapter';
 
 export interface MizanDurableSnapshot {
@@ -22,6 +24,8 @@ export interface MizanDurableSnapshot {
   facts: VerifiedFact[];
   quantStore: QuantTemporalStore;
   seedStore?: SeedKnowledgeStore;
+  situationState?: SituationWorldState;
+  salienceRegister?: EntitySalienceRegister;
   registeredTools?: SynthesizedToolContract[];
   installedSkills?: InstalledMarkdownSkill[];
   lastToolContract?: SynthesizedToolContract | null;
@@ -41,6 +45,8 @@ export async function buildSealedDurableSnapshot(input: {
   facts: VerifiedFact[];
   quantStore: QuantTemporalStore;
   seedStore?: SeedKnowledgeStore;
+  situationState?: SituationWorldState;
+  salienceRegister?: EntitySalienceRegister;
   registeredTools?: SynthesizedToolContract[];
   installedSkills?: InstalledMarkdownSkill[];
   lastToolContract?: SynthesizedToolContract | null;
@@ -61,6 +67,8 @@ export async function buildSealedDurableSnapshot(input: {
     facts: input.facts,
     quantStore: input.quantStore,
     seedStore: input.seedStore,
+    situationState: input.situationState,
+    salienceRegister: input.salienceRegister,
     registeredTools: input.registeredTools ?? [],
     installedSkills: input.installedSkills ?? [],
     lastToolContract: input.lastToolContract ?? null,

@@ -517,7 +517,8 @@ export function normalizeArabicDialect(rawInput: string): DialectNormalizationRe
     }
 
     // 4a2. v7 function-word bridge (pronouns/prepositions/particles not in the hand map)
-    const bridgeHit = V7_BRIDGE_FUNCTION_WORDS[bare];
+    // Soundness guard: NEVER rewrite MSA proper-name coordination `وعلي` ("and Ali") into preposition `على`!
+    const bridgeHit = bare === 'وعلي' ? undefined : V7_BRIDGE_FUNCTION_WORDS[bare];
     if (bridgeHit) {
       rewrites.push({
         original: core,

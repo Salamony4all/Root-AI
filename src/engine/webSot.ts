@@ -621,19 +621,60 @@ const UNIVERSAL_CATEGORY_AR: ReadonlyArray<{
 ];
 
 function extractDefinitionalHeadClause(firstSentence: string): string {
-  // Capture the immediate ontological predicate after copula ("X is/are/refers to <head>"),
-  // stopping BEFORE relative/prepositional/participial tails ("relative to a planet's surface",
-  // "enabling the development of language", "characterized by...", "used for...").
-  const copulaMatch = firstSentence.match(
-    /\b(?:is|are|was|were|refers?\s+to|denotes?)\s+(?:a|an|the)?\s*([^.;:]+)$/i
+  // Strip parenthetical enumerations first (e.g. "(الصلب، السائل، الغاز، البلازما)" or "(solid, liquid, gas)")
+  // so list examples are never mistaken for the subject's IS_A genus!
+  const noParens = firstSentence.replace(/\s*[(\uFF08][^)\uFF09]*[)\uFF09]/g, ' ').replace(/\s+/g, ' ').trim();
+
+  // Capture the immediate ontological predicate after English or Arabic copula,
+  // stopping BEFORE relative/prepositional/contrastive/participial tails.
+  const copulaMatch = noParens.match(
+    /(?:\b(?:is|are|was|were|refers?\s+to|denotes?)\s+(?:a|an|the)?\s*|(?:هو|هي|يُعَدّ|يعد|تُعَدّ|تعد)\s+)([^.;:]+)$/i
   );
-  const rawPred = (copulaMatch?.[1] ?? firstSentence).trim();
+  const rawPred = (copulaMatch?.[1] ?? noParens).trim();
   const head = rawPred
     .split(
-      /,|\s+(?:relative\s+to|enabling|characterized\s+by|characterised\s+by|consisting\s+of|composed\s+of|that\s+|which\s+|who\s+|where\s+|when\s+|found\s+on|found\s+in|occurring\s+on|used\s+to|used\s+for|using\s+|including\s+|such\s+as)\b/i
+      /,|،|\s+(?:relative\s+to|enabling|characterized\s+by|characterised\s+by|consisting\s+of|composed\s+of|unlike|as\s+opposed\s+to|distinct\s+from|compared\s+(?:to|with)|between|whereas|that\s+|which\s+|who\s+|where\s+|when\s+|found\s+on|found\s+in|occurring\s+on|used\s+to|used\s+for|using\s+|including\s+|such\s+as|على\s+عكس|خلاف[اًا]\s+ل|بينما|مقارنة\s+ب|ويتميز|وتتميز)\b/i
     )[0]
     ?.trim();
   return head && head.length >= 3 ? head : rawPred.slice(0, 90);
+}
+
+/** Mutually exclusive physical states/classes that must NEVER be asserted as IS_A of each other */
+const MUTUALLY_EXCLUSIVE_CONCEPT_GROUPS: ReadonlyArray<ReadonlySet<string>> = [
+  new Set(['solid', 'liquid', 'fluid', 'gas', 'plasma', 'صلب', 'سائل', 'مائع', 'غاز', 'بلازما']),
+];
+
+function isMutuallyExclusiveCategory(
+  titleEn: string,
+  titleAr: string,
+  cat: { enLabel: string; arSurface: string }
+): boolean {
+  const normEnTitle = titleEn.toLowerCase().trim().replace(/s$/, '');
+  const normEnCat = cat.enLabel.toLowerCase().trim().replace(/s$/, '');
+  const normArTitle = normalizeArabicLoose(titleAr).replace(/^ال/, '');
+  const normArCat = normalizeArabicLoose(cat.arSurface).replace(/^ال/, '');
+  for (const group of MUTUALLY_EXCLUSIVE_CONCEPT_GROUPS) {
+    const titleInGroup = (normEnTitle && group.has(normEnTitle)) || (normArTitle && group.has(normArTitle));
+    const catInGroup = (normEnCat && group.has(normEnCat)) || (normArCat && group.has(normArCat));
+    if (titleInGroup && catInGroup) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function containsArabicWholeWord(segment: string, bareArabicWord: string): boolean {
+  if (!bareArabicWord) return false;
+  const normSeg = normalizeArabicLoose(segment);
+  const normTarget = normalizeArabicLoose(bareArabicWord);
+  const tokens = normSeg
+    .replace(/[^\u0600-\u06FF\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  return tokens.some((tok) => {
+    const stripped = tok.replace(/^[وفبلك](?=ال)/, '').replace(/^ال/, '');
+    return tok === normTarget || stripped === normTarget;
+  });
 }
 
 function isTautologicalCategory(
@@ -655,7 +696,7 @@ function isTautologicalCategory(
  * Open-world deterministic knowledge extractor for ANY concept fetched from Web SOT
  * (e.g. "Iron", "Wind", "Human", "Language", "Analysis", "الحديد"). Maps English/Arabic
  * definitional copula predicates into structured IS_A categories (strictly excluding
- * tail-clause false positives and tautologies), quantitative/symbolic properties, and
+ * tail-clause false positives, mutually-exclusive states, and tautologies), quantitative/symbolic properties, and
  * vocalized Arabic Core ProperNounEntry definitions so verifier.ts can verify and commit them.
  */
 export function extractOpenWorldClaimsFromWebDoc(
@@ -681,7 +722,8 @@ export function extractOpenWorldClaimsFromWebDoc(
     for (const cat of UNIVERSAL_CATEGORY_AR) {
       if (isACategories.length >= maxTotal) break;
       if (isTautologicalCategory(titleEn, cleanTitleAr, cat)) continue;
-      if (cat.enPattern.test(segment) || segment.includes(stripDiacritics(cat.arSurface))) {
+      if (isMutuallyExclusiveCategory(titleEn, cleanTitleAr, cat)) continue;
+      if (cat.enPattern.test(segment) || containsArabicWholeWord(segment, stripDiacritics(cat.arSurface))) {
         if (!seenCat.has(cat.arSurface)) {
           seenCat.add(cat.arSurface);
           isACategories.push({ en: cat.enLabel, ar: cat.arSurface, root: cat.root });
@@ -696,9 +738,10 @@ export function extractOpenWorldClaimsFromWebDoc(
   }
   // Priority 2: Definitional copula head of Sentence 1 (before subordinate tails like "relative to a planet's surface")
   scanTextForCategories(definitionalHead, 3);
-  // Priority 3: Only if neither description nor definitional head matched anything, scan the full first sentence
+  // Priority 3: Only if neither description nor definitional head matched anything, scan parenthetical-stripped first sentence
   if (isACategories.length === 0) {
-    scanTextForCategories(firstSentence, 2);
+    const cleanedFirst = firstSentence.replace(/\s*[(\uFF08][^)\uFF09]*[)\uFF09]/g, ' ');
+    scanTextForCategories(cleanedFirst, 2);
   }
 
   // Extract explicit English "X is a/an <phrase>" taxonomic predicate if still empty

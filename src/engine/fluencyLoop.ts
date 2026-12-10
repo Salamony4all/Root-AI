@@ -1636,7 +1636,7 @@ function applyCohesionAndAnaphoraTransform(
         curr = `كما أنّ ${curr}`;
       } else {
         const conn = i === sentences.length - 1 ? 'Moreover,' : 'Specifically,';
-        const lowered = /^[A-Z][a-z]/.test(curr) && !/^(?:I|Musa|Isa|Salma|Arabic|Mīzān)\b/.test(curr)
+        const lowered = /^[A-Z][a-z]/.test(curr) && !/^(?:I|Musa|Isa|Salma|Ali|Zayd|Zaid|Khalid|Tariq|Salim|Amr|Saeed|Yusuf|Hasan|Hind|Zaynab|Noura|Aisha|Layla|Fatima|Maryam|Umar|Omar|Farid|Arabic|Mīzān)\b/.test(curr)
           ? `${curr[0].toLowerCase()}${curr.slice(1)}`
           : curr;
         curr = `${conn} ${lowered}`;

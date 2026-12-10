@@ -10,6 +10,7 @@ import { ArabicCoreThinkingTrace } from '../engine/thinkingTrace';
 import { PhraseNode } from '../engine/phraseParser';
 import { TreeOfWordsView } from './TreeOfWordsView';
 import { HypothesisBoard } from './HypothesisBoard';
+import { resolveTextDirection } from './AbductiveHypothesesCard';
 
 interface ThinkingTraceDisclosureProps {
   trace: ArabicCoreThinkingTrace;
@@ -114,10 +115,10 @@ export function ThinkingTraceDisclosure({ trace }: ThinkingTraceDisclosureProps)
                   )}
                 <span className="text-slate-400">→</span>
                 <span
-                  dir={/[\u0600-\u06FF]/.test(trace.step1IngressIR.arabicIR) ? 'rtl' : 'ltr'}
-                  lang={/[\u0600-\u06FF]/.test(trace.step1IngressIR.arabicIR) ? 'ar' : undefined}
+                  dir={resolveTextDirection(trace.step1IngressIR.arabicIR)}
+                  lang={resolveTextDirection(trace.step1IngressIR.arabicIR) === 'rtl' ? 'ar' : undefined}
                   className={
-                    /[\u0600-\u06FF]/.test(trace.step1IngressIR.arabicIR)
+                    resolveTextDirection(trace.step1IngressIR.arabicIR) === 'rtl'
                       ? 'font-arabic text-base font-medium text-slate-900 dark:text-slate-50'
                       : 'font-mono text-[11px] font-medium text-slate-900 dark:text-slate-100'
                   }
@@ -343,6 +344,7 @@ export function ThinkingTraceDisclosure({ trace }: ThinkingTraceDisclosureProps)
                 )}
               </div>
               <p
+                dir={resolveTextDirection(trace.step3SyntacticGuard.summary)}
                 className={
                   trace.step3SyntacticGuard.status === 'HALT'
                     ? 'font-medium text-rose-700 dark:text-rose-400'
@@ -354,7 +356,11 @@ export function ThinkingTraceDisclosure({ trace }: ThinkingTraceDisclosureProps)
               {trace.step3SyntacticGuard.violations.length > 0 && (
                 <ul className="mt-1 space-y-0.5 text-rose-600 dark:text-rose-400">
                   {trace.step3SyntacticGuard.violations.map((v, idx) => (
-                    <li key={idx} className="font-mono text-[11px]">
+                    <li
+                      key={idx}
+                      dir={resolveTextDirection(v)}
+                      className="font-mono text-[11px]"
+                    >
                       • {v}
                     </li>
                   ))}

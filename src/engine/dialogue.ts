@@ -43,7 +43,33 @@ import {
   disambiguateUnvoweledSentence,
   isUnvoweledOrPartiallyVoweled,
 } from './unvoweledBeam';
-export type { ArabicCoreThinkingTrace, TokenUnzipTraceItem, TreeOfWordsGenerationResult };
+import {
+  abduceLexicalAmbiguityTie,
+  abduceSituationQuery,
+  abduceUnvoweledBeamTie,
+  AbductiveHypothesis,
+  confirmSituationHypothesis,
+  LexicalRootCandidateSpec,
+  parseAbductiveConfirmation,
+  PendingAbductiveContext,
+} from './abduction';
+import {
+  classifyCommunicativeIntent,
+  CommunicativeIntent,
+  CoreferenceResolutionOutcome,
+  createEmptySalienceRegister,
+  EntitySalienceRegister,
+  linearizePragmaticQueryArabic,
+  resolveNarrativeClauseCoreference,
+  splitNarrativeParagraph,
+  synthesizeNarrativePragmaticSummary,
+  updateSalienceFromClause,
+} from './pragmatics';
+import {
+  lookupBilingualVerbByRoot,
+  toEnglishEntitySurface,
+} from './canonicalEntity';
+export type { ArabicCoreThinkingTrace, TokenUnzipTraceItem, TreeOfWordsGenerationResult, AbductiveHypothesis, CommunicativeIntent, EntitySalienceRegister };
 import {
   extractOpenWorldClaimsFromWebDoc,
   fetchWebSotLookup,
@@ -224,19 +250,35 @@ import {
 } from './craftRuntime';
 import { extractCandidateDatalogSentences } from './craftGrounder';
 import {
+  decomposeArabicParticipleCandidates,
+  synthesizeMorphWord,
+} from './morphologicalAlgebra';
+import {
   applySituationStatement,
   createEmptySituationState,
   hasSituationKnowledge,
   isSituationQuery,
   isSituationStatement,
   parseSituationQuery,
+  parseSituationStatement,
   querySituationState,
+  recordVerifiedClauseMorphology,
   runSituationBenchmarkSuite,
   SituationBenchmarkReport,
   SituationWorldState,
+  splitCoordinatedSituationClauses,
 } from './situationEngine';
-export type { AgenticExecutionResult, ConnectedGithubContext, CorrespondenceDraft, CraftArtifact, CraftGoalExecutionSummary, CraftWorkspaceState, CrossVerificationReport, DialectNormalizationResult, DiscourseTurnRecord, FluencyBenchmarkReport, FluencySourceContext, GithubFollowUpAction, InstalledMarkdownSkill, RootGraphNeuralTrace, SeedKnowledgeStore, SelfDevelopLoopTrace, SerializedRootGraphSnapshot, SituationBenchmarkReport, SituationWorldState, SkillComplianceAudit, StructuredArtifactOutput, SynthesizedToolContract };
-export { runSituationBenchmarkSuite };
+import {
+  analyzeLosslessInput,
+  applySpecToSituationState,
+  formatSpecEntitiesForArabicSummary,
+  LosslessFrontendSummary,
+  sealLosslessSummary,
+  specAssertionToEnglishClause,
+  UnmappedSpanEntry,
+} from './losslessFrontend';
+export type { AgenticExecutionResult, ConnectedGithubContext, CorrespondenceDraft, CraftArtifact, CraftGoalExecutionSummary, CraftWorkspaceState, CrossVerificationReport, DialectNormalizationResult, DiscourseTurnRecord, FluencyBenchmarkReport, FluencySourceContext, GithubFollowUpAction, InstalledMarkdownSkill, LosslessFrontendSummary, RootGraphNeuralTrace, SeedKnowledgeStore, SelfDevelopLoopTrace, SerializedRootGraphSnapshot, SituationBenchmarkReport, SituationWorldState, SkillComplianceAudit, StructuredArtifactOutput, SynthesizedToolContract, UnmappedSpanEntry };
+export { runSituationBenchmarkSuite, splitCoordinatedSituationClauses };
 
 export type SpeechAct =
   | 'ASSERT'
@@ -281,6 +323,9 @@ export interface DiscourseState {
   connectedGithub?: ConnectedGithubContext | null;
   craftWorkspace?: CraftWorkspaceState;
   situationState?: SituationWorldState;
+  pendingAbductiveHypotheses?: PendingAbductiveContext | null;
+  /** Phase 5: Entity & Salience Register for deterministic pronoun & dual coreference */
+  salienceRegister?: EntitySalienceRegister;
 }
 
 export interface DialogueMessage {
@@ -288,6 +333,10 @@ export interface DialogueMessage {
   role: 'user' | 'assistant';
   text: string;
   arabicText?: string;
+  /** Phase 5: Pragmatic intent-focused Arabic headline (Theme/Rheme + al-Faṣl wal-Waṣl) */
+  pragmaticSummaryAr?: string;
+  /** Phase 5: Classified communicative intent (المقام والقصد) */
+  communicativeIntent?: CommunicativeIntent;
   speechAct: SpeechAct;
   resolvedInput?: string;
   arabicIR?: string;
@@ -308,6 +357,12 @@ export interface DialogueMessage {
   craftGoalSummary?: CraftGoalExecutionSummary;
   craftCrossVerification?: CrossVerificationReport;
   thinkingTrace?: ArabicCoreThinkingTrace;
+  /** Phase 4: Bounded (K<=3) unproven abductive hypotheses attached ONLY to INSUFFICIENT_EVIDENCE / AMBIGUOUS_TIE turns */
+  abductiveHypotheses?: AbductiveHypothesis[];
+  /** Phase 8: Explicit non-empty residue spans never silently dropped (100% input accountability) */
+  unmappedSpans?: UnmappedSpanEntry[];
+  /** Phase 8: Sealed summary of deterministic lossless normalization and spec compilation */
+  losslessSummary?: LosslessFrontendSummary;
   durationMs?: number;
   timestamp: number;
 }
@@ -346,6 +401,8 @@ export function createInitialDiscourseState(): DiscourseState {
     recentTurns: [],
     craftWorkspace: createEmptyCraftWorkspace(),
     situationState: createEmptySituationState(),
+    pendingAbductiveHypotheses: null,
+    salienceRegister: createEmptySalienceRegister(),
   };
 }
 
@@ -536,7 +593,7 @@ export function classifySpeechAct(input: string, state: DiscourseState): SpeechA
     trimmed.endsWith('?') ||
     trimmed.endsWith('؟') ||
     /^(who|what|where|why|does|did|is)\b/i.test(trimmed) ||
-    /^(من|مَنْ|ماذا|مَاذَا|أين|أَيْنَ|اين|هل|هَلْ|كم|كَمْ|لماذا|لِمَاذَا)\s/.test(stripDiacritics(trimmed));
+    /^(?:[وف])?(من|مَنْ|ماذا|مَاذَا|أين|أَيْنَ|اين|هل|هَلْ|كم|كَمْ|لماذا|لِمَاذَا)\s/.test(stripDiacritics(trimmed));
 
   if (state.mode === 'AWAITING_FACT' && state.pendingClarification && !looksLikeQuestion) {
     return 'CLARIFY_REPLY';
@@ -549,12 +606,26 @@ export function classifySpeechAct(input: string, state: DiscourseState): SpeechA
 
 /**
  * Splits a multi-sentence Arabic or bilingual paragraph into ordered atomic sentences
- * while preserving decimal numbers (e.g. `500.25`), ISO dates, and URLs.
+ * while preserving decimal numbers (e.g. `500.25`), ISO dates, URLs, and quoted speech `«...»`,
+ * and expanding narrative connectors (`، لكنه`, `، ففتح`, `ودخلا`, `، ثم`).
  */
 export function splitArabicParagraph(input: string): string[] {
   const trimmed = input.trim();
   if (!trimmed || trimmed.startsWith('/')) {
     return trimmed ? [trimmed] : [];
+  }
+  if (isArabicText(trimmed)) {
+    const narrativeParts = splitNarrativeParagraph(trimmed);
+    const expanded: string[] = [];
+    for (const part of narrativeParts) {
+      const coordParts = splitCoordinatedSituationClauses(part);
+      if (coordParts.length >= 2) {
+        expanded.push(...coordParts);
+      } else {
+        expanded.push(part);
+      }
+    }
+    return expanded;
   }
 
   const out: string[] = [];
@@ -595,6 +666,18 @@ export function splitArabicParagraph(input: string): string[] {
   }
   flush();
   return out;
+}
+
+function isPureCausalSituationQuery(parsed: ReturnType<typeof parseSituationQuery>): boolean {
+  if (!parsed) return false;
+  return (
+    parsed.kind === 'YES_NO_STATE' ||
+    parsed.kind === 'YES_NO_MORPH_STATE' ||
+    parsed.kind === 'WHO_MORPH_AGENT' ||
+    parsed.kind === 'YES_NO_GOAL_SEEK' ||
+    parsed.kind === 'WHAT_STATE' ||
+    parsed.kind === 'WHAT_SEEKS'
+  );
 }
 
 /**
@@ -805,6 +888,8 @@ export interface ProcessDialogueParams {
   recentMessages?: DialogueMessage[];
   /** Internal recursion guard when executing multi-sentence paragraphs */
   _isParagraphChild?: boolean;
+  /** Internal recursion guard when lossless frontend re-dispatches normalized prose */
+  _skipLosslessFrontend?: boolean;
 }
 
 export interface ProcessDialogueOutput {
@@ -1030,6 +1115,10 @@ export async function processDialogueTurn(
     Boolean(msg.codePreview) ||
     Boolean(msg.suggestedActions?.length) ||
     Boolean(msg.thinkingTrace?.fluencyLoop) ||
+    Boolean(msg.communicativeIntent) ||
+    Boolean(msg.losslessSummary) ||
+    Boolean(msg.unmappedSpans?.length) ||
+    (Boolean(enrichedOut.paragraphResults) && msg.speechAct === 'QUERY') ||
     originalTrimmed.startsWith('/');
 
   if (!skipUniversalPolish && msg.text.trim().length > 0) {
@@ -1145,6 +1234,8 @@ async function processDialogueTurnCore(
     turnCount: turnNum,
     seedStore: activeSeedStore,
   };
+  let losslessFrontendPreview: Awaited<ReturnType<typeof analyzeLosslessInput>> | null = null;
+  let losslessSummaryPreview: LosslessFrontendSummary | undefined;
 
   // ==========================================================================
   // 0.0 EXPLICIT FLUENCY SELF-CRITIQUE & REFINEMENT COMMANDS
@@ -1338,6 +1429,403 @@ async function processDialogueTurnCore(
         },
         nextState,
       };
+    }
+
+    // 0.0C-FRONTEND. PHASE 8 ZERO-LLM LOSSLESS INPUT FRONTEND & RESIDUE LEDGER
+    if (
+      !params._skipLosslessFrontend &&
+      !originalRawInput.startsWith('/') &&
+      params.state.mode !== 'AWAITING_FACT' &&
+      !parseSkillRegistryCommand(originalRawInput)
+    ) {
+      const losslessRes = await analyzeLosslessInput(originalRawInput, enrichedCorpus);
+      losslessFrontendPreview = losslessRes;
+      if (
+        losslessRes.unmappedSpans.length > 0 ||
+        losslessRes.hasSpecs ||
+        losslessRes.orthographyTransforms.length > 0
+      ) {
+        losslessSummaryPreview = await sealLosslessSummary(losslessRes);
+      }
+
+      const isStructuredSpecTurn =
+        losslessRes.interfaces.length > 0 ||
+        losslessRes.routes.length > 0 ||
+        losslessRes.stateRules.length > 0 ||
+        (losslessRes.assertions.length > 0 &&
+          (losslessRes.contradictions.length > 0 ||
+            losslessRes.unmappedSpans.length > 0 ||
+            losslessRes.orthographyTransforms.some((t) => t.kind === 'bullet_prefix')));
+
+      if (isStructuredSpecTurn) {
+        const baseSitState = nextState.situationState ?? createEmptySituationState();
+        const specApply = applySpecToSituationState(losslessRes, baseSitState);
+        if (specApply.halted) {
+          const ms = elapsedMs();
+          const conflictLines = specApply.contradictions.map(
+            (c) =>
+              `• CONTRADICTION_HALT (L${c.spanA.line} vs L${c.spanB.line}): ${c.reason} ("${c.spanA.rawText}" ⊥ "${c.spanB.rawText}")`
+          );
+          const haltSummaryText = `CONTRADICTION_HALT — Specification rejected (${specApply.contradictions.length} conflict(s)) without mutating live KB:\n${conflictLines.join('\n')}`;
+          const haltProofHash = await sealDialogueTurn({
+            mode: 'LOSSLESS_SPEC_CONTRADICTION_HALT',
+            contradictions: specApply.contradictions.map((c) => c.reason),
+            unmappedCount: losslessRes.unmappedSpans.length,
+            parentFactHashes,
+          });
+          const unmappedOut =
+            losslessRes.unmappedSpans.length > 0 ? losslessRes.unmappedSpans : undefined;
+          const trace = buildToolThinkingTrace({
+            durationMs: ms,
+            rawInput: originalRawInput,
+            arabicIR: 'تَوَقُّفُ تَنَاقُضِ الْمُوَاصَفَاتِ (CONTRADICTION_HALT)',
+            halted: true,
+            toolName: 'lossless_spec_frontend',
+            guardSummary: `Zero-LLM Lossless Spec Gate caught ${specApply.contradictions.length} contradiction(s) across ${losslessRes.compiledUnits.length} compiled unit(s).`,
+            violations: specApply.contradictions.map(
+              (c) => `L${c.spanA.line} "${c.spanA.rawText}" ⊥ L${c.spanB.line} "${c.spanB.rawText}": ${c.reason}`
+            ),
+            datalogSteps: [
+              ...losslessRes.extractedHornRules.map(
+                (r) => `Candidate Horn Rule ${r.id}: ${r.formalNotation}`
+              ),
+              ...losslessRes.entailedAssertions.map(
+                (e) => `Horn Entailment (${e.derivedFromRuleId}): ${specAssertionToEnglishClause(e)}`
+              ),
+              ...losslessRes.unmappedSpans.map(
+                (u) => `Residue [L${u.span.line} · ${u.reason}]: ${u.text}`
+              ),
+            ],
+            parentHashes: parentFactHashes,
+            outputHash: haltProofHash,
+          });
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: haltSummaryText,
+              arabicText: `توقّف تناقض (CONTRADICTION_HALT): تعارض ${specApply.contradictions.length} في المواصفات المدخلة.`,
+              communicativeIntent: 'CHALLENGE_CONTRADICTION',
+              speechAct: 'ASSERT',
+              arabicIR: 'SPEC_CONTRADICTION_HALT',
+              proofHash: haltProofHash,
+              parentFactHashes,
+              status: 'HALTED',
+              unmappedSpans: unmappedOut,
+              losslessSummary: losslessSummaryPreview,
+              details: [
+                ...conflictLines,
+                ...losslessRes.unmappedSpans.map(
+                  (u) => `Unmapped [L${u.span.line} · ${u.reason}]: "${u.text}"`
+                ),
+              ],
+              thinkingTrace: trace,
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState: params.state,
+          };
+        }
+
+        // Spec is consistent locally & against live situation state — prepare working state
+        let workingState: DiscourseState = {
+          ...nextState,
+          situationState: specApply.nextState,
+        };
+        let workingSal = workingState.salienceRegister ?? createEmptySalienceRegister();
+        for (const iface of losslessRes.interfaces) {
+          workingSal = updateSalienceFromClause(workingSal, `${iface.name} is created`);
+        }
+        for (const r of losslessRes.routes) {
+          workingSal = updateSalienceFromClause(workingSal, `${r.entityName} is created`);
+        }
+        for (const a of [...losslessRes.assertions, ...losslessRes.entailedAssertions]) {
+          workingSal = updateSalienceFromClause(workingSal, specAssertionToEnglishClause(a));
+        }
+        workingState = { ...workingState, salienceRegister: workingSal };
+
+        // Also execute any non-spec prose/situation units in the same mixed message!
+        const SPEC_UNIT_KINDS = new Set([
+          'TS_INTERFACE_SPEC',
+          'HTTP_ROUTE_SPEC',
+          'STATE_RULE_SPEC',
+          'ENTITY_STATE_ASSERTION',
+        ]);
+        const mixedProseUnits = losslessRes.compiledUnits.filter(
+          (u) => !SPEC_UNIT_KINDS.has(u.kind)
+        );
+        let curFacts = [...params.facts];
+        let curRules = [...params.rules];
+        let curCorpus = enrichedCorpus;
+        let curQuantStore = activeQuantStore;
+        let curMultiMem = params.multiClauseMemory ?? createEmptyMultiClauseMemory();
+        const proseSummaries: ParagraphSentenceSummary[] = [];
+        let proseContradictionText: string | null = null;
+        let proseContradictionHash: string | null = null;
+
+        for (let i = 0; i < mixedProseUnits.length; i++) {
+          const u = mixedProseUnits[i];
+          const stepOut = await processDialogueTurnCore({
+            ...params,
+            userInput: u.normalizedClause,
+            state: workingState,
+            facts: curFacts,
+            rules: curRules,
+            corpus: curCorpus,
+            quantStore: curQuantStore,
+            multiClauseMemory: curMultiMem,
+            _isParagraphChild: true,
+            _skipLosslessFrontend: true,
+            onCommitVerifiedRun: (run, prov) => {
+              const res = params.onCommitVerifiedRun(run, prov);
+              curFacts = res.updatedFacts;
+              return res;
+            },
+            onCorpusUpdated: (c) => {
+              curCorpus = c;
+              params.onCorpusUpdated?.(c);
+            },
+            onRuleCompiled: (rule) => {
+              if (!curRules.some((r) => r.id === rule.id)) {
+                curRules = [...curRules, rule];
+              }
+              params.onRuleCompiled?.(rule);
+            },
+            onQuantStoreUpdated: (q) => {
+              curQuantStore = q;
+              params.onQuantStoreUpdated?.(q);
+            },
+            onMultiClauseMemoryUpdated: (m) => {
+              curMultiMem = m;
+              params.onMultiClauseMemoryUpdated?.(m);
+            },
+          });
+          if (
+            stepOut.assistantMessage.status === 'HALTED' &&
+            /توقّف تناقض|CONTRADICTION/i.test(stepOut.assistantMessage.text)
+          ) {
+            proseContradictionText = stepOut.assistantMessage.text;
+            proseContradictionHash = stepOut.assistantMessage.proofHash ?? null;
+            break;
+          }
+          workingState = stepOut.nextState;
+          if (stepOut.nextQuantStore) curQuantStore = stepOut.nextQuantStore;
+          if (stepOut.nextMultiClauseMemory) curMultiMem = stepOut.nextMultiClauseMemory;
+          proseSummaries.push({
+            index: i + 1,
+            input: u.normalizedClause,
+            status: stepOut.assistantMessage.status,
+            restoredArabic:
+              stepOut.assistantMessage.arabicText ?? stepOut.assistantMessage.arabicIR,
+            answer: stepOut.assistantMessage.text,
+            proofHash:
+              stepOut.assistantMessage.proofHash ??
+              (await sha256Hex(canonicalStringify({ i, clause: u.normalizedClause }))),
+          });
+        }
+
+        if (proseContradictionText) {
+          const ms = elapsedMs();
+          const haltProofHash =
+            proseContradictionHash ??
+            (await sealDialogueTurn({
+              mode: 'MIXED_SPEC_CONTRADICTION_HALT',
+              reason: proseContradictionText,
+            }));
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: `CONTRADICTION_HALT: ${proseContradictionText}`,
+              arabicText: `توقّف تناقض (CONTRADICTION_HALT): ${proseContradictionText}`,
+              communicativeIntent: 'CHALLENGE_CONTRADICTION',
+              speechAct: 'ASSERT',
+              arabicIR: 'MIXED_SPEC_CONTRADICTION_HALT',
+              proofHash: haltProofHash,
+              parentFactHashes,
+              status: 'HALTED',
+              unmappedSpans:
+                losslessRes.unmappedSpans.length > 0 ? losslessRes.unmappedSpans : undefined,
+              losslessSummary: losslessSummaryPreview,
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState: params.state,
+          };
+        }
+
+        // Commit extracted Horn rules only after zero-contradiction validation passes
+        for (const r of losslessRes.extractedHornRules) {
+          if (!curRules.some((existing) => existing.id === r.id)) {
+            curRules = [...curRules, r];
+            params.onRuleCompiled?.(r);
+          }
+        }
+
+        const specBullets: string[] = [
+          ...losslessRes.interfaces.map(
+            (i) =>
+              `• Interface \`${i.name}\` (${i.fields.map((f) => f.name).join(', ') || 'empty'})`
+          ),
+          ...losslessRes.routes.map(
+            (r) =>
+              `• Route \`${r.routeKey}\` → entity ${r.entityName} (${r.assertions.map((a) => `${a.dimension}=${a.rawPredicate}`).join(', ') || 'registered'})`
+          ),
+          ...losslessRes.extractedHornRules.map(
+            (r) => `• Horn Rule [${r.id}]: ${r.formalNotation}`
+          ),
+          ...losslessRes.assertions
+            .filter(
+              (a) =>
+                !losslessRes.routes.some((r) =>
+                  r.assertions.some(
+                    (ra) =>
+                      ra.entityKey === a.entityKey &&
+                      ra.dimension === a.dimension &&
+                      ra.sourceSpan.start === a.sourceSpan.start
+                  )
+                )
+            )
+            .map((a) => `• State Assertion: ${specAssertionToEnglishClause(a)}`),
+          ...losslessRes.entailedAssertions.map(
+            (e) =>
+              `• Horn Entailment (${e.derivedFromRuleId}): ${specAssertionToEnglishClause(e)}`
+          ),
+          ...proseSummaries.map(
+            (p) => `• Clause [${p.status}]: ${p.restoredArabic ?? p.answer}`
+          ),
+        ];
+
+        const proofHash = await sealDialogueTurn({
+          mode: 'LOSSLESS_SPEC_COMPILED',
+          summaryHash: losslessSummaryPreview?.proofHash,
+          ruleIds: losslessRes.extractedHornRules.map((r) => r.id),
+          proseHashes: proseSummaries.map((p) => p.proofHash),
+          parentFactHashes,
+        });
+        const ms = elapsedMs();
+        const arEntities = formatSpecEntitiesForArabicSummary(losslessRes);
+        const arHeadline = `تجميع حتمي (بدون LLM): ${losslessRes.compiledUnits.length} وحدة${arEntities ? ` (${arEntities})` : ''}، ${losslessRes.extractedHornRules.length} قاعدة هورن، تغطية الإدخال ١٠٠٪.`;
+        const summaryHeader = `Zero-LLM Lossless Compiler verified ${losslessRes.compiledUnits.length} unit(s) (${losslessRes.interfaces.length} interface(s), ${losslessRes.routes.length} route(s), ${losslessRes.extractedHornRules.length} Horn rule(s), ${specApply.committedCount} committed state assertion(s)${proseSummaries.length > 0 ? `, ${proseSummaries.length} prose clause(s)` : ''})${losslessRes.unmappedSpans.length > 0 ? ` · ${losslessRes.unmappedSpans.length} unmapped span(s) accounted` : ''}:`;
+        const unmappedOut =
+          losslessRes.unmappedSpans.length > 0 ? losslessRes.unmappedSpans : undefined;
+
+        const trace = buildToolThinkingTrace({
+          durationMs: ms,
+          rawInput: originalRawInput,
+          arabicIR: arHeadline,
+          halted: false,
+          toolName: 'lossless_spec_frontend',
+          guardSummary: summaryHeader,
+          datalogSteps: [
+            ...specBullets,
+            ...losslessRes.orthographyTransforms.map(
+              (t) => `Orthography [${t.kind}]: "${t.before}" → "${t.after}"`
+            ),
+            ...losslessRes.unmappedSpans.map(
+              (u) => `Residue [L${u.span.line} · ${u.reason}]: "${u.text}"`
+            ),
+          ],
+          parentHashes: parentFactHashes,
+          outputHash: proofHash,
+        });
+
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: `${summaryHeader}\n${specBullets.join('\n')}`,
+            arabicText: arHeadline,
+            speechAct: 'ASSERT',
+            arabicIR: arHeadline,
+            proofHash,
+            parentFactHashes,
+            status: 'VERIFIED',
+            unmappedSpans: unmappedOut,
+            losslessSummary: losslessSummaryPreview,
+            details: [
+              ...specBullets,
+              ...losslessRes.orthographyTransforms.map(
+                (t) => `Orthography [${t.kind}]: "${t.before}" → "${t.after}"`
+              ),
+              ...losslessRes.unmappedSpans.map(
+                (u) => `Unmapped [L${u.span.line} · ${u.reason}]: "${u.text}"`
+              ),
+            ],
+            thinkingTrace: trace,
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState: workingState,
+          compiledRules:
+            losslessRes.extractedHornRules.length > 0
+              ? losslessRes.extractedHornRules
+              : undefined,
+          nextQuantStore: curQuantStore,
+          nextMultiClauseMemory: curMultiMem,
+          paragraphResults: proseSummaries.length > 0 ? proseSummaries : undefined,
+        };
+      }
+
+      const hasRealOrthographyChange = losslessRes.orthographyTransforms.some(
+        (t) =>
+          t.kind === 'elongation' ||
+          t.kind === 'tatweel' ||
+          t.kind === 'alef_variant' ||
+          t.kind === 'ya_alef_maqsura' ||
+          t.kind === 'ta_marbuta' ||
+          t.kind === 'bullet_prefix'
+      );
+      const explicitResidueSpans = losslessRes.unmappedSpans.filter(
+        (u) => u.reason === 'UNPARSED_FILLER' || u.reason === 'CODE_COMMENT_OR_STMT'
+      );
+
+      // Non-spec messy / elongated / bulleted prose or prose + side-note residue:
+      if (
+        losslessRes.compiledUnits.length > 0 &&
+        (hasRealOrthographyChange || explicitResidueSpans.length > 0)
+      ) {
+        const joinedNormalized =
+          losslessRes.compiledUnits.length === 1
+            ? losslessRes.compiledUnits[0].normalizedClause.trim()
+            : losslessRes.compiledUnits
+                .map((u) => {
+                  const c = u.normalizedClause.trim();
+                  return /[؟?.!]$/.test(c) ? c : `${c}.`;
+                })
+                .join(' ');
+        const delegated = await processDialogueTurnCore({
+          ...params,
+          userInput: joinedNormalized,
+          _skipLosslessFrontend: true,
+        });
+        const existingDetails = delegated.assistantMessage.details ?? [];
+        const orthNotes = losslessRes.orthographyTransforms
+          .slice(0, 6)
+          .map((t) => `Orthography [${t.kind}]: "${t.before}" → "${t.after}"`);
+        const unmappedNotes = losslessRes.unmappedSpans.map(
+          (u) => `Residue [L${u.span.line} · ${u.reason}]: "${u.text}"`
+        );
+        return {
+          ...delegated,
+          userMessage,
+          assistantMessage: {
+            ...delegated.assistantMessage,
+            resolvedInput:
+              delegated.assistantMessage.resolvedInput ?? joinedNormalized,
+            details: [...orthNotes, ...unmappedNotes, ...existingDetails],
+            unmappedSpans:
+              losslessRes.unmappedSpans.length > 0
+                ? losslessRes.unmappedSpans
+                : delegated.assistantMessage.unmappedSpans,
+            losslessSummary:
+              losslessSummaryPreview ?? delegated.assistantMessage.losslessSummary,
+          },
+        };
+      }
     }
 
     // 0.0-CRAFT STORYTOLD-INSPIRED EYES, HANDS & LEGS MULTIMODAL WORKBENCH
@@ -2513,6 +3001,11 @@ async function processDialogueTurnCore(
           proofHash,
           parentFactHashes,
           status: 'HALTED',
+          unmappedSpans:
+            losslessFrontendPreview && losslessFrontendPreview.unmappedSpans.length > 0
+              ? losslessFrontendPreview.unmappedSpans
+              : undefined,
+          losslessSummary: losslessSummaryPreview,
           details: epistemicAbstain.suggestedActions,
           thinkingTrace: trace,
           durationMs: ms,
@@ -4476,6 +4969,11 @@ async function processDialogueTurnCore(
           proofHash,
           parentFactHashes,
           status: 'HALTED',
+          unmappedSpans:
+            losslessFrontendPreview && losslessFrontendPreview.unmappedSpans.length > 0
+              ? losslessFrontendPreview.unmappedSpans
+              : undefined,
+          losslessSummary: losslessSummaryPreview,
           details: abstain.suggestedActions,
           thinkingTrace: buildQueryThinkingTrace({
             durationMs: ms,
@@ -4690,9 +5188,45 @@ async function processDialogueTurnCore(
   //         BEFORE open-world Web SOT lookup runs.
   // ==========================================================================
   const activeSituationStateEarly = params.state.situationState ?? createEmptySituationState();
+  const activeSalienceEarly = params.state.salienceRegister ?? createEmptySalienceRegister();
+  const hasSelfTaughtRuleEarly = params.rules.some((r) => r.source === 'self_taught');
+  const shouldYieldVocalizedToHornEarly =
+    hasSelfTaughtRuleEarly && /[\u064E-\u0650]/.test(originalRawInput);
+  const isPendingAbductiveConfirmationEarly = Boolean(
+    params.state.pendingAbductiveHypotheses &&
+      parseAbductiveConfirmation(originalRawInput, params.state.pendingAbductiveHypotheses.hypotheses)
+  );
+  const isCoordinatedSituationEarly = splitCoordinatedSituationClauses(originalRawInput).length >= 2;
+  const hasSitKnowledgeEarly = hasSituationKnowledge(activeSituationStateEarly);
+  const corefPreviewEarly =
+    hasSitKnowledgeEarly || activeSalienceEarly.entities.length > 0
+      ? resolveNarrativeClauseCoreference(
+          originalRawInput,
+          activeSalienceEarly,
+          activeSituationStateEarly
+        )
+      : undefined;
+  const resolvedSitQueryEarly =
+    Boolean(corefPreviewEarly) &&
+    (corefPreviewEarly!.status === 'AMBIGUOUS_TIE' ||
+      corefPreviewEarly!.resolvedClauses.some((c) => isSituationQuery(c)));
+  const splitEarly = splitArabicParagraph(originalRawInput);
+  const enMultiQueryEarly =
+    splitEarly.length >= 2 &&
+    splitEarly.every((s) => isSituationStatement(s) || isSituationQuery(s));
+  const isNarrativeParagraphEarly =
+    (hasSitKnowledgeEarly && splitNarrativeParagraph(originalRawInput).length >= 2) ||
+    enMultiQueryEarly;
+  const isPureCausalEmptyStateEarly = isPureCausalSituationQuery(
+    parseSituationQuery(originalRawInput)
+  );
   const isActiveSituationTurnEarly =
-    (hasSituationKnowledge(activeSituationStateEarly) && isSituationQuery(originalRawInput)) ||
-    isSituationStatement(originalRawInput);
+    isPendingAbductiveConfirmationEarly ||
+    isCoordinatedSituationEarly ||
+    isNarrativeParagraphEarly ||
+    isPureCausalEmptyStateEarly ||
+    (hasSitKnowledgeEarly && (isSituationQuery(originalRawInput) || resolvedSitQueryEarly)) ||
+    (!shouldYieldVocalizedToHornEarly && isSituationStatement(originalRawInput));
 
   if (!params._isParagraphChild && params.state.mode !== 'AWAITING_FACT' && !isActiveSituationTurnEarly) {
     const ctxResolution = await resolveChatContextAndKbQuery({
@@ -4798,6 +5332,133 @@ async function processDialogueTurnCore(
       let workingCorpus = enrichedCorpus;
       const isArTerm = /[\u0600-\u06FF]/.test(openSeed.term);
       const normSeedBare = stripDiacritics(openSeed.term).replace(/^ال/, '').toLowerCase();
+
+      // ======================================================================
+      // PHASE 2+4 AMBIGUITY GATE (Single Unvoweled Arabic Word, e.g. `سائل`):
+      // Preserve genuine FST-verified multi-root lexical ambiguities as an
+      // honest `AMBIGUOUS_TIE` HALT with bounded `ABDUCTIVE_HYPOTHESIS` options
+      // instead of collapsing prematurely into a single root / Web SOT guess.
+      // ======================================================================
+      if (openSeed.triggerKind === 'BARE_WORD_SEED' && isArTerm) {
+        const bareToken = stripDiacritics(openSeed.term.trim()).replace(/^ال/, '');
+        const rawParticipleCands = decomposeArabicParticipleCandidates(bareToken);
+        const uniqueRootCands: typeof rawParticipleCands = [];
+        const seenRoots = new Set<string>();
+        for (const cand of rawParticipleCands) {
+          if (cand.fstVerified && !seenRoots.has(cand.root)) {
+            seenRoots.add(cand.root);
+            uniqueRootCands.push(cand);
+          }
+        }
+        if (uniqueRootCands.length >= 2) {
+          const ROOT_GLOSS_TABLE: Readonly<Record<string, { ar: string; en: string }>> = {
+            'س-أ-ل': { ar: 'السؤال والطلب (الشخص السائل)', en: 'asker / questioner (from ask)' },
+            'س-ي-ل': { ar: 'الجريان والسيولة (المادة السائلة / المائع)', en: 'liquid / fluid / flowing (from flow)' },
+            'ق-و-ل': { ar: 'القول والكلام (القائل)', en: 'speaker / sayer' },
+            'ب-ي-ع': { ar: 'البيع والتجارة (البائع)', en: 'seller / vendor' },
+            'ز-أ-ر': { ar: 'الزئير (الزائر للأسد)', en: 'roaring' },
+            'ز-و-ر': { ar: 'الزيارة (الزائر)', en: 'visitor' },
+            'د-أ-م': { ar: 'الاستمرار', en: 'continuing' },
+            'د-و-م': { ar: 'الدوام والبقاء (الدائم)', en: 'lasting / permanent' },
+          };
+
+          const specs: LexicalRootCandidateSpec[] = uniqueRootCands.slice(0, 3).map((cand) => {
+            const corpusRoot = workingCorpus.roots.find((r) => r.root === cand.root);
+            const tableGloss = ROOT_GLOSS_TABLE[cand.root];
+            const vocalizedSurface = synthesizeMorphWord(
+              cand.root,
+              cand.form,
+              cand.role,
+              cand.gender
+            );
+            const roleLabelAr = cand.role === 'active_participle' ? 'اسم فاعل' : 'اسم مفعول';
+            const roleLabelEn = cand.role === 'active_participle' ? 'active participle' : 'passive participle';
+            const phonNote = cand.phonologyRules && cand.phonologyRules.length > 0
+              ? cand.phonologyRules.join(', ')
+              : cand.rootClass;
+            return {
+              root: cand.root,
+              vocalizedSurface,
+              form: cand.form,
+              roleLabelAr,
+              roleLabelEn,
+              glossAr: tableGloss?.ar ?? (corpusRoot?.core_meaning || cand.root),
+              glossEn: tableGloss?.en ?? (corpusRoot?.core_meaning || `${cand.root} (${roleLabelEn})`),
+              phonologyNote: phonNote,
+            };
+          });
+
+          const abdLex = await abduceLexicalAmbiguityTie(openSeed.term, specs);
+          const tieHash = await sealDialogueTurn({
+            mode: 'LEXICAL_AMBIGUOUS_TIE',
+            term: openSeed.term,
+            roots: specs.map((s) => s.root),
+            proposals: abdLex.abductiveHypotheses.map((h) => h.proposalHash),
+          });
+          const ms = elapsedMs();
+          const candidateLinesAr = specs
+            .map(
+              (s, idx) =>
+                `${idx + 1}. ${s.vocalizedSurface} — الجذر «${s.root}» (${s.roleLabelAr} · الوزن ${s.form}): ${s.glossAr}`
+            )
+            .join('\n');
+          const summaryAr = `توقّف احترازي (AMBIGUOUS_TIE): الكلمة غير المشكولة «${openSeed.term}» تحتمل ${specs.length} جذور صرفية مُثبتة بالمحوّل ثنائي الاتجاه (FST):\n${candidateLinesAr}`;
+          nextState = {
+            ...nextState,
+            pendingAbductiveHypotheses: {
+              originalQuery: openSeed.term,
+              originalStatus: 'AMBIGUOUS_TIE',
+              hypotheses: abdLex.abductiveHypotheses,
+            },
+          };
+
+          const trace = buildQueryThinkingTrace({
+            durationMs: ms,
+            rawInput: originalRawInput,
+            arabicIR: `${openSeed.term} → ${specs.map((s) => `(${s.root})`).join(' | ')}`,
+            language: 'AR',
+            halted: true,
+            corpus: workingCorpus,
+            guardSummary: `AMBIGUOUS_TIE: "${openSeed.term}" has ${specs.length} FST-verified root readings (${specs.map((s) => s.root).join(' | ')}); refusing to collapse without user confirmation.`,
+            violations: [
+              `AMBIGUOUS_TIE: Unvoweled token "${openSeed.term}" maps to ${specs.length} distinct FST-verified roots (${specs.map((s) => s.root).join(' | ')}).`,
+            ],
+            datalogSteps: specs.map(
+              (s, idx) =>
+                `Candidate #${idx + 1}: ${s.vocalizedSurface} ← root (${s.root}) [Form ${s.form}, ${s.roleLabelEn}] · ${s.glossEn}`
+            ),
+            action: 'HALT_AND_REPORT',
+            parentHashes: parentFactHashes,
+            outputHash: tieHash,
+          });
+
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: summaryAr,
+              arabicText: `${openSeed.term} ← ${specs.map((s) => `«${s.root}»`).join(' | ')}`,
+              speechAct: 'QUERY',
+              arabicIR: `${openSeed.term} → ${specs.map((s) => s.root).join(' | ')}`,
+              proofHash: tieHash,
+              parentFactHashes,
+              status: 'HALTED',
+              abductiveHypotheses: abdLex.abductiveHypotheses,
+              details: [
+                `AMBIGUOUS_TIE preserved (zero premature root collapse): ${specs.map((s) => `${s.vocalizedSurface} (${s.root})`).join(' | ')}`,
+                ...abdLex.abductiveHypotheses.map(
+                  (h) => `ABDUCTIVE_HYPOTHESIS #${h.rank} (unproven): ${h.proposedPremiseAr}`
+                ),
+              ],
+              thinkingTrace: trace,
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState,
+          };
+        }
+      }
 
       const existingGrown = workingSeedStore.grownConcepts.find((c) => {
         const cTerm = c.term.toLowerCase();
@@ -5165,6 +5826,7 @@ async function processDialogueTurnCore(
       let curMultiMem = params.multiClauseMemory ?? createEmptyMultiClauseMemory();
       const compiledRules: HornRule[] = [];
       const paragraphResults: ParagraphSentenceSummary[] = [];
+      let latestAbductiveHypotheses: AbductiveHypothesis[] | undefined;
 
       for (let i = 0; i < sentences.length; i++) {
         const sent = sentences[i];
@@ -5207,6 +5869,9 @@ async function processDialogueTurnCore(
         curState = stepOut.nextState;
         if (stepOut.nextQuantStore) curQuantStore = stepOut.nextQuantStore;
         if (stepOut.nextMultiClauseMemory) curMultiMem = stepOut.nextMultiClauseMemory;
+        if (stepOut.assistantMessage.abductiveHypotheses && stepOut.assistantMessage.abductiveHypotheses.length > 0) {
+          latestAbductiveHypotheses = stepOut.assistantMessage.abductiveHypotheses;
+        }
 
         paragraphResults.push({
           index: i + 1,
@@ -5228,24 +5893,59 @@ async function processDialogueTurnCore(
       const restoredLines = paragraphResults
         .map((r) => r.restoredArabic)
         .filter((s): s is string => Boolean(s));
+      const activeParagraphHypotheses =
+        curState.pendingAbductiveHypotheses?.hypotheses ?? latestAbductiveHypotheses;
+
+      const pragmaticHeadline = synthesizeNarrativePragmaticSummary(
+        paragraphResults.map((r) => {
+          const cIntent = classifyCommunicativeIntent(r.input);
+          const ansStr = r.restoredArabic ?? r.answer;
+          const isContradiction =
+            r.status === 'HALTED' &&
+            (/توقّف تناقض|CONTRADICTION HALT|يناقض الحالة الثابتة/.test(ansStr) ||
+              /توقّف تناقض|CONTRADICTION HALT/.test(r.answer));
+          return {
+            input: r.input,
+            intent: cIntent.intent,
+            status: r.status === 'DEDUCED' ? 'DEDUCED' : r.status === 'HALTED' ? 'HALTED' : 'VERIFIED',
+            answer: ansStr,
+            isContradiction,
+          };
+        })
+      );
+
+      const allQueries = sentences.every((s) => classifySpeechAct(s, params.state) === 'QUERY');
+      const paragraphIsEnglish = !isArabicText(cleanedParagraphInput);
+      const cleanEnglishQueryText =
+        paragraphIsEnglish && allQueries
+          ? paragraphResults.map((r) => r.answer).join(' ')
+          : `Paragraph Execution (${verifiedCount}/${paragraphResults.length} verified${haltedCount > 0 ? `, ${haltedCount} halted` : ''}) · Merkle Root SHA-256 ${merkleRoot.slice(0, 14)}…:\n${paragraphResults.map((r) => `${r.index}. [${r.status}] ${r.answer}`).join('\n')}`;
 
       return {
         userMessage,
         assistantMessage: {
           id: `A-${turnNum}-${now}`,
           role: 'assistant',
-          text: `Paragraph Execution (${verifiedCount}/${paragraphResults.length} verified${haltedCount > 0 ? `, ${haltedCount} halted` : ''}) · Merkle Root SHA-256 ${merkleRoot.slice(0, 14)}…:\n${paragraphResults.map((r) => `${r.index}. [${r.status}] ${r.answer}`).join('\n')}`,
-          arabicText: restoredLines.length > 0 ? restoredLines.join(' · ') : undefined,
-          speechAct: 'ASSERT',
+          text: cleanEnglishQueryText,
+          arabicText: pragmaticHeadline ?? (restoredLines.length > 0 ? restoredLines.join(' · ') : undefined),
+          pragmaticSummaryAr: pragmaticHeadline,
+          speechAct: allQueries ? 'QUERY' : 'ASSERT',
           arabicIR: restoredLines.join(' | ') || rawInput,
           proofHash: merkleRoot,
           parentFactHashes: leafHashes,
-          status: haltedCount === 0 ? 'VERIFIED' : 'HALTED',
+          status: haltedCount > 0 ? 'HALTED' : allQueries ? 'DEDUCED' : 'VERIFIED',
+          abductiveHypotheses:
+            activeParagraphHypotheses && activeParagraphHypotheses.length > 0
+              ? activeParagraphHypotheses
+              : undefined,
           details: [
             `Merkle Root SHA-256: ${merkleRoot}`,
             ...paragraphResults.map(
               (r) => `#${r.index} [${r.status}] ${r.input} → ${r.restoredArabic ?? r.answer} (${r.proofHash.slice(0, 10)}…)`
             ),
+            ...(activeParagraphHypotheses?.map(
+              (h) => `ABDUCTIVE_HYPOTHESIS #${h.rank} (unproven): ${h.proposedPremiseAr} — confirm with "confirm ${h.rank}" / "تأكيد ${h.rank}"`
+            ) ?? []),
           ],
           thinkingTrace: buildToolThinkingTrace({
             durationMs: ms,
@@ -5916,6 +6616,260 @@ async function processDialogueTurnCore(
   }
 
   // ==========================================================================
+  // 2.9. EXPLICIT ABDUCTIVE HYPOTHESIS CONFIRMATION (PHASE 4 PROMOTION)
+  //      Only when the user explicitly confirms #1..#3 does a sandboxed
+  //      ABDUCTIVE_HYPOTHESIS enter the live gatekeeper & live world state!
+  // ==========================================================================
+  if (params.state.pendingAbductiveHypotheses) {
+    const pendingAbd = params.state.pendingAbductiveHypotheses;
+    const confirmedHyp = parseAbductiveConfirmation(rawInput, pendingAbd.hypotheses);
+    if (confirmedHyp) {
+      const clearedState: DiscourseState = {
+        ...nextState,
+        pendingAbductiveHypotheses: null,
+      };
+      if (confirmedHyp.source === 'LEXICAL_AMBIGUITY_TIE' && confirmedHyp.disambiguatedRoot) {
+        const root = confirmedHyp.disambiguatedRoot;
+        const pastForm = synthesizeMorphWord(root, 'I', 'verb_active', 'M');
+        const activePart = synthesizeMorphWord(root, 'I', 'active_participle', 'M');
+        const passivePart = synthesizeMorphWord(root, 'I', 'passive_participle', 'M');
+        const confirmHash = await sealDialogueTurn({
+          mode: 'LEXICAL_AMBIGUITY_CONFIRMED',
+          originalQuery: pendingAbd.originalQuery,
+          root,
+          proposalHash: confirmedHyp.proposalHash,
+        });
+        const ms = elapsedMs();
+        const textAr = `تمّ اعتماد القراءة #${confirmedHyp.rank} للكلمة «${pendingAbd.originalQuery}» — الجذر «${root}»: ${confirmedHyp.proposedPremiseAr}. الاشتقاق القياسي (الوزن I): ${pastForm} · ${activePart} · ${passivePart}.`;
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: textAr,
+            arabicText: `${activePart} (الجذر «${root}»)`,
+            speechAct: 'CLARIFY_REPLY',
+            arabicIR: `${pendingAbd.originalQuery} → ${root} (${activePart})`,
+            proofHash: confirmHash,
+            parentFactHashes,
+            status: 'VERIFIED',
+            details: [
+              `Confirmed ABDUCTIVE_HYPOTHESIS #${confirmedHyp.rank} (LEXICAL_AMBIGUITY_TIE · SHA-256 ${confirmedHyp.proposalHash.slice(0, 12)}…)`,
+              `FST-verified Form I family for (${root}): ${pastForm}, ${activePart}, ${passivePart}`,
+            ],
+            thinkingTrace: buildQueryThinkingTrace({
+              durationMs: ms,
+              rawInput,
+              arabicIR: `${activePart} (${root})`,
+              language: 'AR',
+              halted: false,
+              corpus: params.corpus,
+              guardSummary: `User-confirmed lexical disambiguation: "${pendingAbd.originalQuery}" → root (${root}) · Form I (${pastForm}, ${activePart}, ${passivePart}).`,
+              datalogSteps: [
+                `Promoted ABDUCTIVE_HYPOTHESIS #${confirmedHyp.rank}: root (${root})`,
+                `Derived Form I family: ${pastForm} · ${activePart} · ${passivePart}`,
+              ],
+              action: 'EMIT_TEXT',
+              parentHashes: parentFactHashes,
+              outputHash: confirmHash,
+            }),
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState: clearedState,
+        };
+      }
+      if (confirmedHyp.source === 'SITUATION_PRECONDITION' || confirmedHyp.source === 'PARTIAL_ORDER_TIE') {
+        const promo = await confirmSituationHypothesis(
+          confirmedHyp,
+          clearedState.situationState ?? createEmptySituationState(),
+          pendingAbd.originalQuery
+        );
+        const ms = elapsedMs();
+        if (!promo.promoted) {
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: `Promotion HALTED: "${confirmedHyp.proposedPremiseAr}" failed live gatekeeper — ${promo.updateResult.explanation}`,
+              arabicText: promo.updateResult.arabicSummary || `توقّف اعتماد الفرضية: ${confirmedHyp.proposedPremiseAr}`,
+              speechAct: 'CLARIFY_REPLY',
+              proofHash: promo.updateResult.proofHash,
+              parentFactHashes,
+              status: 'HALTED',
+              details: promo.updateResult.proofSteps,
+              thinkingTrace: buildQueryThinkingTrace({
+                durationMs: ms,
+                rawInput,
+                arabicIR: confirmedHyp.proposedPremiseAr,
+                language: isArabicText(rawInput) ? 'AR' : 'EN',
+                halted: true,
+                corpus: params.corpus,
+                guardSummary: `Abductive Promotion HALTED: ${promo.updateResult.explanation}`,
+                violations: [promo.updateResult.explanation],
+                datalogSteps: promo.updateResult.proofSteps,
+                action: 'HALT_AND_REPORT',
+                parentHashes: parentFactHashes,
+                outputHash: promo.updateResult.proofHash,
+              }),
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState: clearedState,
+          };
+        }
+        const promotedState: DiscourseState = {
+          ...clearedState,
+          situationState: promo.nextState,
+        };
+        const req = promo.requeryResult;
+        const resolvedAnswer = req && (req.status === 'PROVEN_YES' || req.status === 'PROVEN_NO' || req.status === 'PROVEN_VALUE');
+        const confirmIsArabic = isArabicText(rawInput) || isArabicText(pendingAbd.originalQuery);
+        const textEn = resolvedAnswer
+          ? `Confirmed hypothesis #${confirmedHyp.rank} ("${confirmedHyp.proposedPremiseAr}"). Re-evaluated "${pendingAbd.originalQuery}": ${req.answer}`
+          : `Confirmed hypothesis #${confirmedHyp.rank} ("${confirmedHyp.proposedPremiseAr}"): ${promo.updateResult.explanation}`;
+        const confirmProvenanceAr = `تمّ اعتماد الفرضية #${confirmedHyp.rank} («${confirmedHyp.proposedPremiseAr}»).`;
+        const confirmPragmaticAnswerAr = resolvedAnswer
+          ? linearizePragmaticQueryArabic(
+              pendingAbd.originalQuery,
+              req,
+              classifyCommunicativeIntent(pendingAbd.originalQuery),
+              promo.nextState
+            )
+          : undefined;
+        const textArNoRequery = `تمّ اعتماد الفرضية #${confirmedHyp.rank} («${confirmedHyp.proposedPremiseAr}»): ${promo.updateResult.arabicSummary}`;
+        const proofHashOut = req?.proofHash ?? promo.updateResult.proofHash;
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: confirmIsArabic
+              ? resolvedAnswer
+                ? confirmPragmaticAnswerAr ?? req.arabicAnswer
+                : textArNoRequery
+              : textEn,
+            arabicText: confirmIsArabic
+              ? resolvedAnswer
+                ? confirmProvenanceAr
+                : undefined
+              : confirmPragmaticAnswerAr ?? textArNoRequery,
+            communicativeIntent: 'CONFIRM_HYPOTHESIS',
+            speechAct: 'CLARIFY_REPLY',
+            arabicIR: confirmedHyp.proposedPremiseAr,
+            proofHash: proofHashOut,
+            parentFactHashes,
+            status: resolvedAnswer ? 'DEDUCED' : 'VERIFIED',
+            details: [
+              `Promoted ABDUCTIVE_HYPOTHESIS #${confirmedHyp.rank} (proposal SHA-256 ${confirmedHyp.proposalHash.slice(0, 12)}…)`,
+              ...promo.updateResult.proofSteps,
+              ...(req?.proofSteps ?? []),
+            ],
+            thinkingTrace: buildQueryThinkingTrace({
+              durationMs: ms,
+              rawInput,
+              arabicIR: confirmedHyp.proposedPremiseAr,
+              language: confirmIsArabic ? 'AR' : 'EN',
+              halted: false,
+              corpus: params.corpus,
+              guardSummary: `Promoted ABDUCTIVE_HYPOTHESIS #${confirmedHyp.rank} through live gatekeeper${resolvedAnswer ? ` → ${req.status}` : ''}.`,
+              datalogSteps: [
+                `Promoted premise: ${confirmedHyp.proposedPremiseAr}`,
+                ...promo.updateResult.proofSteps,
+                ...(req?.proofSteps ?? []),
+              ],
+              action: 'EMIT_TEXT',
+              parentHashes: parentFactHashes,
+              outputHash: proofHashOut,
+            }),
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState: promotedState,
+        };
+      } else {
+        // Beam tie-resolution or Horn antecedent promotion via Classical Arabic verifier
+        const vRun = await runVerificationPipeline(
+          confirmedHyp.proposedPremiseAr,
+          params.corpus,
+          params.proofCache
+        );
+        const ms = elapsedMs();
+        if (vRun.verification.status === 'VERIFIED' && vRun.certificate) {
+          const commitRes = params.onCommitVerifiedRun(vRun);
+          if (commitRes.contradiction) {
+            return {
+              userMessage,
+              assistantMessage: {
+                id: `A-${turnNum}-${now}`,
+                role: 'assistant',
+                text: `Promotion HALTED: "${confirmedHyp.proposedPremiseAr}" contradicted live KB — ${commitRes.contradictionReason ?? 'CONTRADICTION_HALT'}.`,
+                speechAct: 'CLARIFY_REPLY',
+                parentFactHashes,
+                status: 'HALTED',
+                durationMs: ms,
+                timestamp: Date.now(),
+              },
+              nextState: clearedState,
+            };
+          }
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: `Confirmed & verified hypothesis #${confirmedHyp.rank}: "${confirmedHyp.proposedPremiseAr}" (SHA-256 ${vRun.certificate.sha256.slice(0, 12)}…).`,
+              arabicText: `تمّ اعتماد وتوثيق الفرضية #${confirmedHyp.rank}: «${confirmedHyp.proposedPremiseAr}».`,
+              speechAct: 'CLARIFY_REPLY',
+              arabicIR: confirmedHyp.proposedPremiseAr,
+              proofHash: vRun.certificate.sha256,
+              parentFactHashes,
+              status: 'VERIFIED',
+              details: [
+                `Promoted ABDUCTIVE_HYPOTHESIS #${confirmedHyp.rank} (${confirmedHyp.source})`,
+                `Certificate SHA-256: ${vRun.certificate.sha256}`,
+              ],
+              thinkingTrace: buildQueryThinkingTrace({
+                durationMs: ms,
+                rawInput,
+                arabicIR: confirmedHyp.proposedPremiseAr,
+                language: 'AR',
+                halted: false,
+                corpus: params.corpus,
+                guardSummary: `Promoted & verified ABDUCTIVE_HYPOTHESIS #${confirmedHyp.rank}: "${confirmedHyp.proposedPremiseAr}".`,
+                datalogSteps: [`Verified premise: ${confirmedHyp.proposedPremiseAr}`],
+                action: 'EMIT_TEXT',
+                parentHashes: parentFactHashes,
+                outputHash: vRun.certificate.sha256,
+              }),
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState: clearedState,
+          };
+        }
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: `Promotion HALTED: "${confirmedHyp.proposedPremiseAr}" did not verify cleanly (${vRun.verification.haltReason ?? 'HALT'}).`,
+            speechAct: 'CLARIFY_REPLY',
+            parentFactHashes,
+            status: 'HALTED',
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState: clearedState,
+        };
+      }
+    }
+    // User did not confirm any pending hypothesis — clear stale pending list before processing new turn
+    nextState = { ...nextState, pendingAbductiveHypotheses: null };
+  }
+
+  // ==========================================================================
   // 3. CLARIFY_REPLY: Resolve AWAITING_FACT loop & auto-answer pending question
   // ==========================================================================
   if (speechAct === 'CLARIFY_REPLY' && params.state.pendingClarification) {
@@ -6208,9 +7162,235 @@ async function processDialogueTurnCore(
   }
 
   // ==========================================================================
-  // 4. PRONOUN RESOLUTION (EN & AR) BEFORE COMPILING TO ARABIC IR
+  // 4. DISCOURSE COREFERENCE & PRONOUN RESOLUTION (PHASE 5 SALIENCE + CLASSIC)
   // ==========================================================================
-  const pronounRes = resolvePronounsInInput(rawInput, nextState);
+  const activeSituationState = nextState.situationState ?? createEmptySituationState();
+  const activeSalience = nextState.salienceRegister ?? createEmptySalienceRegister();
+  let phase5CorefNotes: string[] = [];
+  let phase5ReportedSpeech: { speaker: string; quotedClause: string; rawClause: string } | undefined;
+  let phase5ResolvedSingle: string | undefined;
+  let phase5CorefOutcome: CoreferenceResolutionOutcome | undefined;
+
+  if (
+    isArabicText(rawInput) ||
+    hasSituationKnowledge(activeSituationState) ||
+    activeSalience.entities.length > 0
+  ) {
+    const rawIsAr = isArabicText(rawInput);
+    const corefOut = resolveNarrativeClauseCoreference(rawInput, activeSalience, activeSituationState);
+    if (corefOut.status === 'AMBIGUOUS_TIE') {
+      const tiedArNames = (corefOut.tiedEntities ?? []).map((e) => e.display);
+      const tiedEnNames = (corefOut.tiedEntities ?? []).map((e) => toEnglishEntitySurface(e.display));
+      const tieHash = await sealDialogueTurn({
+        mode: 'COREFERENCE_AMBIGUOUS_TIE',
+        rawInput,
+        tiedNames: tiedArNames,
+        parentFactHashes,
+      });
+      const tieHyps: AbductiveHypothesis[] = await Promise.all(
+        (corefOut.disambiguationPremises ?? []).slice(0, 3).map(async (p, idx) => ({
+          kind: 'ABDUCTIVE_HYPOTHESIS' as const,
+          status: 'UNPROVEN_HYPOTHESIS' as const,
+          rank: idx + 1,
+          source: 'LEXICAL_AMBIGUITY_TIE' as const,
+          proposedPremiseAr: p.premiseAr,
+          proposedPremiseEn: p.premiseEn,
+          rationale: `Unproven coreference candidate binding the pronoun to "${p.entityDisplay}" (فرضية لرفع التباس الضمير).`,
+          sandboxOutcome: `Bind pronoun → ${p.entityDisplay} (${p.premiseEn})`,
+          sandboxProofSteps: [p.premiseEn],
+          requiresUserConfirmation: true as const,
+          proposalHash: await sha256Hex(canonicalStringify({ rank: idx + 1, premiseAr: p.premiseAr, rawInput })),
+        }))
+      );
+      if (tieHyps.length > 0) {
+        nextState = {
+          ...nextState,
+          pendingAbductiveHypotheses: {
+            originalQuery: rawInput,
+            originalStatus: 'AMBIGUOUS_TIE',
+            hypotheses: tieHyps,
+          },
+        };
+      }
+      const ms = elapsedMs();
+      const tieAr = `توقّف لالتباس الضمير (AMBIGUOUS_TIE): يتساوى كلّ من ${tiedArNames.map((n) => `«${n}»`).join(' و')} في الجنس والعدد والرتبة السياقية، لذا يمتنع الميزان عن التخمين.`;
+      const tieEn = `Pronoun ambiguity halt (AMBIGUOUS_TIE): ${tiedEnNames.join(' and ')} are equally salient with matching gender and number, so Mīzān refuses to guess.`;
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: rawIsAr ? tieAr : tieEn,
+          arabicText: tieAr,
+          communicativeIntent: 'DISAMBIGUATE',
+          speechAct,
+          arabicIR: rawInput,
+          proofHash: tieHash,
+          parentFactHashes,
+          status: 'HALTED',
+          abductiveHypotheses: tieHyps.length > 0 ? tieHyps : undefined,
+          details: [
+            ...corefOut.corefNotes,
+            ...tieHyps.map((h) => `ABDUCTIVE_HYPOTHESIS #${h.rank} (unproven): ${rawIsAr ? h.proposedPremiseAr : h.proposedPremiseEn}`),
+          ],
+          thinkingTrace: buildQueryThinkingTrace({
+            durationMs: ms,
+            rawInput,
+            arabicIR: rawInput,
+            language: rawIsAr ? 'AR' : 'EN',
+            halted: true,
+            corpus: params.corpus,
+            guardSummary: `Phase 5 Coreference AMBIGUOUS_TIE: ${corefOut.tieReason ?? tiedArNames.join(' vs ')}`,
+            violations: [corefOut.tieReason ?? tieAr],
+            datalogSteps: corefOut.corefNotes,
+            action: 'HALT_AND_REPORT',
+            parentHashes: parentFactHashes,
+            outputHash: tieHash,
+          }),
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
+    // Dual verb / coordinated-subject expansion (`ودخلا الغرفة` / `Zayd and Ali entered the room`)
+    if (corefOut.status === 'RESOLVED' && corefOut.resolvedClauses.length >= 2) {
+      let curSit = activeSituationState;
+      const dualProofSteps: string[] = [...corefOut.corefNotes];
+      const dualSummariesAr: string[] = [];
+      const dualSummariesEn: string[] = [];
+      const dualHashes: string[] = [];
+      for (const subClause of corefOut.resolvedClauses) {
+        const subUpd = await applySituationStatement(subClause, curSit);
+        if (subUpd.status === 'CONTRADICTION_HALT') {
+          const ms = elapsedMs();
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: rawIsAr ? subUpd.arabicSummary : subUpd.explanation,
+              arabicText: subUpd.arabicSummary,
+              communicativeIntent: 'CHALLENGE_CONTRADICTION',
+              speechAct: 'ASSERT',
+              arabicIR: subUpd.arabicSummary,
+              proofHash: subUpd.proofHash,
+              parentFactHashes,
+              status: 'HALTED',
+              details: [...dualProofSteps, ...subUpd.proofSteps],
+              thinkingTrace: buildQueryThinkingTrace({
+                durationMs: ms,
+                rawInput,
+                resolvedInput: subClause,
+                arabicIR: subUpd.arabicSummary,
+                language: rawIsAr ? 'AR' : 'EN',
+                halted: true,
+                corpus: params.corpus,
+                guardSummary: `Situation Engine CONTRADICTION HALT (dual/coordinated): ${subUpd.explanation}`,
+                violations: [subUpd.explanation],
+                datalogSteps: [...dualProofSteps, ...subUpd.proofSteps],
+                action: 'HALT_AND_REPORT',
+                parentHashes: parentFactHashes,
+                outputHash: subUpd.proofHash,
+              }),
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState,
+          };
+        }
+        if (subUpd.status === 'VERIFIED') {
+          curSit = subUpd.nextState;
+          dualProofSteps.push(...subUpd.proofSteps);
+          dualSummariesAr.push(subUpd.arabicSummary);
+          dualSummariesEn.push(subUpd.explanation);
+          dualHashes.push(subUpd.proofHash);
+        }
+      }
+      if (dualHashes.length > 0) {
+        // Update salience register: coordinated subjects register once from rawInput so equal salience is preserved!
+        let nextSal = updateSalienceFromClause(activeSalience, rawInput);
+        if (nextSal === activeSalience) {
+          for (const subClause of corefOut.resolvedClauses) {
+            nextSal = updateSalienceFromClause(nextSal, subClause);
+          }
+        }
+        nextState = {
+          ...nextState,
+          situationState: curSit,
+          salienceRegister: nextSal,
+        };
+        const combinedHash = await computeMerkleRoot(dualHashes);
+        const ms = elapsedMs();
+        const locMatches = dualSummariesAr.map((s) =>
+          s.match(/^تمّ تحديث الموقع: «([^»]+)» الآن في «([^»]+)»(?:\s*(\([^)]*\)))?\.$/)
+        );
+        let combinedAr: string;
+        if (
+          locMatches.length >= 2 &&
+          locMatches.every((m) => m !== null) &&
+          locMatches.every((m) => m![2] === locMatches[0]![2])
+        ) {
+          const placeDisp = locMatches[0]![2];
+          const agentsJoined = locMatches.map((m) => `«${m![1]}»`).join(' و');
+          const carried = locMatches
+            .map((m) => m![3])
+            .filter(Boolean)
+            .join(' ');
+          combinedAr = `تمّ تحديث الموقع: ${agentsJoined} الآن في «${placeDisp}»${carried ? ` ${carried}` : ''}.`;
+        } else {
+          combinedAr = dualSummariesAr.join(' ');
+        }
+        const combinedEn = dualSummariesEn.join(' ');
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: rawIsAr ? combinedAr : combinedEn,
+            arabicText: combinedAr,
+            communicativeIntent: 'ASSERT_NARRATIVE',
+            speechAct: 'ASSERT',
+            resolvedInput: corefOut.resolvedClauses.join(' · '),
+            arabicIR: combinedAr,
+            proofHash: combinedHash,
+            parentFactHashes: dualHashes,
+            status: 'VERIFIED',
+            details: dualProofSteps,
+            thinkingTrace: buildQueryThinkingTrace({
+              durationMs: ms,
+              rawInput,
+              resolvedInput: corefOut.resolvedClauses.join(' · '),
+              arabicIR: combinedAr,
+              language: rawIsAr ? 'AR' : 'EN',
+              halted: false,
+              corpus: params.corpus,
+              guardSummary: `Phase 5 Coreference Dual/Coordinated Expansion VERIFIED (${corefOut.resolvedClauses.length} atomic events).`,
+              datalogSteps: dualProofSteps,
+              action: 'EMIT_TEXT',
+              parentHashes: dualHashes,
+              outputHash: combinedHash,
+            }),
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+    }
+
+    if (corefOut.status === 'RESOLVED' && corefOut.resolvedClauses.length === 1) {
+      phase5CorefOutcome = corefOut;
+      phase5ResolvedSingle = corefOut.resolvedClauses[0];
+      phase5ReportedSpeech = corefOut.reportedSpeech;
+      phase5CorefNotes = corefOut.corefNotes;
+    }
+  }
+
+  const pronounRes = phase5ResolvedSingle
+    ? { resolved: phase5ResolvedSingle, notes: phase5CorefNotes, unresolvedPronoun: undefined }
+    : resolvePronounsInInput(rawInput, nextState);
   if (pronounRes.unresolvedPronoun) {
     const haltHash = await sealDialogueTurn({
       unresolvedPronoun: pronounRes.unresolvedPronoun,
@@ -6343,9 +7523,13 @@ async function processDialogueTurnCore(
   // 4.6 SITUATION CALCULUS, COMPARATIVE ORDER DAG & PARTITION CONSERVATION
   //     Grounded in reviewed v7 frames.json & commonsense.json (zero LLM).
   // ==========================================================================
-  const activeSituationState = nextState.situationState ?? createEmptySituationState();
-  if (speechAct === 'QUERY' && hasSituationKnowledge(activeSituationState) && isSituationQuery(resolvedInput)) {
-    const parsedSitQ = parseSituationQuery(resolvedInput);
+  const parsedSitPreviewQ = speechAct === 'QUERY' ? parseSituationQuery(resolvedInput) : null;
+  if (
+    speechAct === 'QUERY' &&
+    parsedSitPreviewQ &&
+    (hasSituationKnowledge(activeSituationState) || isPureCausalSituationQuery(parsedSitPreviewQ))
+  ) {
+    const parsedSitQ = parsedSitPreviewQ;
     const sitRes = await querySituationState(resolvedInput, activeSituationState);
     const shouldYieldToClassicFacts =
       sitRes.status === 'INSUFFICIENT_EVIDENCE' &&
@@ -6353,33 +7537,86 @@ async function processDialogueTurnCore(
       params.facts.length > 0;
 
     if (sitRes.status !== 'NOT_MATCHED' && !shouldYieldToClassicFacts) {
-      const ms = elapsedMs();
       const isHalted = sitRes.status === 'AMBIGUOUS_TIE' || sitRes.status === 'INSUFFICIENT_EVIDENCE';
-      const displayText = inputIsArabic ? sitRes.arabicAnswer : sitRes.answer;
+      const intentInfo = classifyCommunicativeIntent(resolvedInput, {
+        hasPendingAbduction: Boolean(nextState.pendingAbductiveHypotheses),
+      });
+      const pragmaticArabicAnswer = linearizePragmaticQueryArabic(
+        resolvedInput,
+        sitRes,
+        intentInfo,
+        activeSituationState
+      );
+      let abductiveHypotheses: AbductiveHypothesis[] | undefined;
+      if (sitRes.status !== 'AMBIGUOUS_TIE') {
+        nextState = {
+          ...nextState,
+          salienceRegister: updateSalienceFromClause(activeSalience, resolvedInput),
+        };
+      }
+      if (isHalted) {
+        const abd = await abduceSituationQuery(resolvedInput, sitRes, activeSituationState);
+        if (abd.abductiveHypotheses.length > 0) {
+          abductiveHypotheses = abd.abductiveHypotheses;
+          nextState = {
+            ...nextState,
+            pendingAbductiveHypotheses: {
+              originalQuery: resolvedInput,
+              originalStatus: abd.originalStatus,
+              hypotheses: abd.abductiveHypotheses,
+            },
+          };
+        }
+      }
+      const ms = elapsedMs();
+      let enDisplayText = sitRes.answer;
+      const objPron = phase5CorefOutcome?.replacedPronouns?.find((p) => p.role === 'object');
+      if (
+        !inputIsArabic &&
+        sitRes.status === 'PROVEN_VALUE' &&
+        parsedSitQ.kind === 'WHO_MORPH_AGENT' &&
+        objPron
+      ) {
+        const vPast = lookupBilingualVerbByRoot(parsedSitQ.root)?.egressPast ?? parsedSitQ.rawParticiple;
+        enDisplayText = `${sitRes.value} ${vPast} ${objPron.original.toLowerCase()}.`;
+      }
+      const displayText = inputIsArabic ? pragmaticArabicAnswer : enDisplayText;
       return {
         userMessage,
         assistantMessage: {
           id: `A-${turnNum}-${now}`,
           role: 'assistant',
           text: displayText,
-          arabicText: sitRes.arabicAnswer,
+          arabicText: pragmaticArabicAnswer,
+          communicativeIntent: intentInfo.intent,
           speechAct: 'QUERY',
-          arabicIR: sitRes.arabicAnswer,
+          arabicIR: pragmaticArabicAnswer,
           proofHash: sitRes.proofHash,
           parentFactHashes,
           status: isHalted ? 'HALTED' : 'DEDUCED',
-          details: [...pronounRes.notes, ...sitRes.proofSteps],
+          abductiveHypotheses,
+          details: [
+            `Pragmatics (${intentInfo.intent} · ${intentInfo.maqamLabelAr})`,
+            ...pronounRes.notes,
+            ...sitRes.proofSteps,
+            ...(abductiveHypotheses?.map(
+              (h) => `ABDUCTIVE_HYPOTHESIS #${h.rank} (unproven): ${h.proposedPremiseAr} — confirm with "confirm ${h.rank}" / "تأكيد ${h.rank}"`
+            ) ?? []),
+          ],
           thinkingTrace: buildQueryThinkingTrace({
             durationMs: ms,
             rawInput,
             resolvedInput: pronounRes.notes.length > 0 ? resolvedInput : undefined,
-            arabicIR: sitRes.arabicAnswer,
+            arabicIR: pragmaticArabicAnswer,
             language: inputIsArabic ? 'AR' : 'EN',
             halted: isHalted,
             corpus: params.corpus,
-            guardSummary: `Situation/Order Engine [${sitRes.status}]: ${sitRes.answer}`,
+            guardSummary: `Situation/Order Engine [${sitRes.status} · ${intentInfo.intent}]: ${sitRes.answer}`,
             violations: isHalted ? [sitRes.answer] : undefined,
-            datalogSteps: sitRes.proofSteps,
+            datalogSteps: [
+              `Pragmatic Intent: ${intentInfo.intent} (${intentInfo.maqamLabelAr})`,
+              ...sitRes.proofSteps,
+            ],
             action: isHalted ? 'HALT_AND_REPORT' : 'EMIT_TEXT',
             parentHashes: parentFactHashes,
             outputHash: sitRes.proofHash,
@@ -6392,8 +7629,48 @@ async function processDialogueTurnCore(
     }
   }
 
-  if (speechAct === 'ASSERT' && isSituationStatement(resolvedInput)) {
-    const sitUpd = await applySituationStatement(resolvedInput, activeSituationState);
+  const hasSelfTaughtRuleSit = params.rules.some((r) => r.source === 'self_taught');
+  const shouldYieldVocalizedToHorn =
+    hasSelfTaughtRuleSit && /[\u064E-\u0650]/.test(resolvedInput);
+  let shouldYieldMorphActionToArabicCore = false;
+  if (speechAct === 'ASSERT' && !shouldYieldVocalizedToHorn && inputIsArabic) {
+    const parsedSitPreview = parseSituationStatement(resolvedInput);
+    if (
+      parsedSitPreview?.kind === 'FRAME_EVENT' &&
+      parsedSitPreview.verbClass === 'morph_action' &&
+      (!parsedSitPreview.morphForm || parsedSitPreview.morphForm === 'I') &&
+      isUnvoweledOrPartiallyVoweled(resolvedInput)
+    ) {
+      const probeBeam = disambiguateUnvoweledSentence(
+        resolvedInput,
+        params.corpus,
+        activeOntology
+      );
+      const isGenuineOov =
+        probeBeam.status === 'HALT' &&
+        ((probeBeam.haltReason?.startsWith('Unvoweled OOV halt:') ?? false) ||
+          (probeBeam.haltReason?.startsWith('Lexical OOV halt:') ?? false));
+      if (!isGenuineOov) {
+        // Lexicon-known Form I sentence (DISAMBIGUATED, AMBIGUOUS_TIE, or grammar HALT):
+        // yield to Direct Arabic Core Path so beam vocalization, verifier, ontology jumps,
+        // and recordVerifiedClauseMorphology all execute with full soundness.
+        shouldYieldMorphActionToArabicCore = true;
+      }
+    }
+  }
+  if (
+    speechAct === 'ASSERT' &&
+    !shouldYieldVocalizedToHorn &&
+    !shouldYieldMorphActionToArabicCore &&
+    isSituationStatement(resolvedInput)
+  ) {
+    const sitUpd = await applySituationStatement(
+      resolvedInput,
+      activeSituationState,
+      phase5ReportedSpeech
+        ? { rawClause: phase5ReportedSpeech.rawClause, speaker: phase5ReportedSpeech.speaker }
+        : undefined
+    );
     if (sitUpd.status !== 'IGNORED') {
       const ms = elapsedMs();
       const isHalted = sitUpd.status === 'CONTRADICTION_HALT';
@@ -6401,6 +7678,7 @@ async function processDialogueTurnCore(
         nextState = {
           ...nextState,
           situationState: sitUpd.nextState,
+          salienceRegister: updateSalienceFromClause(activeSalience, resolvedInput),
         };
       }
       const displayText = inputIsArabic ? sitUpd.arabicSummary : sitUpd.explanation;
@@ -6411,7 +7689,9 @@ async function processDialogueTurnCore(
           role: 'assistant',
           text: displayText,
           arabicText: sitUpd.arabicSummary,
+          communicativeIntent: isHalted ? 'CHALLENGE_CONTRADICTION' : 'ASSERT_NARRATIVE',
           speechAct: 'ASSERT',
+          resolvedInput: pronounRes.notes.length > 0 ? resolvedInput : undefined,
           arabicIR: sitUpd.arabicSummary,
           proofHash: sitUpd.proofHash,
           parentFactHashes,
@@ -6429,7 +7709,7 @@ async function processDialogueTurnCore(
               ? `Situation Engine CONTRADICTION HALT: ${sitUpd.explanation}`
               : `Situation Engine VERIFIED: ${sitUpd.explanation}`,
             violations: isHalted ? [sitUpd.explanation] : undefined,
-            datalogSteps: sitUpd.proofSteps,
+            datalogSteps: [...pronounRes.notes, ...sitUpd.proofSteps],
             action: isHalted ? 'HALT_AND_REPORT' : 'EMIT_TEXT',
             parentHashes: parentFactHashes,
             outputHash: sitUpd.proofHash,
@@ -7195,6 +8475,22 @@ async function processDialogueTurnCore(
 
       if (beam.status === 'AMBIGUOUS_TIE') {
         const tiedLabels = beam.tiedReadings.map((t) => t.label ?? t.vocalizedSentence);
+        const abdTie = await abduceUnvoweledBeamTie({
+          originalInput: resolvedInput,
+          tiedReadings: beam.tiedReadings,
+          liveFacts: params.facts,
+          corpus: params.corpus,
+        });
+        if (abdTie.abductiveHypotheses.length > 0) {
+          nextState = {
+            ...nextState,
+            pendingAbductiveHypotheses: {
+              originalQuery: resolvedInput,
+              originalStatus: 'AMBIGUOUS_TIE',
+              hypotheses: abdTie.abductiveHypotheses,
+            },
+          };
+        }
         const tieHash = await sealDialogueTurn({
           arabicIR: resolvedInput,
           ambiguousTie: tiedLabels,
@@ -7229,6 +8525,7 @@ async function processDialogueTurnCore(
             proofHash: tieHash,
             parentFactHashes,
             status: 'HALTED',
+            abductiveHypotheses: abdTie.abductiveHypotheses.length > 0 ? abdTie.abductiveHypotheses : undefined,
             details: [
               ...pronounRes.notes,
               `Evaluated ${beam.evaluatedReadings} readings (pruned ${beam.prunedAmbiguityCount} to +∞) in ${beam.latencyMs.toFixed(2)} ms`,
@@ -7260,6 +8557,26 @@ async function processDialogueTurnCore(
         vRun.verification.tiedReadings.length >= 2
       ) {
         const tiedLabels = vRun.verification.tiedReadings.map((t) => t.label);
+        const abdMaqsur = await abduceUnvoweledBeamTie({
+          originalInput: sentenceToVerify,
+          tiedReadings: vRun.verification.tiedReadings.map((t) => ({
+            vocalizedSentence: sentenceToVerify,
+            label: t.label,
+            totalCost: 0,
+          })),
+          liveFacts: params.facts,
+          corpus: params.corpus,
+        });
+        if (abdMaqsur.abductiveHypotheses.length > 0) {
+          nextState = {
+            ...nextState,
+            pendingAbductiveHypotheses: {
+              originalQuery: sentenceToVerify,
+              originalStatus: 'AMBIGUOUS_TIE',
+              hypotheses: abdMaqsur.abductiveHypotheses,
+            },
+          };
+        }
         const tieHash = await sealDialogueTurn({
           arabicIR: sentenceToVerify,
           ambiguousTie: tiedLabels,
@@ -7292,6 +8609,7 @@ async function processDialogueTurnCore(
             proofHash: tieHash,
             parentFactHashes,
             status: 'HALTED',
+            abductiveHypotheses: abdMaqsur.abductiveHypotheses.length > 0 ? abdMaqsur.abductiveHypotheses : undefined,
             details: [
               ...pronounRes.notes,
               ...tiedLabels.map((r, i) => `Tied reading #${i + 1}: ${r}`),
@@ -7454,6 +8772,24 @@ async function processDialogueTurnCore(
       params.corpus
     );
     const w = vRun.verification.winner!;
+    if (
+      (w.polarity ?? 'POSITIVE') === 'POSITIVE' &&
+      w.verb.root.includes('-')
+    ) {
+      nextState = {
+        ...nextState,
+        situationState: await recordVerifiedClauseMorphology(
+          {
+            root: w.verb.root,
+            form: w.verb.verbForm ?? 'I',
+            agentDisplay: w.subject.surface,
+            patientDisplay: w.object?.surface,
+            premise: vRun.verification.sentence,
+          },
+          nextState.situationState ?? createEmptySituationState()
+        ),
+      };
+    }
     const enSentence = translateArabicTripleToEnglish(
       w.verb.root,
       w.subject.surface,
@@ -7881,6 +9217,11 @@ async function processDialogueTurnCore(
         proofHash: unkHash,
         parentFactHashes,
         status: 'HALTED',
+        unmappedSpans:
+          losslessFrontendPreview && losslessFrontendPreview.unmappedSpans.length > 0
+            ? losslessFrontendPreview.unmappedSpans
+            : undefined,
+        losslessSummary: losslessSummaryPreview,
         details: pronounRes.notes,
         thinkingTrace: buildQueryThinkingTrace({
           durationMs: ms,
@@ -8039,6 +9380,11 @@ async function processDialogueTurnCore(
         ? [enOppConflict.conflictingFactHash, ...parentFactHashes]
         : parentFactHashes,
       status: 'HALTED',
+      unmappedSpans:
+        losslessFrontendPreview && losslessFrontendPreview.unmappedSpans.length > 0
+          ? losslessFrontendPreview.unmappedSpans
+          : undefined,
+      losslessSummary: losslessSummaryPreview,
       details: [
         ...pronounRes.notes,
         ...(enOppConflict ? [enOppConflict.reason] : bridge.egress.diagnostics),

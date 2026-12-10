@@ -1635,7 +1635,6 @@ const CLASSICAL_ARABIC_ROOT_OVERRIDES: Readonly<Record<string, string>> = {
   'قوة': 'ق-و-ي',
   'حرارة': 'ح-ر-ر',
   'جاذبية': 'ج-ذ-ب',
-  'سائل': 'س-ي-ل',
   'غاز': 'غ-و-ز',
   'ذرة': 'ذ-ر-ر',
   'وقت': 'و-ق-ت',

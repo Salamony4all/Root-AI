@@ -124,6 +124,8 @@ export default function App() {
       }
       if (
         parsed.seedStore ||
+        parsed.situationState ||
+        parsed.salienceRegister ||
         parsed.registeredTools ||
         parsed.installedSkills ||
         parsed.lastToolContract ||
@@ -134,6 +136,8 @@ export default function App() {
           const next: DiscourseState = {
             ...prev,
             ...(parsed.seedStore ? { seedStore: parsed.seedStore } : {}),
+            ...(parsed.situationState ? { situationState: parsed.situationState } : {}),
+            ...(parsed.salienceRegister ? { salienceRegister: parsed.salienceRegister } : {}),
             ...(Array.isArray(parsed.registeredTools)
               ? { registeredTools: parsed.registeredTools }
               : {}),
@@ -229,6 +233,8 @@ export default function App() {
         facts,
         quantStore,
         seedStore: discourseState.seedStore,
+        situationState: discourseState.situationState,
+        salienceRegister: discourseState.salienceRegister,
         registeredTools: discourseState.registeredTools ?? [],
         installedSkills: discourseState.installedSkills ?? [],
         lastToolContract: discourseState.lastToolContract ?? null,
@@ -251,6 +257,8 @@ export default function App() {
     facts,
     quantStore,
     discourseState.seedStore,
+    discourseState.situationState,
+    discourseState.salienceRegister,
     discourseState.registeredTools,
     discourseState.installedSkills,
     discourseState.lastToolContract,

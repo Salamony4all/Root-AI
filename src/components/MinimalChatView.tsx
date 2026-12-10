@@ -5,6 +5,13 @@ import type { DrawerSection } from './MinimalHeader';
 import { ThinkingTraceDisclosure } from './ThinkingTraceDisclosure';
 import { CraftArtifactCard } from './CraftArtifactCard';
 import { CraftPlanReportCard } from './CraftPlanReportCard';
+import {
+  AbductiveHypothesesCard,
+  isolateLatinInRtl,
+  isPrimarilyArabic,
+  resolveTextDirection,
+} from './AbductiveHypothesesCard';
+import { UnmappedSpansDisclosure } from './UnmappedSpansDisclosure';
 
 interface MinimalChatViewProps {
   messages: DialogueMessage[];
@@ -260,31 +267,176 @@ export function MinimalChatView({
                   msg.arabicIR === 'كَتَبَ الطَّالِبُ الدَّرْسَ' &&
                   !hasAskedKnowsLesson;
 
+                const normalizeDedup = (s: string) =>
+                  s
+                    .replace(/كما\s+أنّ\s+/g, '')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                const normalizedArabicHeader = msg.arabicText?.trim() ?? '';
+                const normalizedBodyText = msg.text.trim();
+                const isRedundantArabicHeader =
+                  Boolean(normalizedArabicHeader) &&
+                  (normalizedArabicHeader === normalizedBodyText ||
+                    normalizeDedup(normalizedArabicHeader) === normalizeDedup(normalizedBodyText));
+                const isParagraphBody = normalizedBodyText.startsWith('Paragraph Execution (');
+                const bodyLines = normalizedBodyText.split('\n');
+
+                const pendingHypHashes = new Set(
+                  (discourseState.pendingAbductiveHypotheses?.hypotheses ?? []).map(
+                    (h) => h.proposalHash
+                  )
+                );
+                const isPendingAbductionActive = Boolean(
+                  msg.abductiveHypotheses &&
+                    msg.abductiveHypotheses.length > 0 &&
+                    pendingHypHashes.size > 0 &&
+                    msg.abductiveHypotheses.every((h) => pendingHypHashes.has(h.proposalHash))
+                );
+
                 return (
                   <div key={msg.id} className="flex justify-start">
                     <div className="w-full min-w-0">
                       {msg.thinkingTrace && <ThinkingTraceDisclosure trace={msg.thinkingTrace} />}
 
                       <div className="min-w-0 space-y-2.5 text-[15px] leading-relaxed text-slate-800 dark:text-slate-200">
-                        {msg.arabicText && (
+                        {msg.arabicText && !isRedundantArabicHeader && !isParagraphBody && (() => {
+                          const headerIsAr = isPrimarilyArabic(msg.arabicText);
+                          return (
+                            <div
+                              dir={resolveTextDirection(msg.arabicText)}
+                              lang={headerIsAr ? 'ar' : undefined}
+                              className={
+                                headerIsAr
+                                  ? 'font-arabic text-right text-2xl leading-relaxed text-slate-900 dark:text-slate-50'
+                                  : msg.status === 'HALTED'
+                                    ? 'text-left font-mono text-sm leading-relaxed text-rose-700 dark:text-rose-400'
+                                    : 'text-left text-base font-medium leading-relaxed text-slate-900 dark:text-slate-100'
+                              }
+                            >
+                              {headerIsAr ? isolateLatinInRtl(msg.arabicText) : msg.arabicText}
+                            </div>
+                          );
+                        })()}
+
+                        {isParagraphBody && msg.pragmaticSummaryAr && (
                           <div
                             dir="rtl"
                             lang="ar"
-                            className="font-arabic text-2xl leading-relaxed text-slate-900 dark:text-slate-50"
+                            className="rounded-xl border border-slate-200 bg-white px-4 py-3 font-arabic text-right text-xl leading-relaxed text-slate-900 shadow-xs dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-50"
                           >
-                            {msg.arabicText}
+                            {isolateLatinInRtl(msg.pragmaticSummaryAr)}
                           </div>
                         )}
 
-                        <p
-                          className={`whitespace-pre-line ${
-                            msg.status === 'HALTED'
-                              ? 'text-rose-700 dark:text-rose-400'
-                              : 'text-slate-800 dark:text-slate-200'
-                          }`}
-                        >
-                          {msg.text}
-                        </p>
+                        {bodyLines.length > 1 ? (
+                          <div className="space-y-1.5">
+                            {bodyLines.map((line, lineIdx) => {
+                              const clauseMatch = line.match(
+                                /^(\d+\.\s*)\[(VERIFIED|HALTED|DEDUCED)\]\s*(.+)$/
+                              );
+                              if (clauseMatch) {
+                                const [, idxPrefix, clauseStatus, clauseBody] = clauseMatch;
+                                const clauseIsAr = isPrimarilyArabic(clauseBody);
+                                const isClauseHalted = clauseStatus === 'HALTED';
+                                return (
+                                  <div
+                                    key={`${msg.id}-line-${lineIdx}`}
+                                    className="flex flex-col gap-1 rounded-lg border border-slate-200/75 bg-slate-50/70 px-3 py-2 dark:border-slate-800/80 dark:bg-slate-900/45"
+                                  >
+                                    <div className="flex items-center gap-2 font-mono text-[11px]">
+                                      <span className="text-slate-400 dark:text-slate-500">
+                                        {idxPrefix.trim()}
+                                      </span>
+                                      <span
+                                        className={`rounded px-1.5 py-0.5 font-semibold ${
+                                          isClauseHalted
+                                            ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                            : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                        }`}
+                                      >
+                                        {clauseStatus}
+                                      </span>
+                                    </div>
+                                    <div
+                                      dir={resolveTextDirection(clauseBody)}
+                                      lang={clauseIsAr ? 'ar' : undefined}
+                                      className={`${
+                                        clauseIsAr
+                                          ? 'font-arabic text-right text-lg leading-relaxed'
+                                          : 'text-left text-sm leading-relaxed'
+                                      } ${
+                                        isClauseHalted
+                                          ? 'text-rose-700 dark:text-rose-400'
+                                          : 'text-slate-800 dark:text-slate-200'
+                                      }`}
+                                    >
+                                      {clauseIsAr ? isolateLatinInRtl(clauseBody) : clauseBody}
+                                    </div>
+                                  </div>
+                                );
+                              }
+
+                              const lineIsAr = isPrimarilyArabic(line);
+                              return (
+                                <p
+                                  key={`${msg.id}-line-${lineIdx}`}
+                                  dir={resolveTextDirection(line)}
+                                  lang={lineIsAr ? 'ar' : undefined}
+                                  className={`${
+                                    lineIsAr
+                                      ? 'font-arabic text-right text-lg leading-relaxed'
+                                      : 'text-left text-sm leading-relaxed'
+                                  } ${
+                                    msg.status === 'HALTED' && lineIdx === 0 && !isParagraphBody
+                                      ? 'text-rose-700 dark:text-rose-400'
+                                      : msg.status === 'HALTED' && !isParagraphBody
+                                        ? 'text-rose-700/95 dark:text-rose-300'
+                                        : 'text-slate-700 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {lineIsAr ? isolateLatinInRtl(line) : line}
+                                </p>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          (() => {
+                            const singleIsAr = isPrimarilyArabic(msg.text);
+                            return (
+                              <p
+                                dir={resolveTextDirection(msg.text)}
+                                lang={singleIsAr ? 'ar' : undefined}
+                                className={`whitespace-pre-line ${
+                                  singleIsAr
+                                    ? 'font-arabic text-right text-xl leading-relaxed'
+                                    : 'text-left'
+                                } ${
+                                  msg.status === 'HALTED'
+                                    ? 'text-rose-700 dark:text-rose-400'
+                                    : 'text-slate-800 dark:text-slate-200'
+                                }`}
+                              >
+                                {singleIsAr ? isolateLatinInRtl(msg.text) : msg.text}
+                              </p>
+                            );
+                          })()
+                        )}
+
+                        {msg.abductiveHypotheses && msg.abductiveHypotheses.length > 0 && (
+                          <AbductiveHypothesesCard
+                            hypotheses={msg.abductiveHypotheses}
+                            isActivePending={isPendingAbductionActive}
+                            sending={sending}
+                            onConfirmRank={(rank) => void submitPrompt(`تأكيد ${rank}`)}
+                          />
+                        )}
+
+                        {msg.unmappedSpans && msg.unmappedSpans.length > 0 && (
+                          <UnmappedSpansDisclosure
+                            unmappedSpans={msg.unmappedSpans}
+                            summary={msg.losslessSummary}
+                          />
+                        )}
 
                         {msg.correspondenceDraft && (
                           <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/90 text-slate-900 dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-100">

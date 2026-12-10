@@ -156,12 +156,107 @@ describe('Deterministic Situation Calculus, Comparative DAG & Partition Engine',
     assert.equal(underflow.status, 'CONTRADICTION_HALT');
   });
 
-  it('works seamlessly in English as well as Arabic', async () => {
+  it('derives v7 one-way causal (AGENT<-PATIENT) and presupposition (AGENT<-AGENT) entailments while refusing converses and negated premises', async () => {
+    let st = createEmptySituationState();
+    const premises = [
+      'سرّ علي موسى',
+      'غمّ الخبر زيداً',
+      'أغضب خالد زيداً',
+      'أتعب العمل خالداً',
+      'برع سالم',
+      'فاز خالد',
+      'حلم طارق',
+      'أكل موسى التفاحة',
+      'عطس علي',
+      'لم يفز عمر',
+    ];
+    for (const p of premises) {
+      const r = await applySituationStatement(p, st);
+      assert.equal(r.status, 'VERIFIED', `Failed premise: ${p}`);
+      st = r.nextState;
+    }
+
+    // AGENT<-PATIENT causal entailments
+    assert.equal((await querySituationState('هل فرح موسى؟', st)).status, 'PROVEN_YES');
+    assert.equal((await querySituationState('هل حزن زيد؟', st)).status, 'PROVEN_YES');
+    assert.equal((await querySituationState('هل غضب زيد؟', st)).status, 'PROVEN_YES');
+    assert.equal((await querySituationState('هل كلّ خالد؟', st)).status, 'PROVEN_YES');
+
+    // AGENT<-AGENT presupposition entailments
+    assert.equal((await querySituationState('هل تمرّن سالم؟', st)).status, 'PROVEN_YES');
+    assert.equal((await querySituationState('هل حاول خالد؟', st)).status, 'PROVEN_YES');
+    assert.equal((await querySituationState('هل تنافس خالد؟', st)).status, 'PROVEN_YES');
+    assert.equal((await querySituationState('هل مضغ موسى؟', st)).status, 'PROVEN_YES');
+    assert.equal((await querySituationState('هل زفر علي؟', st)).status, 'PROVEN_YES');
+
+    // Cross-module state side effect: حلم -> نوم|I sets awake=false (نائم)
+    assert.equal((await querySituationState('هل نام طارق؟', st)).status, 'PROVEN_YES');
+    assert.equal((await querySituationState('هل طارق نائم؟', st)).status, 'PROVEN_YES');
+    assert.equal((await querySituationState('هل طارق مستيقظ؟', st)).status, 'PROVEN_NO');
+
+    // Negated premise MUST suppress positive entailments (لم يفز عمر !⇒ تنافس/حاول)
+    assert.equal((await querySituationState('هل تنافس عمر؟', st)).status, 'INSUFFICIENT_EVIDENCE');
+    assert.equal((await querySituationState('هل حاول عمر؟', st)).status, 'INSUFFICIENT_EVIDENCE');
+
+    // Strict soundness guard: entailments are ONE-WAY ONLY (B !⇒ A)
+    let stConverse = createEmptySituationState();
+    stConverse = (await applySituationStatement('تمرّن سالم', stConverse)).nextState;
+    stConverse = (await applySituationStatement('نام طارق', stConverse)).nextState;
+    stConverse = (await applySituationStatement('فرح موسى', stConverse)).nextState;
+    assert.equal((await querySituationState('هل برع سالم؟', stConverse)).status, 'INSUFFICIENT_EVIDENCE');
+    assert.equal((await querySituationState('هل حلم طارق؟', stConverse)).status, 'INSUFFICIENT_EVIDENCE');
+    assert.equal((await querySituationState('هل سرّ علي موسى؟', stConverse)).status, 'INSUFFICIENT_EVIDENCE');
+  });
+
+  it('activates create, send, perceive verb frames, v7 verb synonyms, and v7 hyponym location inheritance with precondition HALTs', async () => {
+    let st = createEmptySituationState();
+    st = (await applySituationStatement('صنع علي الصندوق', st)).nextState;
+    st = (await applySituationStatement('أرسل علي الرسالة إلى موسى', st)).nextState;
+    st = (await applySituationStatement('شاهد علي الصندوق', st)).nextState;
+    st = (await applySituationStatement('ذهب موسى إلى المسجد', st)).nextState;
+    st = (await applySituationStatement('رجع خالد إلى البيت', st)).nextState;
+
+    // Create + send possession
+    const whoBox = await querySituationState('من يملك الصندوق؟', st);
+    assert.equal(whoBox.status, 'PROVEN_VALUE');
+    assert.equal(whoBox.value, 'علي');
+
+    const whoLetter = await querySituationState('من يملك الرسالة؟', st);
+    assert.equal(whoLetter.status, 'PROVEN_VALUE');
+    assert.equal(whoLetter.value, 'موسى');
+
+    // Perceive -> v7 entailment (شاهد -> نظر)
+    assert.equal((await querySituationState('هل نظر علي؟', st)).status, 'PROVEN_YES');
+
+    // v7 verb synonyms (ذهب <-> سافر, رجع <-> عاد)
+    assert.equal((await querySituationState('هل سافر موسى؟', st)).status, 'PROVEN_YES');
+    assert.equal((await querySituationState('هل عاد خالد؟', st)).status, 'PROVEN_YES');
+
+    // v7 hyponym chain inheritance on location (المسجد ⊆ مكان عبادة ⊆ بناء) & direct hyponym (حمامة ⊆ حيوان)
+    assert.equal((await querySituationState('هل موسى في مكان عبادة؟', st)).status, 'PROVEN_YES');
+    assert.equal((await querySituationState('هل موسى في بناء؟', st)).status, 'PROVEN_YES');
+    assert.equal((await querySituationState('هل الحمامة حيوان؟', st)).status, 'PROVEN_YES');
+    assert.equal((await querySituationState('هل البطريق طائر؟', st)).status, 'PROVEN_YES');
+
+    // Dead-agent HALT on create
+    st = (await applySituationStatement('مات زيد', st)).nextState;
+    const deadCreate = await applySituationStatement('صنع زيد الكرسي', st);
+    assert.equal(deadCreate.status, 'CONTRADICTION_HALT');
+
+    // Destroyed-object HALT on send
+    st = (await applySituationStatement('حطم علي الصندوق', st)).nextState;
+    const sendDestroyed = await applySituationStatement('أرسل علي الصندوق إلى موسى', st);
+    assert.equal(sendDestroyed.status, 'CONTRADICTION_HALT');
+  });
+
+  it('works seamlessly in English as well as Arabic (including causal entailments and send frames)', async () => {
     let st = createEmptySituationState();
     st = (await applySituationStatement('Musa took the key', st)).nextState;
     st = (await applySituationStatement('Musa went to the garden', st)).nextState;
     st = (await applySituationStatement('Khalid is taller than Ali', st)).nextState;
     st = (await applySituationStatement('Salim is shorter than Ali', st)).nextState;
+    st = (await applySituationStatement('Ali pleased Musa', st)).nextState;
+    st = (await applySituationStatement('Musa sent the letter to Ali', st)).nextState;
 
     const whereKey = await querySituationState('Where is the key?', st);
     assert.equal(whereKey.status, 'PROVEN_VALUE');
@@ -169,13 +264,20 @@ describe('Deterministic Situation Calculus, Comparative DAG & Partition Engine',
 
     const cmp = await querySituationState('Is Salim shorter than Khalid?', st);
     assert.equal(cmp.status, 'PROVEN_YES');
+
+    const pleased = await querySituationState('Did Musa rejoice?', st);
+    assert.equal(pleased.status, 'PROVEN_YES');
+
+    const whoLetter = await querySituationState('Who has the letter?', st);
+    assert.equal(whoLetter.status, 'PROVEN_VALUE');
+    assert.equal(whoLetter.value, 'Ali');
   });
 
-  it('passes all 8 live Outperform-AI adversarial benchmarks deterministically with reproducible SHA-256 bundle hash', async () => {
+  it('passes all 14 live Outperform-AI adversarial benchmarks deterministically with reproducible SHA-256 bundle hash', async () => {
     const r1 = await runSituationBenchmarkSuite();
     const r2 = await runSituationBenchmarkSuite();
-    assert.equal(r1.totalCases, 8);
-    assert.equal(r1.passedCases, 8);
+    assert.equal(r1.totalCases, 14);
+    assert.equal(r1.passedCases, 14);
     assert.equal(r1.hallucinations, 0);
     assert.equal(r1.bundleSha256, r2.bundleSha256);
     assert.equal(r1.bundleSha256.length, 64);
@@ -202,6 +304,6 @@ describe('Deterministic Situation Calculus, Comparative DAG & Partition Engine',
     // /benchmark-ai slash command
     const benchOut = await runMizan('/benchmark-ai', engine);
     assert.equal(benchOut.status, 'VERIFIED');
-    assert.match(benchOut.answer, /8\/8 VERIFIED/);
+    assert.match(benchOut.answer, /14\/14 VERIFIED/);
   });
 });

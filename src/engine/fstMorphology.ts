@@ -11,11 +11,12 @@ import {
   VERB_FORMS_I_TO_X,
 } from './morphology';
 import {
+  analyzeRootTraits,
   applyPhonologicalRewrites,
-  classifyRoot,
   MorphSlot,
   PhonologyRuleTrace,
   RootClass,
+  RootPhonologyTraits,
   VerbFormId,
 } from './phonology';
 import { canonicalStringify, sha256Hex } from './proof';
@@ -55,6 +56,7 @@ export interface FstGenerateResult {
   stem: string;
   root: string;
   rootClass: RootClass;
+  traits?: RootPhonologyTraits;
   form: VerbFormId;
   slot: MorphSlot;
   pattern: string;
@@ -117,7 +119,9 @@ function resolveSharedTemplate(
 ): { template: string; defaultPos: PartOfSpeech } {
   if (explicitPattern) {
     const isVerbSlot =
-      slot.startsWith('past_') || slot.startsWith('present_');
+      slot.startsWith('past_') ||
+      slot.startsWith('present_') ||
+      slot.startsWith('imperative_');
     return { template: explicitPattern, defaultPos: isVerbSlot ? 'V' : 'N' };
   }
 
@@ -129,6 +133,11 @@ function resolveSharedTemplate(
     case 'past_active_3fs':
     case 'past_active_3md':
     case 'past_active_3mp':
+    case 'past_active_1sg':
+    case 'past_active_2ms':
+    case 'past_active_2fs':
+    case 'past_active_1pl':
+    case 'past_active_3fp':
       if (form === 'I' && lexEntry?.verb_class === 'fa3ila') {
         return { template: 'فَعِلَ', defaultPos: 'V' };
       }
@@ -141,7 +150,9 @@ function resolveSharedTemplate(
     case 'present_active_jussive_3ms':
     case 'present_active_jussive_3fs':
     case 'present_active_3md':
-    case 'present_active_3mp': {
+    case 'present_active_3mp':
+    case 'imperative_2ms':
+    case 'imperative_2fs': {
       let tmpl = spec.presentActive;
       if (form === 'I' && lexEntry?.jussive_vowel === 'kasra') {
         tmpl = 'يَفْعِلُ';
@@ -177,7 +188,8 @@ function inflectNominalStem(
   hasEnclitic: boolean,
   isDiptote = false
 ): string {
-  const clean = stem.replace(/[\u064B-\u0652]+$/, '');
+  // Strip trailing case/sukun diacritics while preserving consonant gemination shadda (\u0651)
+  const clean = stem.replace(/[\u064B-\u0650\u0652]+$/, '');
   const isDef = Boolean(features.definite) || hasEnclitic;
   const g = features.gender;
   const num = features.number;
@@ -286,7 +298,8 @@ export function fstGenerate(req: FstGenerateRequest): FstGenerateResult {
     throw new Error(`Invalid triliteral Arabic root "${req.root}" for Bidirectional FST.`);
   }
 
-  const rootClass = classifyRoot(radicals);
+  const traits = analyzeRootTraits(radicals);
+  const rootClass = traits.primaryClass;
   const { template, defaultPos } = resolveSharedTemplate(
     req.form,
     req.slot,
@@ -312,7 +325,7 @@ export function fstGenerate(req: FstGenerateRequest): FstGenerateResult {
     proclitics.push('ال');
   }
 
-  // Shared template substitution + phonological rewrites (iʿlāl / ibdāl / idghām)
+  // Shared template substitution + phonological rewrites (iʿlāl / ibdāl / idghām / fakk / hamza)
   const underlying = applyTemplate(template, radicals);
   const rewritten = applyPhonologicalRewrites(underlying, radicals, {
     form: req.form,
@@ -323,7 +336,7 @@ export function fstGenerate(req: FstGenerateRequest): FstGenerateResult {
 
   if (pos === 'V') {
     if (req.slot === 'past_active_3fs' || (req.slot === 'past_active_3ms' && gender === 'F')) {
-      if (rootClass === 'defective' && (inflectedStem.endsWith('َى') || inflectedStem.endsWith('َا'))) {
+      if (traits.isDefective && (inflectedStem.endsWith('َى') || inflectedStem.endsWith('َا'))) {
         inflectedStem = `${inflectedStem.slice(0, -1)}تْ`;
       } else if (!inflectedStem.endsWith('تْ')) {
         inflectedStem = `${inflectedStem}تْ`;
@@ -331,10 +344,19 @@ export function fstGenerate(req: FstGenerateRequest): FstGenerateResult {
     } else if (req.slot === 'present_active_3fs' && inflectedStem.startsWith('ي')) {
       inflectedStem = `ت${inflectedStem.slice(1)}`;
     } else if (req.slot === 'present_active_jussive_3ms') {
-      inflectedStem = `${inflectedStem.replace(/[\u064E-\u0650]$/, '')}\u0652`;
+      // Defective / Lafīf jussives drop their final weak radical and keep their authentic short vowel (يَرْمِ / يَدْعُ / يَفِ / يَرَ)
+      if (!traits.isDefective) {
+        const trimmedV = inflectedStem.replace(/[\u064E-\u0650]$/, '');
+        inflectedStem = trimmedV.endsWith('\u0652') ? trimmedV : `${trimmedV}\u0652`;
+      }
     } else if (req.slot === 'present_active_jussive_3fs') {
       const fStem = inflectedStem.startsWith('ي') ? `ت${inflectedStem.slice(1)}` : inflectedStem;
-      inflectedStem = `${fStem.replace(/[\u064E-\u0650]$/, '')}\u0652`;
+      if (!traits.isDefective) {
+        const trimmedV = fStem.replace(/[\u064E-\u0650]$/, '');
+        inflectedStem = trimmedV.endsWith('\u0652') ? trimmedV : `${trimmedV}\u0652`;
+      } else {
+        inflectedStem = fStem;
+      }
     }
   } else {
     const effectiveCase: GrammaticalCase =
@@ -374,6 +396,7 @@ export function fstGenerate(req: FstGenerateRequest): FstGenerateResult {
     stem: inflectedStem,
     root: req.root,
     rootClass,
+    traits,
     form: req.form,
     slot: isBrokenPlural ? 'broken_plural' : req.slot,
     pattern: template,
