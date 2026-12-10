@@ -7073,6 +7073,11 @@ async function processDialogueTurnCore(
     }
 
     const vRun = await runVerificationPipeline(sentenceToVerify, params.corpus, params.proofCache);
+    // Commit-site guard: refuse a malformed definite article (اُلْ/أِلْ instead of الْ).
+    if (/[أا]ُلْ|[أا]ِلْ/.test(vRun.verification.sentence ?? '')) {
+      vRun.verification.status = 'HALT';
+      vRun.verification.haltReason = 'malformed definite-article vocalization (اُلْ/أِلْ)';
+    }
     if (vRun.verification.status !== 'VERIFIED' || !vRun.certificate) {
       if (
         vRun.verification.ambiguityTie &&

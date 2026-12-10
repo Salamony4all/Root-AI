@@ -8,7 +8,8 @@ import {
   computeCorpusSignature,
   DEFAULT_LEXICON,
   extractRadicals,
-  LexiconCorpus,
+    GrammaticalCase,
+    LexiconCorpus,
   ProperNounEntry,
   RootEntry,
   stripDiacritics,
@@ -516,10 +517,45 @@ export function validateAndImportBulkRootPack(
     }
   }
 
-  const nextCorpus: LexiconCorpus = {
-    ...baseCorpus,
-    roots: mergedRoots,
-  };
+  // Merge proper/common nouns from the pack. The root-pack validator previously
+    // dropped them, so noun-only packs imported zero nouns.
+    const rawProperNouns: unknown[] =
+      parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).proper_nouns)
+        ? ((parsed as Record<string, unknown>).proper_nouns as unknown[])
+        : [];
+    const mergedProperNouns: ProperNounEntry[] = [...baseCorpus.proper_nouns];
+    const existingPN = new Set(mergedProperNouns.map((p) => p.surface));
+    for (const item of rawProperNouns) {
+      if (!item || typeof item !== 'object') continue;
+      const o = item as Record<string, unknown>;
+      const surface = typeof o.surface === 'string' ? o.surface.trim() : '';
+      const gender = o.gender === 'M' || o.gender === 'F' ? o.gender : null;
+      const cases = Array.isArray(o.implicit_cases)
+        ? (o.implicit_cases as unknown[]).filter(
+            (c): c is GrammaticalCase => c === 'Nom' || c === 'Acc' || c === 'Gen',
+          )
+        : [];
+      if (!surface || !gender || cases.length === 0) continue;
+      if (existingPN.has(surface)) continue;
+      existingPN.add(surface);
+      mergedProperNouns.push({
+        surface,
+        gender,
+        implicit_cases: cases,
+        ...(typeof o.root === 'string' ? { root: o.root } : {}),
+        ...(typeof o.gloss === 'string' ? { gloss: o.gloss } : {}),
+        ...(o.category === 'common' || o.category === 'proper' || o.category === 'location'
+          ? { category: o.category }
+          : {}),
+        ...(o.diptote === true ? { diptote: true } : {}),
+      });
+    }
+
+    const nextCorpus: LexiconCorpus = {
+      ...baseCorpus,
+      roots: mergedRoots,
+      proper_nouns: mergedProperNouns,
+    };
 
   const idx = getOrBuildLexiconIndex(nextCorpus);
 

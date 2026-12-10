@@ -1,0 +1,2920 @@
+{
+ "schema": "general-reasoning-v5/lexical-frames/1",
+ "authority": "REVIEWED_LEXICAL_FRAME_DATA_NOT_CODE_NOT_WORLD_FACT",
+ "note": "Situation semantics per verb class. Keyed by Arabic root; the code is generic over classes. Extend by data, never by code.",
+ "classes": {
+  "motion_in": {
+   "doc": "entering: the mover ends up at the place",
+   "result": [
+    [
+     "__at__",
+     "AGENT",
+     "PATIENT|GOAL",
+     1
+    ]
+   ]
+  },
+  "motion_out": {
+   "doc": "leaving: the mover is no longer at the source (من ..., or the direct object of غادر)",
+   "result": [
+    [
+     "__at__",
+     "AGENT",
+     "SOURCE|PATIENT",
+     -1
+    ]
+   ],
+   "negated_result": [
+    [
+     "__at__",
+     "AGENT",
+     "SOURCE|PATIENT",
+     1
+    ]
+   ]
+  },
+  "motion_to": {
+   "doc": "going: the mover ends up at the goal",
+   "result": [
+    [
+     "__at__",
+     "AGENT",
+     "GOAL",
+     1
+    ]
+   ]
+  },
+  "transfer": {
+   "doc": "giving: recipient has the theme, giver no longer (ditransitive: PATIENT=recipient, THEME=thing; with لِـ: BENEFICIARY=recipient, PATIENT=thing)",
+   "result": [
+    [
+     "__has__",
+     "PATIENT",
+     "THEME",
+     1
+    ],
+    [
+     "__has__",
+     "AGENT",
+     "THEME",
+     -1
+    ],
+    [
+     "__has__",
+     "BENEFICIARY",
+     "PATIENT",
+     1
+    ],
+    [
+     "__has__",
+     "AGENT",
+     "PATIENT",
+     -1,
+     "BENEFICIARY"
+    ]
+   ]
+  },
+  "acquire": {
+   "doc": "buying/taking: agent has the theme; with a source (من): the source no longer has it",
+   "result": [
+    [
+     "__has__",
+     "AGENT",
+     "PATIENT",
+     1
+    ],
+    [
+     "__has__",
+     "SOURCE",
+     "PATIENT",
+     -1
+    ]
+   ]
+  },
+  "kill": {
+   "doc": "killing: the patient dies",
+   "entail": [
+    [
+     "موت",
+     "I",
+     "AGENT<-PATIENT"
+    ]
+   ]
+  },
+  "destroy": {
+   "doc": "breaking: the patient is broken",
+   "result": [
+    [
+     "__state__",
+     "PATIENT",
+     "مكسور",
+     1
+    ]
+   ]
+  },
+  "sell": {
+   "doc": "selling: seller no longer has the goods; the buyer (لِـ) has them",
+   "result": [
+    [
+     "__has__",
+     "AGENT",
+     "PATIENT",
+     -1
+    ],
+    [
+     "__has__",
+     "GOAL|BENEFICIARY",
+     "PATIENT",
+     1
+    ]
+   ]
+  },
+  "close": {
+   "doc": "closing: the patient is closed",
+   "result": [
+    [
+     "__state__",
+     "PATIENT",
+     "مغلق",
+     1
+    ]
+   ]
+  },
+  "open": {
+   "doc": "opening: the patient is open",
+   "result": [
+    [
+     "__state__",
+     "PATIENT",
+     "مفتوح",
+     1
+    ]
+   ]
+  },
+  "die": {
+   "doc": "dying: the subject is dead",
+   "result": [
+    [
+     "__state__",
+     "AGENT",
+     "ميت",
+     1
+    ]
+   ]
+  },
+  "sleep": {
+   "doc": "falling asleep: the subject is asleep",
+   "result": [
+    [
+     "__state__",
+     "AGENT",
+     "نائم",
+     1
+    ]
+   ]
+  },
+  "wake": {
+   "doc": "waking: the subject is awake",
+   "result": [
+    [
+     "__state__",
+     "AGENT",
+     "مستيقظ",
+     1
+    ]
+   ]
+  },
+  "sit": {
+   "doc": "sitting down: the subject is seated",
+   "result": [
+    [
+     "__state__",
+     "AGENT",
+     "جالس",
+     1
+    ]
+   ]
+  },
+  "stand": {
+   "doc": "standing up: the subject is standing",
+   "result": [
+    [
+     "__state__",
+     "AGENT",
+     "واقف",
+     1
+    ]
+   ]
+  },
+  "fall_ill": {
+   "doc": "falling ill: the subject is sick",
+   "result": [
+    [
+     "__state__",
+     "AGENT",
+     "مريض",
+     1
+    ]
+   ]
+  },
+  "recover": {
+   "doc": "recovering: the subject is well",
+   "result": [
+    [
+     "__state__",
+     "AGENT",
+     "سليم",
+     1
+    ]
+   ]
+  },
+  "perceive": {
+   "doc": "seeing/hearing/noticing: the perceiver knows of the thing",
+   "result": [
+    [
+     "__knows__",
+     "AGENT",
+     "PATIENT|INSTRUMENT",
+     1
+    ]
+   ]
+  },
+  "tell": {
+   "doc": "telling: the addressee knows of the thing (أخبر زيد خالدا بالخبر / الخبرَ)",
+   "result": [
+    [
+     "__knows__",
+     "PATIENT",
+     "INSTRUMENT|THEME",
+     1
+    ]
+   ]
+  },
+  "know": {
+   "doc": "learning/knowing: the subject knows of the thing",
+   "result": [
+    [
+     "__knows__",
+     "AGENT",
+     "PATIENT|INSTRUMENT",
+     1
+    ]
+   ]
+  },
+  "forget": {
+   "doc": "forgetting: the subject no longer knows of the thing",
+   "result": [
+    [
+     "__knows__",
+     "AGENT",
+     "PATIENT|INSTRUMENT",
+     -1
+    ]
+   ]
+  },
+  "stay": {
+   "doc": "staying/residing: the subject is at the place",
+   "result": [
+    [
+     "__at__",
+     "AGENT",
+     "LOCATIVE|GOAL",
+     1
+    ]
+   ]
+  },
+  "create": {
+   "doc": "making: the patient comes to exist",
+   "result": [
+    [
+     "__state__",
+     "PATIENT",
+     "موجود",
+     1
+    ]
+   ]
+  },
+  "send": {
+   "doc": "sending: the sender no longer has the theme; arrival is NOT entailed (in transit)",
+   "result": [
+    [
+     "__has__",
+     "AGENT",
+     "PATIENT",
+     -1
+    ]
+   ]
+  },
+  "consume": {
+   "doc": "eating / drinking / losing / spending: the agent no longer has what it consumed (counts go down) (hand-reviewed roots: أكل، شرب، فقد، أضاع، استهلك، أنفق، بلع)",
+   "result": [
+    [
+     "__has__",
+     "AGENT",
+     "PATIENT",
+     -1
+    ]
+   ]
+  },
+  "lose": {
+   "doc": "losing (intransitive: the lost thing is the subject, the من-phrase its owner): the owner no longer has it - ضاعت منها ثلاثة دنانير",
+   "result": [
+    [
+     "__has__",
+     "SOURCE",
+     "AGENT",
+     -1
+    ]
+   ]
+  },
+  "put": {
+   "doc": "putting / parking / leaving a thing somewhere: the thing is then at the place (أوقف نبيل سيارته في الكراج -> the car is in the garage)",
+   "result": [
+    [
+     "__at__",
+     "PATIENT",
+     "LOCATIVE",
+     1
+    ]
+   ]
+  },
+  "extinguish": {
+   "doc": "putting out / switching off: the patient is out (مطفأ); a later lighting reverses it",
+   "result": [
+    [
+     "__state__",
+     "PATIENT",
+     "مطفأ",
+     1
+    ]
+   ]
+  },
+  "ignite": {
+   "doc": "lighting / switching on: the patient is lit (مضاء); a later putting out reverses it",
+   "result": [
+    [
+     "__state__",
+     "PATIENT",
+     "مضاء",
+     1
+    ]
+   ]
+  },
+  "own": {
+   "doc": "owning (يملك، امتلك): the agent has the patient while it lasts; a later sale or gift ends it",
+   "result": [
+    [
+     "__has__",
+     "AGENT",
+     "PATIENT",
+     1
+    ]
+   ]
+  }
+ },
+ "verbs": {
+  "دخل": "motion_in",
+  "ولج": "motion_in",
+  "خرج": "motion_out",
+  "غادر": "motion_out",
+  "ذهب": "motion_to",
+  "سفر": "motion_to",
+  "وصل": "motion_to",
+  "رجع": "motion_to",
+  "عاد": "motion_to",
+  "أتى": "motion_to",
+  "جاء": "motion_to",
+  "عطو": "transfer",
+  "عطي": "transfer",
+  "وهب": "transfer",
+  "منح": "transfer",
+  "شري": "acquire",
+  "أخذ": "acquire",
+  "اخذ": "acquire",
+  "نال": "acquire",
+  "قتل": "kill",
+  "كسر": "destroy",
+  "حطم": "destroy",
+  "بيع": "sell",
+  "غلق": "close",
+  "قفل": "close",
+  "فتح": "open",
+  "موت": "die",
+  "هلك": "die",
+  "نوم": "sleep",
+  "يقظ": "wake",
+  "صحو": "wake",
+  "جلس": "sit",
+  "قعد": "sit",
+  "وقف": "stand",
+  "مرض": "fall_ill",
+  "شفي": "recover",
+  "راي": "perceive",
+  "رأي": "perceive",
+  "شهد": "perceive",
+  "سمع": "perceive",
+  "لحظ": "perceive",
+  "بصر": "perceive",
+  "خبر": "tell",
+  "بلغ": "tell",
+  "نبأ": "tell",
+  "نبا": "tell",
+  "علم|II": "tell",
+  "علم|IV": "tell",
+  "علم": "know",
+  "عرف": "know",
+  "درى": "know",
+  "دري": "know",
+  "فهم": "know",
+  "تعلم": "know",
+  "نسي": "forget",
+  "نسى": "forget",
+  "بقي": "stay",
+  "مكث": "stay",
+  "لبث": "stay",
+  "ظل": "stay",
+  "قوم|IV": "stay",
+  "سكن": "stay",
+  "عيش": "stay",
+  "نشأ|IV": "create",
+  "نشا|IV": "create",
+  "بني|I": "create",
+  "بنى|I": "create",
+  "صنع|I": "create",
+  "خلق|I": "create",
+  "أسس|II": "create",
+  "اسس|II": "create",
+  "شيد|II": "create",
+  "بكر|VIII": "create",
+  "رسل|IV": "send",
+  "بعث|I": "send",
+  "نفذ|I": "motion_in",
+  "قلل|X": "motion_in",
+  "خلل|V": "motion_in",
+  "دسس|VII": "motion_in",
+  "نزز|I": "motion_in",
+  "هجم|V": "motion_in",
+  "غدر|III": "motion_out",
+  "رحل|I": "motion_out",
+  "صرف|VII": "motion_out",
+  "نهض|I": "motion_out",
+  "نقل|V": "motion_to",
+  "رحل|VIII": "motion_to",
+  "سرع|IV": "motion_to",
+  "ركض|I": "motion_to",
+  "هرع|I": "motion_to",
+  "قطر|VI": "motion_to",
+  "نطط|I": "motion_to",
+  "لفف|VIII": "motion_to",
+  "طوق|II": "motion_to",
+  "شيع|I": "motion_to",
+  "شوع|I": "motion_to",
+  "طير|I": "motion_to",
+  "طور|I": "motion_to",
+  "جرف|VII": "motion_to",
+  "طفو|I": "motion_to",
+  "هبب|I": "motion_to",
+  "هسس|I": "motion_to",
+  "زلق|VII": "motion_to",
+  "سلل|VII": "motion_to",
+  "زلج|V": "motion_to",
+  "سيب|VII": "motion_to",
+  "سبح|I": "motion_to",
+  "سدل|VII": "motion_to",
+  "تيه|I": "motion_to",
+  "توه|I": "motion_to",
+  "ضلل|I": "motion_to",
+  "تبع|I": "motion_to",
+  "سلك|I": "motion_to",
+  "لحق|I": "motion_to",
+  "ثقل|VI": "motion_to",
+  "زحف|I": "motion_to",
+  "جول|V": "motion_to",
+  "هيم|I": "motion_to",
+  "موج|V": "motion_to",
+  "خلف|II": "motion_to",
+  "هجر|I": "motion_to",
+  "رنح|V": "motion_to",
+  "عرج|V": "motion_to",
+  "نخل|I": "motion_to",
+  "مضي|I": "motion_to",
+  "لوي|V": "motion_to",
+  "نزه|V": "motion_to",
+  "مشي|I": "motion_to",
+  "جوب|I": "motion_to",
+  "جيب|I": "motion_to",
+  "حلق|II": "motion_to",
+  "خطو|I": "motion_to",
+  "دوس|I": "motion_to",
+  "طوف|I": "motion_to",
+  "طيف|I": "motion_to",
+  "دبب|I": "motion_to",
+  "لجء|I": "motion_to",
+  "لجأ|I": "motion_to",
+  "صحب|I": "motion_to",
+  "عوم|I": "motion_to",
+  "عبر|I": "motion_to",
+  "مرر|I": "motion_to",
+  "صدر|I": "motion_to",
+  "قرب|VIII": "motion_to",
+  "دنو|I": "motion_to",
+  "فقد|V": "motion_to",
+  "كلم|II": "motion_to",
+  "حوم|I": "motion_to",
+  "عدو|I": "motion_to",
+  "هجم|I": "motion_to",
+  "عزل|VII": "motion_to",
+  "طلع|I": "motion_to",
+  "ركض|IV": "motion_to",
+  "خلف|V": "motion_to",
+  "لصق|III": "motion_to",
+  "ربص|V": "motion_to",
+  "صيد|V": "motion_to",
+  "عدو|V": "motion_to",
+  "عرج|I": "motion_to",
+  "خبب|I": "motion_to",
+  "قفو|VIII": "motion_to",
+  "خيل|VIII": "motion_to",
+  "مشي|V": "motion_to",
+  "خبط|V": "motion_to",
+  "خفي|V": "motion_to",
+  "لصص|V": "motion_to",
+  "هدي|VI": "motion_to",
+  "حمم|X": "motion_to",
+  "غوص|I": "motion_to",
+  "هوي|VI": "motion_to",
+  "رجل|V": "motion_to",
+  "ردي|V": "motion_to",
+  "سقط|VI": "motion_to",
+  "هطل|I": "motion_to",
+  "دلك|II": "motion_to",
+  "لضم|I": "motion_to",
+  "هدي|IV": "transfer",
+  "نول|III": "transfer",
+  "أجر|I": "transfer",
+  "كري|IV": "transfer",
+  "أذن|I": "transfer",
+  "عور|IV": "transfer",
+  "قرض|IV": "transfer",
+  "غدق|IV": "transfer",
+  "كيل|I": "transfer",
+  "قطع|IV": "transfer",
+  "زود|II": "transfer",
+  "وفر|II": "transfer",
+  "قدم|I": "transfer",
+  "وزع|I": "transfer",
+  "كرم|IV": "transfer",
+  "ملك|II": "transfer",
+  "مهر|I": "transfer",
+  "دين|III": "transfer",
+  "ءطر|I": "transfer",
+  "أطر|I": "transfer",
+  "حوط|I": "transfer",
+  "موه|IV": "transfer",
+  "رطب|I": "transfer",
+  "حوش|I": "transfer",
+  "حصن|I": "transfer",
+  "زمل|III": "transfer",
+  "عصب|I": "transfer",
+  "قني|I": "transfer",
+  "نجد|I": "transfer",
+  "عون|IV": "transfer",
+  "وفي|I": "transfer",
+  "طعم|IV": "transfer",
+  "قوت|I": "transfer",
+  "ضيف|II": "transfer",
+  "جرع|II": "transfer",
+  "مون|II": "transfer",
+  "كتب|VIII": "transfer",
+  "سلم|VIII": "acquire",
+  "غنم|VIII": "acquire",
+  "نهز|VII": "acquire",
+  "كفل|V": "acquire",
+  "حصل|II": "acquire",
+  "سور|V": "acquire",
+  "نهب|I": "acquire",
+  "نشل|I": "acquire",
+  "ءثر|X": "acquire",
+  "أثر|X": "acquire",
+  "خصي|IV": "acquire",
+  "ثكل|I": "acquire",
+  "فجع|I": "acquire",
+  "يتم|II": "acquire",
+  "ملك|X": "acquire",
+  "غنم|I": "acquire",
+  "لطش|I": "acquire",
+  "نحل|VII": "acquire",
+  "بغي|I": "sell",
+  "بيد|IV": "kill",
+  "فني|IV": "kill",
+  "ذبح|I": "kill",
+  "غيل|VIII": "kill",
+  "غول|VIII": "kill",
+  "نحر|VII": "kill",
+  "جزر|I": "kill",
+  "رجم|I": "kill",
+  "سمم|II": "kill",
+  "ضحو|II": "kill",
+  "شنق|I": "kill",
+  "تلف|IV": "destroy",
+  "لهم|VIII": "destroy",
+  "حرق|II": "destroy",
+  "صفق|I": "close",
+  "سدل|I": "close",
+  "لءم|I": "close",
+  "لأم|I": "close",
+  "بضع|I": "open",
+  "شتو|IV": "sleep",
+  "صيف|V": "sleep",
+  "غفو|I": "sleep",
+  "قرح|V": "fall_ill",
+  "لمح|I": "perceive",
+  "خطر|IV": "tell",
+  "طلع|IV": "tell",
+  "وشي|I": "tell",
+  "شعر|IV": "tell",
+  "نذر|IV": "tell",
+  "حذر|II": "tell",
+  "وعي|II": "tell",
+  "حكي|I": "tell",
+  "روي|I": "tell",
+  "ضلل|II": "tell",
+  "لقن|II": "tell",
+  "وضح|II": "tell",
+  "رشد|IV": "tell",
+  "شهر|IV": "tell",
+  "دلل|I": "tell",
+  "فشي|IV": "tell",
+  "فشو|IV": "tell",
+  "بوح|I": "tell",
+  "ورث|IV": "tell",
+  "نوه|II": "tell",
+  "وعد|V": "tell",
+  "غلي|III": "tell",
+  "كذب|I": "tell",
+  "ثقف|II": "tell",
+  "حضر|III": "tell",
+  "مرن|II": "tell",
+  "طبع|II": "tell",
+  "كيف|II": "tell",
+  "جلي|II": "tell",
+  "سخف|II": "tell",
+  "درك|IV": "know",
+  "تقن|IV": "know",
+  "ظهر|X": "know",
+  "حبب|IV": "know",
+  "لطف|X": "know",
+  "حدس|I": "know",
+  "حلم|I": "know",
+  "سعر|I": "know",
+  "برع|I": "know",
+  "حذق|I": "know",
+  "وعي|I": "know",
+  "حسس|IV": "know",
+  "فقه|I": "know",
+  "لقط|I": "know",
+  "اكل|I": "consume",
+  "أكل|I": "consume",
+  "شرب|I": "consume",
+  "فقد|I": "consume",
+  "ضيع|IV": "consume",
+  "هلك|X": "consume",
+  "نفق|IV": "consume",
+  "بلع|I": "consume",
+  "ضيع|I": "lose",
+  "وضع|I": "put",
+  "وقف|IV": "put",
+  "ركن|I": "put",
+  "علق|II": "put",
+  "خبا|II": "put",
+  "ترك|I": "put",
+  "حفظ|I": "put",
+  "طفا|IV": "extinguish",
+  "طفأ|IV": "extinguish",
+  "طفء|IV": "extinguish",
+  "شعل|IV": "ignite",
+  "شعل|II": "ignite",
+  "ملك|I": "own",
+  "ملك|VIII": "own",
+  "ملك|V": "own"
+ },
+ "synonyms": [
+  [
+   "ذهب",
+   "سفر|III",
+   0.8
+  ],
+  [
+   "سفر",
+   "ذهب|I",
+   0.8
+  ],
+  [
+   "رجع",
+   "عود",
+   0.9
+  ],
+  [
+   "عود",
+   "رجع",
+   0.9
+  ]
+ ],
+ "hyponyms": {
+  "مسجد": [
+   "مكان",
+   "مكان عبادة",
+   "بناء"
+  ],
+  "بيت": [
+   "مكان",
+   "بناء"
+  ],
+  "سوق": [
+   "مكان"
+  ],
+  "مدرسة": [
+   "مكان",
+   "بناء"
+  ],
+  "كتاب": [
+   "شيء"
+  ],
+  "سيارة": [
+   "مركبة",
+   "شيء"
+  ],
+  "حمامة": [
+   "طائر",
+   "حيوان"
+  ],
+  "بطريق": [
+   "طائر",
+   "حيوان"
+  ],
+  "طائر": [
+   "حيوان"
+  ]
+ },
+ "provenance": {
+  "نفذ|I": {
+   "source": "awn4:awn4-01230239-v",
+   "lemma": "نفذ",
+   "chain": "awn4-02020375-v>awn4-01230239-v",
+   "valency": 0,
+   "sense_share": 0.6
+  },
+  "قلل|X": {
+   "source": "awn4:awn4-02021901-v",
+   "lemma": "استقلّ",
+   "chain": "awn4-02020375-v>awn4-02021901-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "خلل|V": {
+   "source": "awn4:awn4-01231635-v",
+   "lemma": "تخلّل",
+   "chain": "awn4-02020375-v>awn4-01230239-v>awn4-01231635-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "دسس|VII": {
+   "source": "awn4:awn4-01231430-v",
+   "lemma": "اندسّ",
+   "chain": "awn4-02020375-v>awn4-01230239-v>awn4-01231430-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "نزز|I": {
+   "source": "awn4:awn4-01608458-v",
+   "lemma": "نزّ",
+   "chain": "awn4-02020375-v>awn4-01230239-v>awn4-01608458-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "هجم|V": {
+   "source": "awn4:awn4-02022863-v",
+   "lemma": "تهجّم",
+   "chain": "awn4-02020375-v>awn4-02022376-v>awn4-02022863-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "غدر|III": {
+   "source": "awn4:awn4-02019450-v",
+   "lemma": "غادر",
+   "chain": "awn4-02019450-v",
+   "valency": 1,
+   "sense_share": 0.71
+  },
+  "رحل|I": {
+   "source": "awn4:awn4-02013448-v",
+   "lemma": "رحل",
+   "chain": "awn4-02013448-v",
+   "valency": 1,
+   "sense_share": 0.67
+  },
+  "صرف|VII": {
+   "source": "awn4:awn4-02012411-v",
+   "lemma": "انصرف",
+   "chain": "awn4-02012411-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "نهض|I": {
+   "source": "awn4:awn4-00018151-v",
+   "lemma": "نهض",
+   "chain": "awn4-02019450-v>awn4-00018151-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "نقل|V": {
+   "source": "awn4:awn4-01839438-v",
+   "lemma": "تنقّل",
+   "chain": "awn4-01839438-v",
+   "valency": 0,
+   "sense_share": 0.75
+  },
+  "رحل|VIII": {
+   "source": "awn4:awn4-01849662-v",
+   "lemma": "ارتحل",
+   "chain": "awn4-01849662-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "سرع|IV": {
+   "source": "awn4:awn4-01930937-v",
+   "lemma": "أسرع",
+   "chain": "awn4-01839438-v>awn4-01930937-v",
+   "valency": 1,
+   "sense_share": 0.7
+  },
+  "ركض|I": {
+   "source": "awn4:awn4-01930937-v",
+   "lemma": "ركض",
+   "chain": "awn4-01839438-v>awn4-01930937-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "هرع|I": {
+   "source": "awn4:awn4-02062918-v",
+   "lemma": "هرع",
+   "chain": "awn4-01839438-v>awn4-02062918-v",
+   "valency": 1,
+   "sense_share": 0.67
+  },
+  "قطر|VI": {
+   "source": "awn4:awn4-02029199-v",
+   "lemma": "تقاطر",
+   "chain": "awn4-01839438-v>awn4-02029199-v",
+   "valency": 0,
+   "sense_share": 0.75
+  },
+  "نطط|I": {
+   "source": "awn4:awn4-01896601-v",
+   "lemma": "نطّ",
+   "chain": "awn4-01839438-v>awn4-01896601-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "لفف|VIII": {
+   "source": "awn4:awn4-01862896-v",
+   "lemma": "التفّ",
+   "chain": "awn4-01839438-v>awn4-01862896-v",
+   "valency": 0,
+   "sense_share": 0.8
+  },
+  "طوق|II": {
+   "source": "awn4:awn4-02089693-v",
+   "lemma": "طوّق",
+   "chain": "awn4-01839438-v>awn4-02089693-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "شيع|I": {
+   "source": "awn4:awn4-00971905-v",
+   "lemma": "شاع",
+   "chain": "awn4-01839438-v>awn4-00971905-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "شوع|I": {
+   "source": "awn4:awn4-00971905-v",
+   "lemma": "شاع",
+   "chain": "awn4-01839438-v>awn4-00971905-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "طير|I": {
+   "source": "awn4:awn4-01843346-v",
+   "lemma": "طار",
+   "chain": "awn4-01839438-v>awn4-01843346-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "طور|I": {
+   "source": "awn4:awn4-01843346-v",
+   "lemma": "طار",
+   "chain": "awn4-01839438-v>awn4-01843346-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "جرف|VII": {
+   "source": "awn4:awn4-01906776-v",
+   "lemma": "انجرف",
+   "chain": "awn4-01839438-v>awn4-01906776-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "طفو|I": {
+   "source": "awn4:awn4-01906776-v",
+   "lemma": "طفا",
+   "chain": "awn4-01839438-v>awn4-01906776-v",
+   "valency": 0,
+   "sense_share": 0.71
+  },
+  "هبب|I": {
+   "source": "awn4:awn4-01888119-v",
+   "lemma": "هبّ",
+   "chain": "awn4-01839438-v>awn4-01888119-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "هسس|I": {
+   "source": "awn4:awn4-02072942-v",
+   "lemma": "هسّ",
+   "chain": "awn4-01839438-v>awn4-02072942-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "زلق|VII": {
+   "source": "awn4:awn4-01890481-v",
+   "lemma": "انزلق",
+   "chain": "awn4-01839438-v>awn4-01890481-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "سلل|VII": {
+   "source": "awn4:awn4-01890481-v",
+   "lemma": "انسلّ",
+   "chain": "awn4-01839438-v>awn4-01890481-v",
+   "valency": 0,
+   "sense_share": 0.83
+  },
+  "زلج|V": {
+   "source": "awn4:awn4-01891569-v",
+   "lemma": "تزلّج",
+   "chain": "awn4-01839438-v>awn4-01891569-v",
+   "valency": 1,
+   "sense_share": 0.83
+  },
+  "سيب|VII": {
+   "source": "awn4:awn4-01842593-v",
+   "lemma": "انساب",
+   "chain": "awn4-01839438-v>awn4-01842593-v",
+   "valency": 0,
+   "sense_share": 0.8
+  },
+  "سبح|I": {
+   "source": "awn4:awn4-01908642-v",
+   "lemma": "سبح",
+   "chain": "awn4-01839438-v>awn4-01908642-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "سدل|VII": {
+   "source": "awn4:awn4-01545450-v",
+   "lemma": "انسدل",
+   "chain": "awn4-01839438-v>awn4-01545450-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "تيه|I": {
+   "source": "awn4:awn4-01929647-v",
+   "lemma": "تاه",
+   "chain": "awn4-01839438-v>awn4-01929647-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "توه|I": {
+   "source": "awn4:awn4-01929647-v",
+   "lemma": "تاه",
+   "chain": "awn4-01839438-v>awn4-01929647-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "ضلل|I": {
+   "source": "awn4:awn4-01929647-v",
+   "lemma": "ضلّ",
+   "chain": "awn4-01839438-v>awn4-01929647-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "تبع|I": {
+   "source": "awn4:awn4-01995963-v",
+   "lemma": "تبع",
+   "chain": "awn4-01839438-v>awn4-01995963-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "سلك|I": {
+   "source": "awn4:awn4-01995963-v",
+   "lemma": "سلك",
+   "chain": "awn4-01839438-v>awn4-01995963-v",
+   "valency": 1,
+   "sense_share": 0.6
+  },
+  "لحق|I": {
+   "source": "awn4:awn4-02002464-v",
+   "lemma": "لحق",
+   "chain": "awn4-01839438-v>awn4-02002464-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "ثقل|VI": {
+   "source": "awn4:awn4-02063844-v",
+   "lemma": "تثاقل",
+   "chain": "awn4-01839438-v>awn4-02063844-v",
+   "valency": 0,
+   "sense_share": 0.86
+  },
+  "زحف|I": {
+   "source": "awn4:awn4-02103822-v",
+   "lemma": "زحف",
+   "chain": "awn4-01839438-v>awn4-02103822-v",
+   "valency": 1,
+   "sense_share": 0.67
+  },
+  "جول|V": {
+   "source": "awn4:awn4-01885173-v",
+   "lemma": "تجوّل",
+   "chain": "awn4-01839438-v>awn4-01885173-v",
+   "valency": 0,
+   "sense_share": 0.89
+  },
+  "هيم|I": {
+   "source": "awn4:awn4-01885173-v",
+   "lemma": "هام",
+   "chain": "awn4-01839438-v>awn4-01885173-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "موج|V": {
+   "source": "awn4:awn4-02045573-v",
+   "lemma": "تموّج",
+   "chain": "awn4-01839438-v>awn4-02045573-v",
+   "valency": 0,
+   "sense_share": 0.6
+  },
+  "خلف|II": {
+   "source": "awn4:awn4-00615374-v",
+   "lemma": "خلّف",
+   "chain": "awn4-01839438-v>awn4-00615374-v",
+   "valency": 1,
+   "sense_share": 0.75
+  },
+  "هجر|I": {
+   "source": "awn4:awn4-00615374-v",
+   "lemma": "هجر",
+   "chain": "awn4-01839438-v>awn4-00615374-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "رنح|V": {
+   "source": "awn4:awn4-02101822-v",
+   "lemma": "ترنّح",
+   "chain": "awn4-01839438-v>awn4-02101822-v",
+   "valency": 0,
+   "sense_share": 0.8
+  },
+  "عرج|V": {
+   "source": "awn4:awn4-01886807-v",
+   "lemma": "تعرّج",
+   "chain": "awn4-01839438-v>awn4-01886807-v",
+   "valency": 0,
+   "sense_share": 0.75
+  },
+  "نخل|I": {
+   "source": "awn4:awn4-02103105-v",
+   "lemma": "نخل",
+   "chain": "awn4-01839438-v>awn4-02103105-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "مضي|I": {
+   "source": "awn4:awn4-01996535-v",
+   "lemma": "مضي",
+   "chain": "awn4-01839438-v>awn4-01996535-v",
+   "valency": 0,
+   "sense_share": 0.6
+  },
+  "لوي|V": {
+   "source": "awn4:awn4-01872892-v",
+   "lemma": "تلوّي",
+   "chain": "awn4-01839438-v>awn4-01872892-v",
+   "valency": 0,
+   "sense_share": 0.75
+  },
+  "نزه|V": {
+   "source": "awn4:awn4-01886163-v",
+   "lemma": "تنزّه",
+   "chain": "awn4-01839438-v>awn4-01886163-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "مشي|I": {
+   "source": "awn4:awn4-01886163-v",
+   "lemma": "مشي",
+   "chain": "awn4-01839438-v>awn4-01886163-v",
+   "valency": 0,
+   "sense_share": 0.71
+  },
+  "جوب|I": {
+   "source": "awn4:awn4-01850858-v",
+   "lemma": "جاب",
+   "chain": "awn4-01839438-v>awn4-01850858-v",
+   "valency": 1,
+   "sense_share": 0.71
+  },
+  "جيب|I": {
+   "source": "awn4:awn4-01850858-v",
+   "lemma": "جاب",
+   "chain": "awn4-01839438-v>awn4-01850858-v",
+   "valency": 1,
+   "sense_share": 0.71
+  },
+  "حلق|II": {
+   "source": "awn4:awn4-01944262-v",
+   "lemma": "حلّق",
+   "chain": "awn4-01839438-v>awn4-01944262-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "خطو|I": {
+   "source": "awn4:awn4-01932791-v",
+   "lemma": "خطا",
+   "chain": "awn4-01839438-v>awn4-01932791-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "دوس|I": {
+   "source": "awn4:awn4-02095677-v",
+   "lemma": "داس",
+   "chain": "awn4-01839438-v>awn4-02095677-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "طوف|I": {
+   "source": "awn4:awn4-02086774-v",
+   "lemma": "طاف",
+   "chain": "awn4-01839438-v>awn4-02086774-v",
+   "valency": 0,
+   "sense_share": 0.8
+  },
+  "طيف|I": {
+   "source": "awn4:awn4-02086774-v",
+   "lemma": "طاف",
+   "chain": "awn4-01839438-v>awn4-02086774-v",
+   "valency": 0,
+   "sense_share": 0.8
+  },
+  "دبب|I": {
+   "source": "awn4:awn4-01889838-v",
+   "lemma": "دبّ",
+   "chain": "awn4-01839438-v>awn4-01889838-v",
+   "valency": 0,
+   "sense_share": 0.75
+  },
+  "لجء|I": {
+   "source": "awn4:awn4-01847439-v",
+   "lemma": "لجأ",
+   "chain": "awn4-01839438-v>awn4-01847439-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "لجأ|I": {
+   "source": "awn4:awn4-01847439-v",
+   "lemma": "لجأ",
+   "chain": "awn4-01839438-v>awn4-01847439-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "صحب|I": {
+   "source": "awn4:awn4-02029396-v",
+   "lemma": "صحب",
+   "chain": "awn4-01839438-v>awn4-02029396-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "عوم|I": {
+   "source": "awn4:awn4-01843480-v",
+   "lemma": "عام",
+   "chain": "awn4-01839438-v>awn4-01843480-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "عبر|I": {
+   "source": "awn4:awn4-02054081-v",
+   "lemma": "عبر",
+   "chain": "awn4-01839438-v>awn4-02054081-v",
+   "valency": 0,
+   "sense_share": 0.8
+  },
+  "مرر|I": {
+   "source": "awn4:awn4-02054081-v",
+   "lemma": "مرّ",
+   "chain": "awn4-01839438-v>awn4-02054081-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "صدر|I": {
+   "source": "awn4:awn4-00530070-v",
+   "lemma": "صدر",
+   "chain": "awn4-01839438-v>awn4-01853188-v>awn4-00530070-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "قرب|VIII": {
+   "source": "awn4:awn4-01853713-v",
+   "lemma": "اقترب",
+   "chain": "awn4-01839438-v>awn4-01853188-v>awn4-01853713-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "دنو|I": {
+   "source": "awn4:awn4-01853713-v",
+   "lemma": "دنا",
+   "chain": "awn4-01839438-v>awn4-01853188-v>awn4-01853713-v",
+   "valency": 0,
+   "sense_share": 0.67
+  },
+  "فقد|V": {
+   "source": "awn4:awn4-01847990-v",
+   "lemma": "تفقّد",
+   "chain": "awn4-01839438-v>awn4-01853188-v>awn4-01847990-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "كلم|II": {
+   "source": "awn4:awn4-00992687-v",
+   "lemma": "كلّم",
+   "chain": "awn4-01839438-v>awn4-01853188-v>awn4-00992687-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "حوم|I": {
+   "source": "awn4:awn4-01903884-v",
+   "lemma": "حام",
+   "chain": "awn4-01839438-v>awn4-02059573-v>awn4-01903884-v",
+   "valency": 0,
+   "sense_share": 0.67
+  },
+  "عدو|I": {
+   "source": "awn4:awn4-01930264-v",
+   "lemma": "عدا",
+   "chain": "awn4-01839438-v>awn4-02059573-v>awn4-01930264-v",
+   "valency": 0,
+   "sense_share": 0.67
+  },
+  "هجم|I": {
+   "source": "awn4:awn4-02059191-v",
+   "lemma": "هجم",
+   "chain": "awn4-01839438-v>awn4-02062918-v>awn4-02059191-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "عزل|VII": {
+   "source": "awn4:awn4-02096947-v",
+   "lemma": "انعزل",
+   "chain": "awn4-01839438-v>awn4-02096743-v>awn4-02096947-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "طلع|I": {
+   "source": "awn4:awn4-01974362-v",
+   "lemma": "طلع",
+   "chain": "awn4-01839438-v>awn4-01972576-v>awn4-01974362-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "ركض|IV": {
+   "source": "awn4:awn4-01964155-v",
+   "lemma": "أركض",
+   "chain": "awn4-01839438-v>awn4-01961388-v>awn4-01964155-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "خلف|V": {
+   "source": "awn4:awn4-02001894-v",
+   "lemma": "تخلّف",
+   "chain": "awn4-01839438-v>awn4-02002464-v>awn4-02001894-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "لصق|III": {
+   "source": "awn4:awn4-02002157-v",
+   "lemma": "لاصق",
+   "chain": "awn4-01839438-v>awn4-02002464-v>awn4-02002157-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "ربص|V": {
+   "source": "awn4:awn4-02005284-v",
+   "lemma": "تربّص",
+   "chain": "awn4-01839438-v>awn4-02004900-v>awn4-02005284-v",
+   "valency": 1,
+   "sense_share": 0.6
+  },
+  "صيد|V": {
+   "source": "awn4:awn4-02005284-v",
+   "lemma": "تصيّد",
+   "chain": "awn4-01839438-v>awn4-02004900-v>awn4-02005284-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "عدو|V": {
+   "source": "awn4:awn4-01997384-v",
+   "lemma": "تعدّي",
+   "chain": "awn4-01839438-v>awn4-01996535-v>awn4-01997384-v",
+   "valency": 1,
+   "sense_share": 0.67
+  },
+  "عرج|I": {
+   "source": "awn4:awn4-02000434-v",
+   "lemma": "عرج",
+   "chain": "awn4-01839438-v>awn4-01999581-v>awn4-02000434-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "خبب|I": {
+   "source": "awn4:awn4-01964350-v",
+   "lemma": "خبّ",
+   "chain": "awn4-01839438-v>awn4-02095432-v>awn4-01964350-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "قفو|VIII": {
+   "source": "awn4:awn4-02008366-v",
+   "lemma": "اقتفي",
+   "chain": "awn4-01839438-v>awn4-02008888-v>awn4-02008366-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "خيل|VIII": {
+   "source": "awn4:awn4-01920627-v",
+   "lemma": "اختال",
+   "chain": "awn4-01839438-v>awn4-01908923-v>awn4-01920627-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "مشي|V": {
+   "source": "awn4:awn4-01914958-v",
+   "lemma": "تمشّي",
+   "chain": "awn4-01839438-v>awn4-01908923-v>awn4-01914958-v",
+   "valency": 0,
+   "sense_share": 0.75
+  },
+  "خبط|V": {
+   "source": "awn4:awn4-01929123-v",
+   "lemma": "تخبّط",
+   "chain": "awn4-01839438-v>awn4-01908923-v>awn4-01929123-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "خفي|V": {
+   "source": "awn4:awn4-01922514-v",
+   "lemma": "تخفّي",
+   "chain": "awn4-01839438-v>awn4-01908923-v>awn4-01922514-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "لصص|V": {
+   "source": "awn4:awn4-01922514-v",
+   "lemma": "تلصّص",
+   "chain": "awn4-01839438-v>awn4-01908923-v>awn4-01922514-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "هدي|VI": {
+   "source": "awn4:awn4-01922796-v",
+   "lemma": "تهادي",
+   "chain": "awn4-01839438-v>awn4-01908923-v>awn4-01922796-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "حمم|X": {
+   "source": "awn4:awn4-01965193-v",
+   "lemma": "استحمّ",
+   "chain": "awn4-01839438-v>awn4-01964770-v>awn4-01965193-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "غوص|I": {
+   "source": "awn4:awn4-01966678-v",
+   "lemma": "غاص",
+   "chain": "awn4-01839438-v>awn4-01964770-v>awn4-01966678-v",
+   "valency": 1,
+   "sense_share": 0.57
+  },
+  "هوي|VI": {
+   "source": "awn4:awn4-01980502-v",
+   "lemma": "تهاوي",
+   "chain": "awn4-01839438-v>awn4-01974840-v>awn4-01980502-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "رجل|V": {
+   "source": "awn4:awn4-01962311-v",
+   "lemma": "ترجّل",
+   "chain": "awn4-01839438-v>awn4-01974840-v>awn4-01962311-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "ردي|V": {
+   "source": "awn4:awn4-01975764-v",
+   "lemma": "تردّي",
+   "chain": "awn4-01839438-v>awn4-01974840-v>awn4-01975764-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "سقط|VI": {
+   "source": "awn4:awn4-02762779-v",
+   "lemma": "تساقط",
+   "chain": "awn4-01839438-v>awn4-01976312-v>awn4-02762779-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "هطل|I": {
+   "source": "awn4:awn4-02762779-v",
+   "lemma": "هطل",
+   "chain": "awn4-01839438-v>awn4-01976312-v>awn4-02762779-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "دلك|II": {
+   "source": "awn4:awn4-01252288-v",
+   "lemma": "دلّك",
+   "chain": "awn4-01839438-v>awn4-01214794-v>awn4-01252288-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "لضم|I": {
+   "source": "awn4:awn4-01524545-v",
+   "lemma": "لضم",
+   "chain": "awn4-01839438-v>awn4-01214794-v>awn4-01524545-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "هدي|IV": {
+   "source": "awn4:awn4-02205200-v",
+   "lemma": "أهدي",
+   "chain": "awn4-02205200-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "نول|III": {
+   "source": "awn4:awn4-00080825-v",
+   "lemma": "ناول",
+   "chain": "awn4-00080825-v",
+   "valency": 2,
+   "sense_share": 0.67
+  },
+  "أجر|I": {
+   "source": "awn4:awn4-02213685-v",
+   "lemma": "أجر",
+   "chain": "awn4-02204104-v>awn4-02213685-v",
+   "valency": 1,
+   "sense_share": 0.75
+  },
+  "كري|IV": {
+   "source": "awn4:awn4-02213685-v",
+   "lemma": "أكري",
+   "chain": "awn4-02204104-v>awn4-02213685-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "أذن|I": {
+   "source": "awn4:awn4-02260270-v",
+   "lemma": "أذن",
+   "chain": "awn4-02204104-v>awn4-02260270-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "عور|IV": {
+   "source": "awn4:awn4-02329178-v",
+   "lemma": "أعار",
+   "chain": "awn4-02204104-v>awn4-02329178-v",
+   "valency": 2,
+   "sense_share": 1.0
+  },
+  "قرض|IV": {
+   "source": "awn4:awn4-02329178-v",
+   "lemma": "أقرض",
+   "chain": "awn4-02204104-v>awn4-02329178-v",
+   "valency": 2,
+   "sense_share": 1.0
+  },
+  "غدق|IV": {
+   "source": "awn4:awn4-02268596-v",
+   "lemma": "أغدق",
+   "chain": "awn4-02204104-v>awn4-02268596-v",
+   "valency": 1,
+   "sense_share": 0.67
+  },
+  "كيل|I": {
+   "source": "awn4:awn4-02268596-v",
+   "lemma": "كال",
+   "chain": "awn4-02204104-v>awn4-02268596-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "قطع|IV": {
+   "source": "awn4:awn4-02368370-v",
+   "lemma": "أقطع",
+   "chain": "awn4-02204104-v>awn4-02368370-v",
+   "valency": 2,
+   "sense_share": 0.5
+  },
+  "زود|II": {
+   "source": "awn4:awn4-01185006-v",
+   "lemma": "زوّد",
+   "chain": "awn4-02204104-v>awn4-01185006-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "وفر|II": {
+   "source": "awn4:awn4-01185006-v",
+   "lemma": "وفّر",
+   "chain": "awn4-02204104-v>awn4-01185006-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "قدم|I": {
+   "source": "awn4:awn4-02267560-v",
+   "lemma": "قدم",
+   "chain": "awn4-02204104-v>awn4-02267560-v",
+   "valency": 1,
+   "sense_share": 0.57
+  },
+  "وزع|I": {
+   "source": "awn4:awn4-02299397-v",
+   "lemma": "وزع",
+   "chain": "awn4-02204104-v>awn4-02299397-v",
+   "valency": 1,
+   "sense_share": 0.67
+  },
+  "كرم|IV": {
+   "source": "awn4:awn4-02266449-v",
+   "lemma": "أكرم",
+   "chain": "awn4-02205200-v>awn4-02266449-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "ملك|II": {
+   "source": "awn4:awn4-02260750-v",
+   "lemma": "ملّك",
+   "chain": "awn4-02205200-v>awn4-02260750-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "مهر|I": {
+   "source": "awn4:awn4-02206050-v",
+   "lemma": "مهر",
+   "chain": "awn4-02205200-v>awn4-02206050-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "دين|III": {
+   "source": "awn4:awn4-02270534-v",
+   "lemma": "داين",
+   "chain": "awn4-02204104-v>awn4-02329178-v>awn4-02270534-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "ءطر|I": {
+   "source": "awn4:awn4-02334995-v",
+   "lemma": "أطر",
+   "chain": "awn4-02204104-v>awn4-02332196-v>awn4-02334995-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "أطر|I": {
+   "source": "awn4:awn4-02334995-v",
+   "lemma": "أطر",
+   "chain": "awn4-02204104-v>awn4-02332196-v>awn4-02334995-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "حوط|I": {
+   "source": "awn4:awn4-02334995-v",
+   "lemma": "حاط",
+   "chain": "awn4-02204104-v>awn4-02332196-v>awn4-02334995-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "موه|IV": {
+   "source": "awn4:awn4-00214833-v",
+   "lemma": "أماه",
+   "chain": "awn4-02204104-v>awn4-02332196-v>awn4-00214833-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "رطب|I": {
+   "source": "awn4:awn4-00214833-v",
+   "lemma": "رطب",
+   "chain": "awn4-02204104-v>awn4-02332196-v>awn4-00214833-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "حوش|I": {
+   "source": "awn4:awn4-02366599-v",
+   "lemma": "حاش",
+   "chain": "awn4-02204104-v>awn4-02332196-v>awn4-02366599-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "حصن|I": {
+   "source": "awn4:awn4-02341371-v",
+   "lemma": "حصن",
+   "chain": "awn4-02204104-v>awn4-02332196-v>awn4-02341371-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "زمل|III": {
+   "source": "awn4:awn4-02337082-v",
+   "lemma": "زامل",
+   "chain": "awn4-02204104-v>awn4-02332196-v>awn4-02337082-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "عصب|I": {
+   "source": "awn4:awn4-02231488-v",
+   "lemma": "عصب",
+   "chain": "awn4-02204104-v>awn4-02332196-v>awn4-02231488-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "قني|I": {
+   "source": "awn4:awn4-02341011-v",
+   "lemma": "قني",
+   "chain": "awn4-02204104-v>awn4-02332196-v>awn4-02341011-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "نجد|I": {
+   "source": "awn4:awn4-02346812-v",
+   "lemma": "نجد",
+   "chain": "awn4-02204104-v>awn4-02332196-v>awn4-02346812-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "عون|IV": {
+   "source": "awn4:awn4-02221492-v",
+   "lemma": "أعان",
+   "chain": "awn4-02204104-v>awn4-02223876-v>awn4-02221492-v",
+   "valency": 1,
+   "sense_share": 0.67
+  },
+  "وفي|I": {
+   "source": "awn4:awn4-02261661-v",
+   "lemma": "وفي",
+   "chain": "awn4-02204104-v>awn4-02256551-v>awn4-02261661-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "طعم|IV": {
+   "source": "awn4:awn4-01180862-v",
+   "lemma": "أطعم",
+   "chain": "awn4-02204104-v>awn4-01185006-v>awn4-01180862-v",
+   "valency": 1,
+   "sense_share": 0.75
+  },
+  "قوت|I": {
+   "source": "awn4:awn4-01180862-v",
+   "lemma": "قات",
+   "chain": "awn4-02204104-v>awn4-01185006-v>awn4-01180862-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "ضيف|II": {
+   "source": "awn4:awn4-01178529-v",
+   "lemma": "ضيّف",
+   "chain": "awn4-02204104-v>awn4-01185006-v>awn4-01178529-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "جرع|II": {
+   "source": "awn4:awn4-01171869-v",
+   "lemma": "جرّع",
+   "chain": "awn4-02204104-v>awn4-01185006-v>awn4-01171869-v",
+   "valency": 2,
+   "sense_share": 1.0
+  },
+  "مون|II": {
+   "source": "awn4:awn4-01183141-v",
+   "lemma": "موّن",
+   "chain": "awn4-02204104-v>awn4-01185006-v>awn4-01183141-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "كتب|VIII": {
+   "source": "awn4:awn4-02304230-v",
+   "lemma": "اكتتب",
+   "chain": "awn4-02205200-v>awn4-02267835-v>awn4-02304230-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "سلم|VIII": {
+   "source": "awn4:awn4-02210054-v",
+   "lemma": "استلم",
+   "chain": "awn4-02210054-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "غنم|VIII": {
+   "source": "awn4:awn4-02309628-v",
+   "lemma": "اغتنم",
+   "chain": "awn4-02210054-v>awn4-02309628-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "نهز|VII": {
+   "source": "awn4:awn4-02309628-v",
+   "lemma": "انتهز",
+   "chain": "awn4-02210054-v>awn4-02309628-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "كفل|V": {
+   "source": "awn4:awn4-02306786-v",
+   "lemma": "تكفّل",
+   "chain": "awn4-02210054-v>awn4-02306786-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "حصل|II": {
+   "source": "awn4:awn4-02222955-v",
+   "lemma": "حصّل",
+   "chain": "awn4-02210054-v>awn4-02222955-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "سور|V": {
+   "source": "awn4:awn4-02211818-v",
+   "lemma": "تسوّر",
+   "chain": "awn4-02211401-v>awn4-02211818-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "نهب|I": {
+   "source": "awn4:awn4-02326737-v",
+   "lemma": "نهب",
+   "chain": "awn4-02211401-v>awn4-02326737-v",
+   "valency": 1,
+   "sense_share": 0.56
+  },
+  "نشل|I": {
+   "source": "awn4:awn4-02317862-v",
+   "lemma": "نشل",
+   "chain": "awn4-02211401-v>awn4-02317862-v",
+   "valency": 1,
+   "sense_share": 0.6
+  },
+  "ءثر|X": {
+   "source": "awn4:awn4-02309842-v",
+   "lemma": "استأثر",
+   "chain": "awn4-02210054-v>awn4-02309628-v>awn4-02309842-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "أثر|X": {
+   "source": "awn4:awn4-02309842-v",
+   "lemma": "استأثر",
+   "chain": "awn4-02210054-v>awn4-02309628-v>awn4-02309842-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "خصي|IV": {
+   "source": "awn4:awn4-02320155-v",
+   "lemma": "أخصي",
+   "chain": "awn4-02210054-v>awn4-02319255-v>awn4-02320155-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "ثكل|I": {
+   "source": "awn4:awn4-02320401-v",
+   "lemma": "ثكل",
+   "chain": "awn4-02210054-v>awn4-02319255-v>awn4-02320401-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "فجع|I": {
+   "source": "awn4:awn4-02320401-v",
+   "lemma": "فجع",
+   "chain": "awn4-02210054-v>awn4-02319255-v>awn4-02320401-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "يتم|II": {
+   "source": "awn4:awn4-02320257-v",
+   "lemma": "يتّم",
+   "chain": "awn4-02210054-v>awn4-02319255-v>awn4-02320257-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "ملك|X": {
+   "source": "awn4:awn4-02278613-v",
+   "lemma": "استملك",
+   "chain": "awn4-02210054-v>awn4-02278138-v>awn4-02278613-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "غنم|I": {
+   "source": "awn4:awn4-02277394-v",
+   "lemma": "غنم",
+   "chain": "awn4-02211401-v>awn4-02279327-v>awn4-02277394-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "لطش|I": {
+   "source": "awn4:awn4-02281711-v",
+   "lemma": "لطش",
+   "chain": "awn4-02211401-v>awn4-02326737-v>awn4-02281711-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "نحل|VII": {
+   "source": "awn4:awn4-02282906-v",
+   "lemma": "انتحل",
+   "chain": "awn4-02211401-v>awn4-02326737-v>awn4-02282906-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "بغي|I": {
+   "source": "awn4:awn4-02559774-v",
+   "lemma": "بغي",
+   "chain": "awn4-02247246-v>awn4-02559774-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "بيد|IV": {
+   "source": "awn4:awn4-00471632-v",
+   "lemma": "أباد",
+   "chain": "awn4-01326622-v>awn4-00471632-v",
+   "valency": 1,
+   "sense_share": 0.75
+  },
+  "فني|IV": {
+   "source": "awn4:awn4-00471632-v",
+   "lemma": "أفني",
+   "chain": "awn4-01326622-v>awn4-00471632-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "ذبح|I": {
+   "source": "awn4:awn4-00480107-v",
+   "lemma": "ذبح",
+   "chain": "awn4-01326622-v>awn4-00480107-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "غيل|VIII": {
+   "source": "awn4:awn4-02488589-v",
+   "lemma": "اغتال",
+   "chain": "awn4-01326622-v>awn4-02488589-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "غول|VIII": {
+   "source": "awn4:awn4-02488589-v",
+   "lemma": "اغتال",
+   "chain": "awn4-01326622-v>awn4-02488589-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "نحر|VII": {
+   "source": "awn4:awn4-01327678-v",
+   "lemma": "انتحر",
+   "chain": "awn4-01326622-v>awn4-01327678-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "جزر|I": {
+   "source": "awn4:awn4-01325518-v",
+   "lemma": "جزر",
+   "chain": "awn4-01326622-v>awn4-01325518-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "رجم|I": {
+   "source": "awn4:awn4-01326182-v",
+   "lemma": "رجم",
+   "chain": "awn4-01326622-v>awn4-01326182-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "سمم|II": {
+   "source": "awn4:awn4-01326002-v",
+   "lemma": "سمّم",
+   "chain": "awn4-01326622-v>awn4-01326002-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "ضحو|II": {
+   "source": "awn4:awn4-01328775-v",
+   "lemma": "ضحّي",
+   "chain": "awn4-01326622-v>awn4-01328775-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "شنق|I": {
+   "source": "awn4:awn4-02491069-v",
+   "lemma": "شنق",
+   "chain": "awn4-01326622-v>awn4-02488856-v>awn4-02491069-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "تلف|IV": {
+   "source": "awn4:awn4-01523087-v",
+   "lemma": "أتلف",
+   "chain": "awn4-01566925-v>awn4-01523087-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "لهم|VIII": {
+   "source": "awn4:awn4-01568702-v",
+   "lemma": "التهم",
+   "chain": "awn4-01566925-v>awn4-01568702-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "حرق|II": {
+   "source": "awn4:awn4-00583604-v",
+   "lemma": "حرّق",
+   "chain": "awn4-01566925-v>awn4-00379335-v>awn4-00583604-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "صفق|I": {
+   "source": "awn4:awn4-01245396-v",
+   "lemma": "صفق",
+   "chain": "awn4-01347791-v>awn4-01245396-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "سدل|I": {
+   "source": "awn4:awn4-01245712-v",
+   "lemma": "سدل",
+   "chain": "awn4-01347791-v>awn4-01245712-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "لءم|I": {
+   "source": "awn4:awn4-01603112-v",
+   "lemma": "لأم",
+   "chain": "awn4-01425939-v>awn4-01603112-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "لأم|I": {
+   "source": "awn4:awn4-01603112-v",
+   "lemma": "لأم",
+   "chain": "awn4-01425939-v>awn4-01603112-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "بضع|I": {
+   "source": "awn4:awn4-01606806-v",
+   "lemma": "بضع",
+   "chain": "awn4-01348685-v>awn4-01606806-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "شتو|IV": {
+   "source": "awn4:awn4-00015939-v",
+   "lemma": "أشتي",
+   "chain": "awn4-00014735-v>awn4-00015939-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "صيف|V": {
+   "source": "awn4:awn4-00016176-v",
+   "lemma": "تصيّف",
+   "chain": "awn4-00014735-v>awn4-00016176-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "غفو|I": {
+   "source": "awn4:awn4-00015296-v",
+   "lemma": "غفا",
+   "chain": "awn4-00014735-v>awn4-00015491-v>awn4-00015296-v",
+   "valency": 0,
+   "sense_share": 1.0
+  },
+  "قرح|V": {
+   "source": "awn4:awn4-00089827-v",
+   "lemma": "تقرّح",
+   "chain": "awn4-00087206-v>awn4-00089827-v",
+   "valency": 0,
+   "sense_share": 0.5
+  },
+  "لمح|I": {
+   "source": "awn4:awn4-02123935-v",
+   "lemma": "لمح",
+   "chain": "awn4-02133754-v>awn4-02123935-v",
+   "valency": 1,
+   "sense_share": 0.6
+  },
+  "خطر|IV": {
+   "source": "awn4:awn4-00832735-v",
+   "lemma": "أخطر",
+   "chain": "awn4-00832735-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "طلع|IV": {
+   "source": "awn4:awn4-00834439-v",
+   "lemma": "أطلع",
+   "chain": "awn4-00834439-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "وشي|I": {
+   "source": "awn4:awn4-00834860-v",
+   "lemma": "وشي",
+   "chain": "awn4-00833312-v>awn4-00834860-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "شعر|IV": {
+   "source": "awn4:awn4-00875364-v",
+   "lemma": "أشعر",
+   "chain": "awn4-00833312-v>awn4-00875364-v",
+   "valency": 2,
+   "sense_share": 1.0
+  },
+  "نذر|IV": {
+   "source": "awn4:awn4-00834568-v",
+   "lemma": "أنذر",
+   "chain": "awn4-00833312-v>awn4-00834568-v",
+   "valency": 1,
+   "sense_share": 0.67
+  },
+  "حذر|II": {
+   "source": "awn4:awn4-00834568-v",
+   "lemma": "حذّر",
+   "chain": "awn4-00833312-v>awn4-00834568-v",
+   "valency": 2,
+   "sense_share": 0.5
+  },
+  "وعي|II": {
+   "source": "awn4:awn4-00601115-v",
+   "lemma": "وعّي",
+   "chain": "awn4-00833312-v>awn4-00601115-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "حكي|I": {
+   "source": "awn4:awn4-00955248-v",
+   "lemma": "حكي",
+   "chain": "awn4-00833312-v>awn4-00955248-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "روي|I": {
+   "source": "awn4:awn4-00955248-v",
+   "lemma": "روي",
+   "chain": "awn4-00833312-v>awn4-00955248-v",
+   "valency": 1,
+   "sense_share": 0.6
+  },
+  "ضلل|II": {
+   "source": "awn4:awn4-00835688-v",
+   "lemma": "ضلّل",
+   "chain": "awn4-00833312-v>awn4-00835688-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "لقن|II": {
+   "source": "awn4:awn4-00830768-v",
+   "lemma": "لقّن",
+   "chain": "awn4-00833312-v>awn4-00830768-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "وضح|II": {
+   "source": "awn4:awn4-00941308-v",
+   "lemma": "وضّح",
+   "chain": "awn4-00833312-v>awn4-00941308-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "رشد|IV": {
+   "source": "awn4:awn4-00751382-v",
+   "lemma": "أرشد",
+   "chain": "awn4-00832735-v>awn4-00751382-v",
+   "valency": 1,
+   "sense_share": 0.67
+  },
+  "شهر|IV": {
+   "source": "awn4:awn4-00956640-v",
+   "lemma": "أشهر",
+   "chain": "awn4-00833312-v>awn4-00954556-v>awn4-00956640-v",
+   "valency": 1,
+   "sense_share": 0.67
+  },
+  "دلل|I": {
+   "source": "awn4:awn4-00923271-v",
+   "lemma": "دلّ",
+   "chain": "awn4-00833312-v>awn4-00954556-v>awn4-00923271-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "فشي|IV": {
+   "source": "awn4:awn4-00935783-v",
+   "lemma": "أفشي",
+   "chain": "awn4-00833312-v>awn4-00954556-v>awn4-00935783-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "فشو|IV": {
+   "source": "awn4:awn4-00935783-v",
+   "lemma": "أفشي",
+   "chain": "awn4-00833312-v>awn4-00954556-v>awn4-00935783-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "بوح|I": {
+   "source": "awn4:awn4-00935783-v",
+   "lemma": "باح",
+   "chain": "awn4-00833312-v>awn4-00954556-v>awn4-00935783-v",
+   "valency": 1,
+   "sense_share": 0.67
+  },
+  "ورث|IV": {
+   "source": "awn4:awn4-02301114-v",
+   "lemma": "أورث",
+   "chain": "awn4-00833312-v>awn4-00954556-v>awn4-02301114-v",
+   "valency": 2,
+   "sense_share": 0.5
+  },
+  "نوه|II": {
+   "source": "awn4:awn4-00926583-v",
+   "lemma": "نوّه",
+   "chain": "awn4-00833312-v>awn4-00925764-v>awn4-00926583-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "وعد|V": {
+   "source": "awn4:awn4-00873067-v",
+   "lemma": "توعّد",
+   "chain": "awn4-00833312-v>awn4-00871877-v>awn4-00873067-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "غلي|III": {
+   "source": "awn4:awn4-00841513-v",
+   "lemma": "غالي",
+   "chain": "awn4-00833312-v>awn4-00835688-v>awn4-00841513-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "كذب|I": {
+   "source": "awn4:awn4-00835938-v",
+   "lemma": "كذب",
+   "chain": "awn4-00833312-v>awn4-00835688-v>awn4-00835938-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "ثقف|II": {
+   "source": "awn4:awn4-00993417-v",
+   "lemma": "ثقّف",
+   "chain": "awn4-00833312-v>awn4-00830768-v>awn4-00993417-v",
+   "valency": 1,
+   "sense_share": 0.67
+  },
+  "حضر|III": {
+   "source": "awn4:awn4-00832422-v",
+   "lemma": "حاضر",
+   "chain": "awn4-00833312-v>awn4-00830768-v>awn4-00832422-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "مرن|II": {
+   "source": "awn4:awn4-00607730-v",
+   "lemma": "مرّن",
+   "chain": "awn4-00833312-v>awn4-00830768-v>awn4-00607730-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "طبع|II": {
+   "source": "awn4:awn4-02577683-v",
+   "lemma": "طبّع",
+   "chain": "awn4-00833312-v>awn4-00830768-v>awn4-02577683-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "كيف|II": {
+   "source": "awn4:awn4-02577683-v",
+   "lemma": "كيّف",
+   "chain": "awn4-00833312-v>awn4-00830768-v>awn4-02577683-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "جلي|II": {
+   "source": "awn4:awn4-00941888-v",
+   "lemma": "جلّي",
+   "chain": "awn4-00833312-v>awn4-00941308-v>awn4-00941888-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "سخف|II": {
+   "source": "awn4:awn4-00842092-v",
+   "lemma": "سخّف",
+   "chain": "awn4-00833312-v>awn4-00842804-v>awn4-00842092-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "درك|IV": {
+   "source": "awn4:awn4-02110960-v",
+   "lemma": "أدرك",
+   "chain": "awn4-00600349-v>awn4-02110960-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "تقن|IV": {
+   "source": "awn4:awn4-00597330-v",
+   "lemma": "أتقن",
+   "chain": "awn4-00596016-v>awn4-00597330-v",
+   "valency": 1,
+   "sense_share": 0.6
+  },
+  "ظهر|X": {
+   "source": "awn4:awn4-00597527-v",
+   "lemma": "استظهر",
+   "chain": "awn4-00596016-v>awn4-00597527-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "حبب|IV": {
+   "source": "awn4:awn4-01780873-v",
+   "lemma": "أحبّ",
+   "chain": "awn4-00595732-v>awn4-01780873-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "لطف|X": {
+   "source": "awn4:awn4-01780873-v",
+   "lemma": "استلطف",
+   "chain": "awn4-00595732-v>awn4-01780873-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "حدس|I": {
+   "source": "awn4:awn4-02112042-v",
+   "lemma": "حدس",
+   "chain": "awn4-00600349-v>awn4-02110960-v>awn4-02112042-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "حلم|I": {
+   "source": "awn4:awn4-02122725-v",
+   "lemma": "حلم",
+   "chain": "awn4-00600349-v>awn4-02110960-v>awn4-02122725-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "سعر|I": {
+   "source": "awn4:awn4-00723813-v",
+   "lemma": "سعر",
+   "chain": "awn4-00600349-v>awn4-00723226-v>awn4-00723813-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "برع|I": {
+   "source": "awn4:awn4-00599029-v",
+   "lemma": "برع",
+   "chain": "awn4-00596016-v>awn4-00597330-v>awn4-00599029-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "حذق|I": {
+   "source": "awn4:awn4-00599029-v",
+   "lemma": "حذق",
+   "chain": "awn4-00596016-v>awn4-00597330-v>awn4-00599029-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "وعي|I": {
+   "source": "awn4:awn4-00597879-v",
+   "lemma": "وعي",
+   "chain": "awn4-00596016-v>awn4-00597330-v>awn4-00597879-v",
+   "valency": 1,
+   "sense_share": 0.5
+  },
+  "حسس|IV": {
+   "source": "awn4:awn4-00590704-v",
+   "lemma": "أحسّ",
+   "chain": "awn4-00596016-v>awn4-00590283-v>awn4-00590704-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "فقه|I": {
+   "source": "awn4:awn4-00589616-v",
+   "lemma": "فقه",
+   "chain": "awn4-00596016-v>awn4-00590283-v>awn4-00589616-v",
+   "valency": 1,
+   "sense_share": 1.0
+  },
+  "لقط|I": {
+   "source": "awn4:awn4-00591299-v",
+   "lemma": "لقط",
+   "chain": "awn4-00596016-v>awn4-00590283-v>awn4-00591299-v",
+   "valency": 1,
+   "sense_share": 1.0
+  }
+ },
+ "entailments": [
+  [
+   "سرر|I",
+   "فرح|I",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-01817466-v>awn4-01816917-v",
+   "reviewed"
+  ],
+  [
+   "غمم|I",
+   "حزن|I",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-01801593-v>awn4-01801358-v",
+   "reviewed"
+  ],
+  [
+   "غضب|IV",
+   "غضب|I",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-01789790-v>awn4-01790925-v",
+   "reviewed+awn2+wazn"
+  ],
+  [
+   "تعب|IV",
+   "كلل|I",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-00074774-v>awn4-00075867-v",
+   "reviewed"
+  ],
+  [
+   "برع|I",
+   "مرن|V",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-00599029-v>awn4-00607488-v",
+   "reviewed"
+  ],
+  [
+   "حذق|I",
+   "مرن|V",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-00599029-v>awn4-00607488-v",
+   "reviewed"
+  ],
+  [
+   "رغم|IV",
+   "صرف|V",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-02510211-v>awn4-02372362-v",
+   "reviewed"
+  ],
+  [
+   "ضرر|VIII",
+   "صرف|V",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-02512195-v>awn4-02372362-v",
+   "reviewed+awn2"
+  ],
+  [
+   "هرم|IV",
+   "شيخ|I",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-00250565-v>awn4-00248912-v",
+   "reviewed"
+  ],
+  [
+   "هرم|IV",
+   "هرم|I",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-00250565-v>awn4-00248912-v",
+   "reviewed+wazn"
+  ],
+  [
+   "حرد|I",
+   "سوء|VIII",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-02724891-v>awn4-01777267-v",
+   "reviewed"
+  ],
+  [
+   "حرد|I",
+   "سوأ|VIII",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-02724891-v>awn4-01777267-v",
+   "reviewed"
+  ],
+  [
+   "صرع|VI",
+   "بري|VI",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01092746-v>awn4-01074673-v",
+   "reviewed"
+  ],
+  [
+   "صرع|VI",
+   "نفس|VI",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01092746-v>awn4-01074673-v",
+   "reviewed"
+  ],
+  [
+   "قتل|VI",
+   "بري|VI",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01092746-v>awn4-01074673-v",
+   "reviewed"
+  ],
+  [
+   "قتل|VI",
+   "نفس|VI",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01092746-v>awn4-01074673-v",
+   "reviewed"
+  ],
+  [
+   "طلق|II",
+   "زوج|V",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-02496283-v>awn4-02494483-v",
+   "reviewed"
+  ],
+  [
+   "فرج|V",
+   "بصر|IV",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-02133118-v>awn4-02133754-v",
+   "reviewed"
+  ],
+  [
+   "وجس|V",
+   "رهب|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01786251-v>awn4-01784021-v",
+   "reviewed"
+  ],
+  [
+   "ثخن|II",
+   "ثخن|I",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-00432280-v>awn4-00432070-v",
+   "reviewed+wazn"
+  ],
+  [
+   "ثخن|II",
+   "غلظ|I",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-00432280-v>awn4-00432070-v",
+   "reviewed"
+  ],
+  [
+   "جرع|II",
+   "شرب|I",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-01171869-v>awn4-01172332-v",
+   "reviewed"
+  ],
+  [
+   "حلم|I",
+   "نوم|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-02122725-v>awn4-00014735-v",
+   "reviewed+awn2"
+  ],
+  [
+   "مسد|II",
+   "دلك|II",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01235302-v>awn4-01252288-v",
+   "reviewed"
+  ],
+  [
+   "لحم|III",
+   "لحم|VI",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-02759517-v>awn4-02759301-v",
+   "reviewed+wazn"
+  ],
+  [
+   "رتق|I",
+   "درز|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01333358-v>awn4-01331921-v",
+   "reviewed"
+  ],
+  [
+   "رثو|I",
+   "حزن|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01806201-v>awn4-01801358-v",
+   "reviewed"
+  ],
+  [
+   "سمن|II",
+   "قوت|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01197471-v>awn4-01180862-v",
+   "reviewed"
+  ],
+  [
+   "عمق|II",
+   "عمق|V",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-00227591-v>awn4-00226992-v",
+   "reviewed+wazn"
+  ],
+  [
+   "شنج|II",
+   "شنج|V",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-00025196-v>awn4-00026146-v",
+   "reviewed+wazn"
+  ],
+  [
+   "شنج|II",
+   "وتر|V",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-00025196-v>awn4-00026146-v",
+   "reviewed"
+  ],
+  [
+   "طرز|II",
+   "درز|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01671502-v>awn4-01331921-v",
+   "reviewed"
+  ],
+  [
+   "غبش|II",
+   "شوش|V",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-00313791-v>awn4-00311895-v",
+   "reviewed"
+  ],
+  [
+   "فوز|I",
+   "حول|III",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-02529837-v>awn4-02535833-v",
+   "reviewed+awn2"
+  ],
+  [
+   "فطم|I",
+   "رضع|IV",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01189491-v>awn4-01188961-v",
+   "reviewed"
+  ],
+  [
+   "ورم|II",
+   "ورم|V",
+   "AGENT<-PATIENT",
+   0.8,
+   "awn4:causes:awn4-00258536-v>awn4-00257393-v",
+   "reviewed+wazn"
+  ],
+  [
+   "أكل|I",
+   "لوك|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01170802-v>awn4-01203727-v",
+   "reviewed"
+  ],
+  [
+   "ءكل|I",
+   "لوك|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01170802-v>awn4-01203727-v",
+   "reviewed"
+  ],
+  [
+   "اكل|I",
+   "لوك|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01170802-v>awn4-01203727-v",
+   "reviewed"
+  ],
+  [
+   "أكل|I",
+   "مضغ|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01170802-v>awn4-01203727-v",
+   "reviewed"
+  ],
+  [
+   "ءكل|I",
+   "مضغ|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01170802-v>awn4-01203727-v",
+   "reviewed"
+  ],
+  [
+   "اكل|I",
+   "مضغ|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01170802-v>awn4-01203727-v",
+   "reviewed"
+  ],
+  [
+   "دخن|I",
+   "زفر|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01200739-v>awn4-00004227-v",
+   "reviewed"
+  ],
+  [
+   "شهد|III",
+   "نظر|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-02154940-v>awn4-02134989-v",
+   "reviewed"
+  ],
+  [
+   "رضع|I",
+   "شرب|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01189918-v>awn4-01172332-v",
+   "reviewed"
+  ],
+  [
+   "عطس|I",
+   "زفر|I",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-00004819-v>awn4-00004227-v",
+   "reviewed"
+  ],
+  [
+   "فوز|I",
+   "بري|VI",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01102556-v>awn4-01074673-v",
+   "reviewed"
+  ],
+  [
+   "فوز|I",
+   "نفس|VI",
+   "AGENT<-AGENT",
+   0.8,
+   "awn4:entails:awn4-01102556-v>awn4-01074673-v",
+   "reviewed"
+  ]
+ ],
+ "note_build": "Entries keyed root|form with a provenance record come from build_frames.py (AWN 4.1.0 hyponym closure of the seed synsets + causes/entails gated by data/wordnet/awn_entailment_review.json and AWN v2 / wazn corroboration); bare-root entries are hand-reviewed.",
+ "antonyms": [
+  [
+   "مفتوح",
+   "مغلق"
+  ],
+  [
+   "حي",
+   "ميت"
+  ],
+  [
+   "نائم",
+   "مستيقظ"
+  ],
+  [
+   "جالس",
+   "واقف"
+  ],
+  [
+   "مريض",
+   "سليم"
+  ],
+  [
+   "موجود",
+   "معدوم"
+  ],
+  [
+   "ممدوح",
+   "مذموم"
+  ],
+  [
+   "مطفأ",
+   "مضاء"
+  ]
+ ],
+ "state_verbs": {
+  "__knows__": [
+   [
+    "علم",
+    "I",
+    "AGENT",
+    "PATIENT|INSTRUMENT"
+   ],
+   [
+    "عرف",
+    "I",
+    "AGENT",
+    "PATIENT|INSTRUMENT"
+   ],
+   [
+    "دري",
+    "I",
+    "AGENT",
+    "INSTRUMENT"
+   ]
+  ],
+  "__has__": [
+   [
+    "ملك",
+    "I",
+    "AGENT",
+    "PATIENT"
+   ],
+   [
+    "ملك",
+    "VIII",
+    "AGENT",
+    "PATIENT"
+   ]
+  ]
+ },
+ "elative_antonyms": [
+  [
+   "أسرع",
+   "أبطأ"
+  ],
+  [
+   "أطول",
+   "أقصر"
+  ],
+  [
+   "أكبر",
+   "أصغر"
+  ],
+  [
+   "أثقل",
+   "أخف"
+  ],
+  [
+   "أكثر",
+   "أقل"
+  ],
+  [
+   "أعلى",
+   "أدنى"
+  ],
+  [
+   "أقوى",
+   "أضعف"
+  ],
+  [
+   "أغنى",
+   "أفقر"
+  ],
+  [
+   "أسمن",
+   "أنحف"
+  ],
+  [
+   "أحسن",
+   "أسوأ"
+  ],
+  [
+   "أبعد",
+   "أقرب"
+  ],
+  [
+   "أقدم",
+   "أحدث"
+  ],
+  [
+   "أسخن",
+   "أبرد"
+  ],
+  [
+   "أعمق",
+   "أضحل"
+  ],
+  [
+   "أوسع",
+   "أضيق"
+  ],
+  [
+   "أغلى",
+   "أرخص"
+  ],
+  [
+   "أذكى",
+   "أغبى"
+  ],
+  [
+   "أشجع",
+   "أجبن"
+  ],
+  [
+   "أجمل",
+   "أقبح"
+  ],
+  [
+   "أسعد",
+   "أتعس"
+  ],
+  [
+   "أصعب",
+   "أسهل"
+  ],
+  [
+   "أنظف",
+   "أوسخ"
+  ],
+  [
+   "أثرى",
+   "أفقر"
+  ],
+  [
+   "أشد",
+   "ألين"
+  ],
+  [
+   "أعرض",
+   "أضيق"
+  ]
+ ],
+ "note_elatives": "elative_antonyms: gradable opposites (اسم التفضيل): X أسرع من Y = Y أبطأ من X; reviewed lexical data",
+ "reviewed_2026_11_06": {
+  "note": "Hand-reviewed classes added from the generated suite (round 4), each with counter-examples in tests/test_commonsense_rules.py.",
+  "classes": [
+   "extinguish",
+   "ignite",
+   "own"
+  ],
+  "verbs": [
+   "طفا|IV",
+   "طفأ|IV",
+   "طفء|IV",
+   "شعل|IV",
+   "شعل|II",
+   "ملك|I",
+   "ملك|V",
+   "ملك|VIII"
+  ],
+  "antonyms": [
+   [
+    "مطفأ",
+    "مضاء"
+   ]
+  ]
+ }
+}

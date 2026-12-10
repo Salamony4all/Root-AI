@@ -1,0 +1,11331 @@
+{
+"source": [
+{
+"name": "asmaa-gem names.csv",
+"url": "https://github.com/Morxander/asmaa-gem",
+"license": "MIT",
+"copyright": "2016 Morad Edwar"
+},
+{
+"name": "arabic-names first names",
+"url": "https://github.com/AKhateeb/arabic-names",
+"license": "MIT",
+"copyright": "2018 AKhateeb"
+},
+{
+"name": "Wiktionary: Arabic female / male / unisex given names (category members)",
+"url": "https://en.wiktionary.org/wiki/Category:Arabic_given_names",
+"license": "CC BY-SA 4.0",
+"copyright": "Wiktionary contributors"
+}
+],
+"note": "keys are consonantal skeletons (v5_core.skeleton); g: M / F / U (both genders in the lists); word: also a common word (only ever tightened by a rebuild)",
+"names": {
+"ابوت": {
+"g": "M",
+"word": false
+},
+"ادم": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"اديت": {
+"g": "F",
+"word": false
+},
+"اراراد": {
+"g": "M",
+"word": false
+},
+"ارام": {
+"g": "M",
+"word": true
+},
+"اردو": {
+"g": "M",
+"word": false
+},
+"ارييف": {
+"g": "F",
+"word": false
+},
+"ارييل": {
+"g": "F",
+"word": false
+},
+"ازاد": {
+"g": "M",
+"word": true
+},
+"ازادوهي": {
+"g": "F",
+"word": false
+},
+"ازال": {
+"g": "F",
+"word": true
+},
+"ازر": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"ازنيف": {
+"g": "F",
+"word": false
+},
+"اسة": {
+"g": "F",
+"word": false
+},
+"اسر": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"اشتي": {
+"g": "M",
+"word": true
+},
+"اصف": {
+"g": "M",
+"word": false
+},
+"الان": {
+"g": "M",
+"word": true
+},
+"اليك": {
+"g": "F",
+"word": false
+},
+"امال": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"امر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"امنة": {
+"g": "F",
+"word": true
+},
+"ان": {
+"g": "F",
+"word": true,
+"cat": "صفة",
+"function": true
+},
+"اني": {
+"g": "F",
+"word": true,
+"function": true
+},
+"ايات": {
+"g": "F",
+"word": true
+},
+"اية": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ايلا": {
+"g": "F",
+"word": false
+},
+"اباسخيرون": {
+"g": "M",
+"word": true
+},
+"ابرار": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"ابلج": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"ابي": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"ابية": {
+"g": "F",
+"word": false
+},
+"اثيل": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"اجيد": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"احمد": {
+"g": "M",
+"word": false
+},
+"احنف": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"اختر": {
+"g": "M",
+"word": true
+},
+"اخضر": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"اخطب": {
+"g": "M",
+"word": true
+},
+"اخطل": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"ادعج": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"ادغم": {
+"g": "M",
+"word": true
+},
+"ادهم": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"ادونيس": {
+"g": "M",
+"word": false
+},
+"اربد": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"ارجوان": {
+"g": "F",
+"word": true,
+"cat": "لون"
+},
+"ارسلان": {
+"g": "M",
+"word": false
+},
+"ارقم": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"اركون": {
+"g": "M",
+"word": false
+},
+"ارواح": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"اريب": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"اريج": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"اريحا": {
+"g": "F",
+"word": false
+},
+"اريز": {
+"g": "M",
+"word": false
+},
+"ازهر": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"اسامة": {
+"g": "U",
+"word": false
+},
+"اسبيد": {
+"g": "M",
+"word": false
+},
+"اسد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"اسرار": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"اسطي": {
+"g": "M",
+"word": false
+},
+"اسعد": {
+"g": "M",
+"word": true
+},
+"اسلية": {
+"g": "F",
+"word": false
+},
+"اسماء": {
+"g": "F",
+"word": true
+},
+"اسمر": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"اسمي": {
+"g": "F",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"اسوة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"اسيد": {
+"g": "M",
+"word": true
+},
+"اسيل": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"اسيلة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"اسيمة": {
+"g": "F",
+"word": false
+},
+"اشجان": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"اشجع": {
+"g": "M",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"اشرف": {
+"g": "M",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"اشرم": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"اشقر": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"اشهم": {
+"g": "M",
+"word": true
+},
+"اشواق": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"اشيم": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"اصالة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"اصمع": {
+"g": "M",
+"word": true
+},
+"اصيد": {
+"g": "M",
+"word": false
+},
+"اصيل": {
+"g": "U",
+"word": false
+},
+"اصيلة": {
+"g": "F",
+"word": false
+},
+"اضاليا": {
+"g": "F",
+"word": false
+},
+"اطرش": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"اغلب": {
+"g": "M",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"اغيد": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"افراح": {
+"g": "F",
+"word": true
+},
+"افرام": {
+"g": "M",
+"word": false
+},
+"افغانستان": {
+"g": "M",
+"word": true
+},
+"افكار": {
+"g": "F",
+"word": true
+},
+"افنان": {
+"g": "F",
+"word": false
+},
+"اكبر": {
+"g": "M",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"اكثم": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"اكرم": {
+"g": "M",
+"word": true
+},
+"اكسم": {
+"g": "M",
+"word": true
+},
+"اكنان": {
+"g": "M",
+"word": false
+},
+"الب": {
+"g": "M",
+"word": true
+},
+"البرت": {
+"g": "M",
+"word": false
+},
+"البرتا": {
+"g": "F",
+"word": false
+},
+"الحان": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"الدا": {
+"g": "F",
+"word": false
+},
+"الطاف": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"الفريد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"الفريدا": {
+"g": "F",
+"word": false
+},
+"الفين": {
+"g": "M",
+"word": true
+},
+"الكساندر": {
+"g": "M",
+"word": false
+},
+"الكسندروس": {
+"g": "M",
+"word": true
+},
+"الما": {
+"g": "F",
+"word": false
+},
+"الوس": {
+"g": "M",
+"word": false
+},
+"اليس": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"اليف": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"اليفة": {
+"g": "F",
+"word": false
+},
+"امامة": {
+"g": "F",
+"word": true,
+"function": true
+},
+"امان": {
+"g": "U",
+"word": true,
+"cat": "noun"
+},
+"اماني": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"امجد": {
+"g": "M",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"امل": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"امنية": {
+"g": "F",
+"word": true
+},
+"امية": {
+"g": "U",
+"word": true
+},
+"اميد": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"امير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"اميرة": {
+"g": "F",
+"word": true
+},
+"اميمة": {
+"g": "F",
+"word": true
+},
+"امين": {
+"g": "M",
+"word": true
+},
+"امينة": {
+"g": "F",
+"word": true
+},
+"اناستاسيوس": {
+"g": "M",
+"word": true
+},
+"انجال": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"اندراوس": {
+"g": "M",
+"word": false
+},
+"اندريه": {
+"g": "M",
+"word": false
+},
+"انديرة": {
+"g": "F",
+"word": false
+},
+"انس": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"انصاري": {
+"g": "M",
+"word": false
+},
+"انطوان": {
+"g": "M",
+"word": false
+},
+"انطون": {
+"g": "M",
+"word": false
+},
+"انطونيوس": {
+"g": "M",
+"word": true
+},
+"انغام": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"انمار": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"انوار": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"انور": {
+"g": "M",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"انورين": {
+"g": "M",
+"word": false
+},
+"انوش": {
+"g": "F",
+"word": false
+},
+"انيتا": {
+"g": "F",
+"word": false
+},
+"انيس": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"انيسة": {
+"g": "F",
+"word": false
+},
+"اهيف": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"اواب": {
+"g": "M",
+"word": true
+},
+"اورسلا": {
+"g": "M",
+"word": false
+},
+"اورنكزيب": {
+"g": "M",
+"word": true
+},
+"اورور": {
+"g": "M",
+"word": false
+},
+"اوزبكستان": {
+"g": "M",
+"word": false
+},
+"اوس": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"اولغا": {
+"g": "F",
+"word": false
+},
+"ايتن": {
+"g": "M",
+"word": false
+},
+"ايدن": {
+"g": "F",
+"word": false
+},
+"ايسر": {
+"g": "M",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"ايكة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ايمن": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ايهم": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"ايوب": {
+"g": "M",
+"word": false
+},
+"اباء": {
+"g": "F",
+"word": true
+},
+"ابتهال": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"ابراهيم": {
+"g": "M",
+"word": false
+},
+"ادريس": {
+"g": "M",
+"word": false
+},
+"اسحاق": {
+"g": "M",
+"word": false
+},
+"اسحق": {
+"g": "M",
+"word": true
+},
+"اسراء": {
+"g": "F",
+"word": false
+},
+"اسعاد": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"اسكندر": {
+"g": "M",
+"word": false
+},
+"اسلام": {
+"g": "M",
+"word": false
+},
+"اسماعيل": {
+"g": "M",
+"word": false
+},
+"اسمهان": {
+"g": "F",
+"word": false
+},
+"اشراق": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"اشراقات": {
+"g": "F",
+"word": true
+},
+"اشفاق": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"اغناطيوس": {
+"g": "M",
+"word": true
+},
+"افتكار": {
+"g": "F",
+"word": false
+},
+"الهام": {
+"g": "U",
+"word": true,
+"cat": "مصدر"
+},
+"الياس": {
+"g": "M",
+"word": false
+},
+"امام": {
+"g": "M",
+"word": true,
+"function": true
+},
+"اناس": {
+"g": "F",
+"word": true
+},
+"انتباة": {
+"g": "F",
+"word": false
+},
+"انتصار": {
+"g": "U",
+"word": true,
+"cat": "مصدر"
+},
+"انصاف": {
+"g": "F",
+"word": false
+},
+"انعام": {
+"g": "F",
+"word": false
+},
+"اياد": {
+"g": "M",
+"word": true
+},
+"اياس": {
+"g": "M",
+"word": true
+},
+"ايثار": {
+"g": "U",
+"word": false
+},
+"ايريناوس": {
+"g": "M",
+"word": true
+},
+"ايليا": {
+"g": "U",
+"word": false
+},
+"ايليت": {
+"g": "F",
+"word": false
+},
+"ايمان": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"ايناس": {
+"g": "U",
+"word": true,
+"cat": "مصدر"
+},
+"ايهاب": {
+"g": "M",
+"word": false
+},
+"ابان": {
+"g": "M",
+"word": true
+},
+"ابتسام": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"ابتهاج": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"ابسل": {
+"g": "M",
+"word": true
+},
+"ابشاي": {
+"g": "M",
+"word": true
+},
+"ابيض": {
+"g": "M",
+"word": true
+},
+"اجاويد": {
+"g": "M",
+"word": false
+},
+"اجتهاذ": {
+"g": "F",
+"word": false
+},
+"احتشام": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"احلام": {
+"g": "F",
+"word": true
+},
+"احمر": {
+"g": "M",
+"word": true
+},
+"احوس": {
+"g": "M",
+"word": false
+},
+"اخزم": {
+"g": "M",
+"word": true
+},
+"اخلاص": {
+"g": "F",
+"word": true
+},
+"ادراك": {
+"g": "F",
+"word": true
+},
+"ادكار": {
+"g": "M",
+"word": false
+},
+"ادمون": {
+"g": "M",
+"word": false
+},
+"ادوار": {
+"g": "M",
+"word": true
+},
+"ادولف": {
+"g": "M",
+"word": false
+},
+"ارجمند": {
+"g": "M",
+"word": false
+},
+"ارشالوس": {
+"g": "F",
+"word": false
+},
+"اري": {
+"g": "F",
+"word": true
+},
+"ازدهار": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"ازميرالدا": {
+"g": "F",
+"word": false
+},
+"ازهار": {
+"g": "F",
+"word": false
+},
+"ازور": {
+"g": "M",
+"word": true
+},
+"اسارير": {
+"g": "F",
+"word": false
+},
+"استفانوس": {
+"g": "M",
+"word": true
+},
+"استقلال": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"اسرائيل": {
+"g": "M",
+"word": true
+},
+"اسطفان": {
+"g": "M",
+"word": false
+},
+"اسلم": {
+"g": "M",
+"word": true
+},
+"اشتر": {
+"g": "M",
+"word": true
+},
+"اشخار": {
+"g": "M",
+"word": false
+},
+"اشهب": {
+"g": "M",
+"word": true
+},
+"اصطفان": {
+"g": "M",
+"word": false
+},
+"اطياف": {
+"g": "F",
+"word": true
+},
+"اعتماد": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"اعسر": {
+"g": "M",
+"word": true
+},
+"اغاريد": {
+"g": "F",
+"word": false
+},
+"افتخار": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"افندي": {
+"g": "M",
+"word": false
+},
+"اقبال": {
+"g": "M",
+"word": false
+},
+"اقدام": {
+"g": "M",
+"word": true
+},
+"اكليل": {
+"g": "M",
+"word": false
+},
+"اكمل": {
+"g": "M",
+"word": true
+},
+"الاخضر": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"الازهر": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"الامين": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"البارودي": {
+"g": "M",
+"word": false
+},
+"البخيت": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"البشير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"التبان": {
+"g": "M",
+"word": false
+},
+"الجابي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"الحاج": {
+"g": "M",
+"word": true
+},
+"الحارث": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"الحبيب": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"الححجاح": {
+"g": "M",
+"word": false
+},
+"الحر": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"الحرة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"الحصري": {
+"g": "M",
+"word": true
+},
+"الزا": {
+"g": "F",
+"word": false
+},
+"الزباء": {
+"g": "M",
+"word": false
+},
+"السقاف": {
+"g": "M",
+"word": false
+},
+"الشاذلي": {
+"g": "M",
+"word": true
+},
+"الصادق": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"الصحاف": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"الصغير": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"الطاهر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"الطاهرة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"الطرماح": {
+"g": "M",
+"word": false
+},
+"الطيب": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"العازار": {
+"g": "M",
+"word": false
+},
+"العباس": {
+"g": "M",
+"word": true
+},
+"العظم": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"العظمة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"العظيمة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"العنود": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"الكبير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"الكواكبي": {
+"g": "M",
+"word": false
+},
+"المثني": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"المعز": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"المقداد": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"المنتصر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"المنصف": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"المهدي": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"النضر": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"النعمان": {
+"g": "M",
+"word": false
+},
+"الهادي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"الوليد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"الياسين": {
+"g": "M",
+"word": true
+},
+"اليزابيت": {
+"g": "F",
+"word": false
+},
+"اماثل": {
+"g": "F",
+"word": false
+},
+"امانة": {
+"g": "F",
+"word": true
+},
+"املين": {
+"g": "F",
+"word": false
+},
+"امهال": {
+"g": "F",
+"word": false
+},
+"اميل": {
+"g": "M",
+"word": false
+},
+"انترانيك": {
+"g": "M",
+"word": false
+},
+"انجي": {
+"g": "F",
+"word": true
+},
+"انزا": {
+"g": "F",
+"word": true
+},
+"انشراح": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"انغريد": {
+"g": "F",
+"word": false
+},
+"اهاب": {
+"g": "M",
+"word": true
+},
+"اواديس": {
+"g": "M",
+"word": false
+},
+"اورخان": {
+"g": "M",
+"word": false
+},
+"اوهانيس": {
+"g": "M",
+"word": false
+},
+"اياز": {
+"g": "M",
+"word": false
+},
+"ايبك": {
+"g": "M",
+"word": true
+},
+"ايتاء": {
+"g": "F",
+"word": false
+},
+"ايديت": {
+"g": "F",
+"word": false
+},
+"ايزابيل": {
+"g": "F",
+"word": false
+},
+"ايفا": {
+"g": "F",
+"word": false
+},
+"ايفلين": {
+"g": "F",
+"word": false
+},
+"ايلجي": {
+"g": "M",
+"word": false
+},
+"ايلي": {
+"g": "M",
+"word": false
+},
+"ايلين": {
+"g": "F",
+"word": false
+},
+"ايما": {
+"g": "F",
+"word": false
+},
+"بابجي": {
+"g": "M",
+"word": false
+},
+"باخوم": {
+"g": "M",
+"word": true
+},
+"بادنجكي": {
+"g": "M",
+"word": false
+},
+"بادي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"باديس": {
+"g": "M",
+"word": false
+},
+"بارتلمي": {
+"g": "M",
+"word": false
+},
+"بارح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"بارع": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"بارعة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"باريجي": {
+"g": "M",
+"word": false
+},
+"باز": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"بازرباشي": {
+"g": "M",
+"word": false
+},
+"بازركان": {
+"g": "M",
+"word": false
+},
+"باسق": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"باسكال": {
+"g": "M",
+"word": false
+},
+"باسل": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"باسم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"باسمة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"باسيل": {
+"g": "M",
+"word": false
+},
+"باسيليوس": {
+"g": "M",
+"word": true
+},
+"باش": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"باشا": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"باشر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"باشق": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"باشكاتب": {
+"g": "M",
+"word": false
+},
+"باقر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"باقي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"باهر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"باهي": {
+"g": "M",
+"word": true
+},
+"ببنودة": {
+"g": "M",
+"word": true
+},
+"بتراكي": {
+"g": "M",
+"word": false
+},
+"بتلاء": {
+"g": "F",
+"word": false
+},
+"بتول": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"بثينة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"بجاد": {
+"g": "M",
+"word": false
+},
+"بجير": {
+"g": "M",
+"word": false
+},
+"بحر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"بحري": {
+"g": "M",
+"word": true
+},
+"بحيرا": {
+"g": "M",
+"word": false
+},
+"بختيار": {
+"g": "M",
+"word": false
+},
+"بدار": {
+"g": "M",
+"word": true,
+"cat": "اسم فعل/جامد"
+},
+"بدر": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"بدروس": {
+"g": "M",
+"word": false
+},
+"بدري": {
+"g": "M",
+"word": false
+},
+"بدرية": {
+"g": "F",
+"word": false
+},
+"بدوي": {
+"g": "M",
+"word": false
+},
+"بدوية": {
+"g": "F",
+"word": false
+},
+"بديع": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"بديعة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"بديوي": {
+"g": "M",
+"word": false
+},
+"برئ": {
+"g": "M",
+"word": false
+},
+"براء": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"براءة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"براح": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"برادعي": {
+"g": "M",
+"word": false
+},
+"براعم": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"براق": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"براك": {
+"g": "M",
+"word": false
+},
+"براين": {
+"g": "M",
+"word": false
+},
+"بربارة": {
+"g": "F",
+"word": false
+},
+"برد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"برصوم": {
+"g": "M",
+"word": false
+},
+"برعم": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"برلنتي": {
+"g": "F",
+"word": false
+},
+"برمدا": {
+"g": "M",
+"word": false
+},
+"برهان": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"برهوم": {
+"g": "M",
+"word": false
+},
+"بروسك": {
+"g": "M",
+"word": false
+},
+"برويز": {
+"g": "M",
+"word": false
+},
+"بريئة": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"بريار": {
+"g": "M",
+"word": false
+},
+"بريخان": {
+"g": "M",
+"word": false
+},
+"بريدة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"برير": {
+"g": "M",
+"word": true
+},
+"بريرة": {
+"g": "F",
+"word": true
+},
+"بريكة": {
+"g": "F",
+"word": true,
+"cat": "اسم آلة"
+},
+"بريهان": {
+"g": "F",
+"word": false
+},
+"بسءتاني": {
+"g": "M",
+"word": false
+},
+"بسام": {
+"g": "M",
+"word": false
+},
+"بسطام": {
+"g": "M",
+"word": false
+},
+"بسكال": {
+"g": "M",
+"word": false
+},
+"بسمان": {
+"g": "M",
+"word": false
+},
+"بسمة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"بسيل": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"بسيم": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"بسيمة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"بشار": {
+"g": "M",
+"word": false
+},
+"بشارة": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"بشامة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"بشخنجي": {
+"g": "M",
+"word": false
+},
+"بشر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"بشري": {
+"g": "U",
+"word": true,
+"cat": "noun"
+},
+"بشندي": {
+"g": "M",
+"word": true
+},
+"بشنونة": {
+"g": "M",
+"word": true
+},
+"بشور": {
+"g": "M",
+"word": false
+},
+"بشير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"بصير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"بصيرة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"بطاح": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"بطرس": {
+"g": "M",
+"word": false
+},
+"بطل": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"بكار": {
+"g": "M",
+"word": false
+},
+"بكباشي": {
+"g": "M",
+"word": false
+},
+"بكتاش": {
+"g": "M",
+"word": false
+},
+"بكر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"بكري": {
+"g": "M",
+"word": false
+},
+"بكور": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"بلال": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"بلبل": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"بلبلة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"بلند": {
+"g": "M",
+"word": false
+},
+"بلنك": {
+"g": "M",
+"word": false
+},
+"بليغ": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"بنان": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"بنانة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"بنايوس": {
+"g": "M",
+"word": true
+},
+"بنداري": {
+"g": "M",
+"word": false
+},
+"بندر": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"بنفسج": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"بنيامين": {
+"g": "M",
+"word": false
+},
+"بهاء": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"بهجت": {
+"g": "U",
+"word": true,
+"cat": "اسم"
+},
+"بهرام": {
+"g": "M",
+"word": false
+},
+"بهزاد": {
+"g": "M",
+"word": false
+},
+"بهلوان": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"بهلول": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"بهنام": {
+"g": "M",
+"word": false
+},
+"بهية": {
+"g": "F",
+"word": false
+},
+"بهيج": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"بهيجة": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"بهيس": {
+"g": "M",
+"word": false
+},
+"بودقجي": {
+"g": "M",
+"word": false
+},
+"بوران": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"بوش": {
+"g": "M",
+"word": true
+},
+"بوشي": {
+"g": "M",
+"word": false
+},
+"بولس": {
+"g": "M",
+"word": true
+},
+"بونس": {
+"g": "M",
+"word": false
+},
+"بويه": {
+"g": "M",
+"word": true
+},
+"بيان": {
+"g": "U",
+"word": true,
+"cat": "مصدر"
+},
+"بيداء": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"بيدروس": {
+"g": "M",
+"word": false
+},
+"بيرقدار": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"بيرم": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"بيزار": {
+"g": "M",
+"word": false
+},
+"بيسان": {
+"g": "F",
+"word": false
+},
+"بيسو": {
+"g": "M",
+"word": false
+},
+"بيشنك": {
+"g": "M",
+"word": false
+},
+"بيشوي": {
+"g": "M",
+"word": true
+},
+"بيضاء": {
+"g": "F",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"بيضون": {
+"g": "M",
+"word": false
+},
+"بيفام": {
+"g": "M",
+"word": true
+},
+"بيك": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"بينة": {
+"g": "F",
+"word": true,
+"cat": "مصدر",
+"function": true
+},
+"تائب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"تاج": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"تاجية": {
+"g": "F",
+"word": true
+},
+"تاكوهي": {
+"g": "F",
+"word": false
+},
+"تالا": {
+"g": "F",
+"word": false
+},
+"تالار": {
+"g": "F",
+"word": false
+},
+"تالة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"تالير": {
+"g": "F",
+"word": false
+},
+"تامر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"تامرة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"تانيا": {
+"g": "F",
+"word": false
+},
+"تتنجي": {
+"g": "M",
+"word": true
+},
+"تحسين": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"تحفة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"تحية": {
+"g": "F",
+"word": false
+},
+"تذكار": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"تراث": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ترتيل": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"تركمستان": {
+"g": "F",
+"word": false
+},
+"تركي": {
+"g": "M",
+"word": true
+},
+"تركية": {
+"g": "F",
+"word": true
+},
+"تسامح": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"تسبيح": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"تسليمة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"تسنيم": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"تسوغيك": {
+"g": "F",
+"word": false
+},
+"تغاني": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"تغلب": {
+"g": "M",
+"word": true
+},
+"تفاحة": {
+"g": "F",
+"word": false
+},
+"تفيدة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"تقاء": {
+"g": "F",
+"word": true
+},
+"تقلا": {
+"g": "F",
+"word": true
+},
+"تقوي": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"تقي": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"تلال": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"تليد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"تمارة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"تماضر": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"تماضير": {
+"g": "F",
+"word": true
+},
+"تمام": {
+"g": "U",
+"word": true,
+"cat": "مصدر"
+},
+"تميم": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"تنال": {
+"g": "F",
+"word": true
+},
+"تنظير": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"تنكزار": {
+"g": "M",
+"word": false
+},
+"تهامة": {
+"g": "F",
+"word": false
+},
+"تهامي": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"تهاني": {
+"g": "F",
+"word": false
+},
+"تهنيد": {
+"g": "F",
+"word": false
+},
+"تواب": {
+"g": "M",
+"word": false
+},
+"توحيدة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"تودد": {
+"g": "F",
+"word": true
+},
+"توريفار": {
+"g": "M",
+"word": false
+},
+"توسل": {
+"g": "F",
+"word": true
+},
+"توفيق": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"توفيقة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"توما": {
+"g": "M",
+"word": false
+},
+"توماس": {
+"g": "M",
+"word": false
+},
+"تونيا": {
+"g": "F",
+"word": false
+},
+"تي": {
+"g": "F",
+"word": true
+},
+"تيا": {
+"g": "F",
+"word": false
+},
+"تيجان": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"تيجاني": {
+"g": "M",
+"word": false
+},
+"تيسير": {
+"g": "U",
+"word": true,
+"cat": "مصدر"
+},
+"تيكوشين": {
+"g": "M",
+"word": false
+},
+"تيم": {
+"g": "M",
+"word": true
+},
+"تيماء": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"تيمة": {
+"g": "F",
+"word": false
+},
+"تيموثاوس": {
+"g": "M",
+"word": true
+},
+"تيمور": {
+"g": "M",
+"word": false
+},
+"تيهاء": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ثائب": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"ثائر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ثائرة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"ثابت": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ثابتة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ثامر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ثاودسيوس": {
+"g": "M",
+"word": true
+},
+"ثراء": {
+"g": "U",
+"word": true,
+"cat": "مصدر"
+},
+"ثروان": {
+"g": "M",
+"word": false
+},
+"ثروة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"ثروت": {
+"g": "M",
+"word": false
+},
+"ثريا": {
+"g": "F",
+"word": false
+},
+"ثعلبة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"ثقة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"ثقيف": {
+"g": "M",
+"word": false
+},
+"ثمامة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"ثناء": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ثنيان": {
+"g": "M",
+"word": false
+},
+"ثنية": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"ثواب": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ثوبان": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"ثومة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ثويبة": {
+"g": "F",
+"word": false
+},
+"ثيودوسيوس": {
+"g": "M",
+"word": true
+},
+"جابر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"جابري": {
+"g": "M",
+"word": false
+},
+"جابرييل": {
+"g": "M",
+"word": false
+},
+"جاد": {
+"g": "M",
+"word": true
+},
+"جادو": {
+"g": "M",
+"word": false
+},
+"جارم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"جازم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"جاسر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"جاسم": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"جاك": {
+"g": "M",
+"word": false
+},
+"جامع": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"جاموس": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"جانجي": {
+"g": "M",
+"word": false
+},
+"جانيت": {
+"g": "F",
+"word": false
+},
+"جاهد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"جاورجيوس": {
+"g": "M",
+"word": true
+},
+"جاويد": {
+"g": "M",
+"word": false
+},
+"جاويش": {
+"g": "M",
+"word": false
+},
+"جبر": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"جبرا": {
+"g": "M",
+"word": false
+},
+"جبرائيل": {
+"g": "M",
+"word": true
+},
+"جبران": {
+"g": "M",
+"word": false
+},
+"جبرة": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"جبروري": {
+"g": "M",
+"word": false
+},
+"جبريل": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"جبلة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"جبور": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"جبير": {
+"g": "M",
+"word": false
+},
+"جحا": {
+"g": "M",
+"word": true
+},
+"جدعان": {
+"g": "M",
+"word": false
+},
+"جدن": {
+"g": "M",
+"word": false
+},
+"جدير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"جذيمة": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"جران": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"جرجس": {
+"g": "M",
+"word": false
+},
+"جرجي": {
+"g": "M",
+"word": false
+},
+"جروان": {
+"g": "M",
+"word": false
+},
+"جرول": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"جريج": {
+"g": "M",
+"word": false
+},
+"جرير": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"جساس": {
+"g": "M",
+"word": false
+},
+"جستينيان": {
+"g": "M",
+"word": true
+},
+"جطل": {
+"g": "M",
+"word": false
+},
+"جعفر": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"جعيفر": {
+"g": "M",
+"word": false
+},
+"جعيل": {
+"g": "M",
+"word": false
+},
+"جلاء": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"جلال": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"جلبي": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"جلنار": {
+"g": "F",
+"word": true
+},
+"جلوان": {
+"g": "M",
+"word": false
+},
+"جليل": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"جمال": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"جمانة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"جمعان": {
+"g": "M",
+"word": false
+},
+"جمعة": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"جميل": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"جميلة": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"جناح": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"جنادة": {
+"g": "M",
+"word": false
+},
+"جنبلاط": {
+"g": "M",
+"word": false
+},
+"جندار": {
+"g": "M",
+"word": false
+},
+"جندل": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"جندلي": {
+"g": "M",
+"word": false
+},
+"جندي": {
+"g": "M",
+"word": true
+},
+"جنيد": {
+"g": "M",
+"word": true
+},
+"جهام": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"جهراء": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"جهم": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"جهير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"جهينة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"جواد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"جوان": {
+"g": "M",
+"word": true,
+"cat": "علم زمن"
+},
+"جوبي": {
+"g": "M",
+"word": false
+},
+"جوتكار": {
+"g": "M",
+"word": false
+},
+"جوخدار": {
+"g": "M",
+"word": false
+},
+"جودة": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"جودت": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"جودية": {
+"g": "F",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"جورج": {
+"g": "M",
+"word": false
+},
+"جورية": {
+"g": "F",
+"word": false
+},
+"جوزيف": {
+"g": "M",
+"word": false
+},
+"جوسلين": {
+"g": "M",
+"word": false
+},
+"جوكندا": {
+"g": "F",
+"word": false
+},
+"جوليانا": {
+"g": "F",
+"word": false
+},
+"جومرد": {
+"g": "M",
+"word": false
+},
+"جون": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"جوني": {
+"g": "M",
+"word": false
+},
+"جوهري": {
+"g": "M",
+"word": false
+},
+"جويد": {
+"g": "M",
+"word": false
+},
+"جويرية": {
+"g": "F",
+"word": false
+},
+"جياش": {
+"g": "M",
+"word": false
+},
+"جيري": {
+"g": "U",
+"word": true
+},
+"جيسي": {
+"g": "F",
+"word": true
+},
+"جيمس": {
+"g": "M",
+"word": false
+},
+"جينا": {
+"g": "F",
+"word": false
+},
+"جينار": {
+"g": "F",
+"word": false
+},
+"جينة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"جيهان": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"حابس": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"حاتم": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"حادر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"حادي": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"حارث": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"حارثة": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"حازم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"حاشد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"حاضري": {
+"g": "M",
+"word": false
+},
+"حافظ": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"حاكمة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"حامد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"حامز": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"حاوي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"حايك": {
+"g": "M",
+"word": false
+},
+"حبشي": {
+"g": "M",
+"word": false
+},
+"حبيب": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"حبيبة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"حجاب": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"حجاج": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"حجازي": {
+"g": "M",
+"word": false
+},
+"حجة": {
+"g": "M",
+"word": true
+},
+"حجر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"حجو": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"حجي": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"حداد": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"حذيفة": {
+"g": "M",
+"word": false
+},
+"حذيفه": {
+"g": "M",
+"word": false
+},
+"حرب": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"حردان": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"حريز": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"حزام": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"حزقيال": {
+"g": "M",
+"word": false
+},
+"حزم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"حسام": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"حسان": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"حساني": {
+"g": "M",
+"word": false
+},
+"حسحاس": {
+"g": "M",
+"word": false
+},
+"حسن": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"حسناء": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"حسناوي": {
+"g": "M",
+"word": false
+},
+"حسني": {
+"g": "M",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"حسنية": {
+"g": "F",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"حسنين": {
+"g": "M",
+"word": false
+},
+"حسون": {
+"g": "M",
+"word": false
+},
+"حسيب": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"حسين": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"حصة": {
+"g": "F",
+"word": true
+},
+"حصيف": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"حصين": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"حطيئة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"حفص": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"حفصة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"حفظي": {
+"g": "M",
+"word": false
+},
+"حفيان": {
+"g": "M",
+"word": false
+},
+"حفيظ": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"حقي": {
+"g": "M",
+"word": true
+},
+"حلا": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"حلزة": {
+"g": "M",
+"word": false
+},
+"حلمي": {
+"g": "M",
+"word": false
+},
+"حليم": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"حليمة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"حماد": {
+"g": "M",
+"word": false
+},
+"حمادة": {
+"g": "M",
+"word": false
+},
+"حمادي": {
+"g": "M",
+"word": false
+},
+"حمد": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"حمدان": {
+"g": "M",
+"word": false
+},
+"حمداني": {
+"g": "M",
+"word": false
+},
+"حمدون": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"حمدي": {
+"g": "M",
+"word": false
+},
+"حمزة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"حمنة": {
+"g": "F",
+"word": true
+},
+"حمود": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"حمودة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"حموش": {
+"g": "M",
+"word": false
+},
+"حميد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"حميدان": {
+"g": "M",
+"word": false
+},
+"حميدة": {
+"g": "U",
+"word": true,
+"cat": "اسم"
+},
+"حميدو": {
+"g": "M",
+"word": false
+},
+"حميدين": {
+"g": "M",
+"word": false
+},
+"حنا": {
+"g": "M",
+"word": true
+},
+"حنان": {
+"g": "U",
+"word": true,
+"cat": "مصدر"
+},
+"حناوي": {
+"g": "M",
+"word": false
+},
+"حنبل": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"حنظلة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"حنفي": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"حنو": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"حنوش": {
+"g": "M",
+"word": false
+},
+"حنون": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"حنيشل": {
+"g": "M",
+"word": false
+},
+"حنيني": {
+"g": "M",
+"word": false
+},
+"حواء": {
+"g": "F",
+"word": false
+},
+"حواس": {
+"g": "M",
+"word": false
+},
+"حوراء": {
+"g": "F",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"حورية": {
+"g": "F",
+"word": false
+},
+"حي": {
+"g": "M",
+"word": true,
+"function": true
+},
+"حياة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"حيان": {
+"g": "M",
+"word": false
+},
+"حيدر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"حيدرة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"حيوة": {
+"g": "M",
+"word": false
+},
+"خاتم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"خاتون": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"خاجيك": {
+"g": "M",
+"word": false
+},
+"خازم": {
+"g": "M",
+"word": false
+},
+"خازن": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"خاشعة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"خاشقجي": {
+"g": "M",
+"word": false
+},
+"خاطر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"خالد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"خالدة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"خالص": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"خالصة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"خاندان": {
+"g": "M",
+"word": false
+},
+"خباب": {
+"g": "M",
+"word": false
+},
+"خبيب": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"ختام": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"خجا": {
+"g": "M",
+"word": true
+},
+"خدوج": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"خدوجة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"خديجة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"خراط": {
+"g": "M",
+"word": false
+},
+"خزاعي": {
+"g": "M",
+"word": false
+},
+"خزام": {
+"g": "M",
+"word": false
+},
+"خزامي": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"خزعل": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"خزنة": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"خزندار": {
+"g": "M",
+"word": false
+},
+"خزيمة": {
+"g": "M",
+"word": true
+},
+"خضر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"خطاب": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"خطار": {
+"g": "M",
+"word": false
+},
+"خطيب": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"خفراء": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"خلدون": {
+"g": "M",
+"word": false
+},
+"خلف": {
+"g": "M",
+"word": true,
+"cat": "noun",
+"function": true
+},
+"خلود": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"خلوصي": {
+"g": "M",
+"word": false
+},
+"خلوق": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"خليفة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"خليل": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"خليوي": {
+"g": "M",
+"word": false
+},
+"خميس": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"خناس": {
+"g": "F",
+"word": false
+},
+"خناف": {
+"g": "M",
+"word": false
+},
+"خواجه": {
+"g": "M",
+"word": false
+},
+"خواطر": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"خوام": {
+"g": "M",
+"word": false
+},
+"خوجة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"خوري": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"خولة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"خويلد": {
+"g": "M",
+"word": false
+},
+"خير": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"خيري": {
+"g": "M",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"خيرية": {
+"g": "F",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"داده": {
+"g": "M",
+"word": false
+},
+"دادي": {
+"g": "M",
+"word": false
+},
+"دارا": {
+"g": "M",
+"word": true
+},
+"دارم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"داريا": {
+"g": "M",
+"word": false
+},
+"دارين": {
+"g": "F",
+"word": true
+},
+"داغر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"دالا": {
+"g": "F",
+"word": false
+},
+"دالة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"دالي": {
+"g": "M",
+"word": false
+},
+"دالية": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"داماد": {
+"g": "M",
+"word": false
+},
+"دانا": {
+"g": "F",
+"word": false
+},
+"دانة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"دانسيا": {
+"g": "F",
+"word": false
+},
+"داني": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"دانيال": {
+"g": "M",
+"word": false
+},
+"دانية": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"داود": {
+"g": "M",
+"word": false
+},
+"داوود": {
+"g": "M",
+"word": false
+},
+"داية": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"دباح": {
+"g": "M",
+"word": false
+},
+"دباس": {
+"g": "M",
+"word": false
+},
+"دباغ": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"دجي": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"دحام": {
+"g": "M",
+"word": false
+},
+"دحداح": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"درارج": {
+"g": "M",
+"word": false
+},
+"درباس": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"درة": {
+"g": "F",
+"word": false
+},
+"درغام": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"دروبي": {
+"g": "M",
+"word": false
+},
+"دروزة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"درويس": {
+"g": "M",
+"word": false
+},
+"دريانا": {
+"g": "F",
+"word": false
+},
+"درية": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"دريد": {
+"g": "M",
+"word": false
+},
+"دريعي": {
+"g": "M",
+"word": false
+},
+"دعاء": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"دعاس": {
+"g": "M",
+"word": false
+},
+"دعبس": {
+"g": "M",
+"word": false
+},
+"دعبل": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"دعجاء": {
+"g": "F",
+"word": false
+},
+"دعد": {
+"g": "F",
+"word": false
+},
+"دعيج": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"دغيم": {
+"g": "M",
+"word": false
+},
+"دقاق": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"دلال": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"دلامة": {
+"g": "M",
+"word": false
+},
+"دلخواز": {
+"g": "M",
+"word": false
+},
+"دليدا": {
+"g": "F",
+"word": false
+},
+"دليدة": {
+"g": "F",
+"word": false
+},
+"دلير": {
+"g": "M",
+"word": false
+},
+"دليلة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"دنيا": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"دهام": {
+"g": "F",
+"word": false
+},
+"دهبي": {
+"g": "M",
+"word": false
+},
+"دهيم": {
+"g": "M",
+"word": false
+},
+"دواد": {
+"g": "M",
+"word": false
+},
+"دومة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"دياب": {
+"g": "M",
+"word": false
+},
+"ديفيد": {
+"g": "M",
+"word": false
+},
+"ديلاور": {
+"g": "M",
+"word": false
+},
+"ديما": {
+"g": "F",
+"word": false
+},
+"ديمة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ديمتري": {
+"g": "M",
+"word": false
+},
+"دينا": {
+"g": "F",
+"word": false
+},
+"دينار": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ذؤيب": {
+"g": "M",
+"word": false
+},
+"ذاخر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ذاكر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ذاكري": {
+"g": "M",
+"word": false
+},
+"ذبيان": {
+"g": "M",
+"word": false
+},
+"ذروة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ذكاء": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ذكار": {
+"g": "M",
+"word": false
+},
+"ذكر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ذكري": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ذكوان": {
+"g": "M",
+"word": false
+},
+"ذكي": {
+"g": "M",
+"word": true
+},
+"ذكية": {
+"g": "F",
+"word": true
+},
+"ذلفاء": {
+"g": "F",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"ذمار": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ذمام": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ذياد": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"ذيبة": {
+"g": "F",
+"word": false
+},
+"رافت": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"رؤوف": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"رؤي": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"رئيف": {
+"g": "M",
+"word": false
+},
+"رائب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"رائد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"رائض": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"رائف": {
+"g": "M",
+"word": false
+},
+"رائقة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"رابح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"رابحة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"رابعة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"رابي": {
+"g": "M",
+"word": true
+},
+"راتب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"راتع": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"راجح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"راجي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"راجية": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"راحة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"راحيل": {
+"g": "F",
+"word": false
+},
+"راسخ": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"راسم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"راسية": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"راشد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"راشيل": {
+"g": "F",
+"word": false
+},
+"راضي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"راغب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"راغد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"راغدة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"رافائيل": {
+"g": "M",
+"word": false
+},
+"رافة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"رافد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"رافع": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"رافق": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"رافل": {
+"g": "M",
+"word": false
+},
+"رافية": {
+"g": "F",
+"word": false
+},
+"راقية": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"راكز": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"رامان": {
+"g": "M",
+"word": false
+},
+"رامة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"رامح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"رامز": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"رامونا": {
+"g": "F",
+"word": false
+},
+"رامي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"رامية": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"راني": {
+"g": "M",
+"word": false
+},
+"رانيا": {
+"g": "F",
+"word": false
+},
+"رانية": {
+"g": "F",
+"word": false
+},
+"راوية": {
+"g": "F",
+"word": true,
+"cat": "اسم آلة"
+},
+"رباح": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"رباط": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"ربحي": {
+"g": "M",
+"word": false
+},
+"ربرب": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ربعة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ربي": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ربيح": {
+"g": "M",
+"word": false
+},
+"ربيحة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"ربيع": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ربيعة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"رتم": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"رجاء": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"رجب": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"رجوان": {
+"g": "M",
+"word": false
+},
+"رجيح": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"رحاب": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"رحال": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"رحماني": {
+"g": "M",
+"word": false
+},
+"رحمة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"رحوب": {
+"g": "M",
+"word": false
+},
+"رحوم": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"رحيب": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"رحيم": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"رخاء": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"رخيم": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"رداح": {
+"g": "F",
+"word": false
+},
+"رديف": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"ردينة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"رزان": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"رزق": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"رزين": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"رستم": {
+"g": "M",
+"word": false
+},
+"رسلان": {
+"g": "M",
+"word": false
+},
+"رسمي": {
+"g": "M",
+"word": true
+},
+"رسن": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"رسول": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"رسيم": {
+"g": "M",
+"word": false
+},
+"رشا": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"رشاد": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"رشدي": {
+"g": "M",
+"word": false
+},
+"رشوان": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"رشيد": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"رشيق": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"رصين": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"رصينة": {
+"g": "F",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"رضا": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"رضوان": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"رضوة": {
+"g": "F",
+"word": false
+},
+"رضوي": {
+"g": "F",
+"word": false
+},
+"رضي": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"رطيب": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"رعد": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"رغال": {
+"g": "M",
+"word": false
+},
+"رغد": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"رغدة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"رغيب": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"رغيد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"رفاء": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"رفائيل": {
+"g": "M",
+"word": true
+},
+"رفاعة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"رفاعي": {
+"g": "M",
+"word": false
+},
+"رفايا": {
+"g": "M",
+"word": false
+},
+"رفعت": {
+"g": "M",
+"word": true
+},
+"رفلة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"رفيع": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"رفيف": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"رفيق": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"رقية": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ركان": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"ركين": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"رلي": {
+"g": "F",
+"word": false
+},
+"رماح": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"رمزي": {
+"g": "M",
+"word": false
+},
+"رمزية": {
+"g": "F",
+"word": true
+},
+"رمضان": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"رميساء": {
+"g": "F",
+"word": true
+},
+"رنا": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"رندلي": {
+"g": "F",
+"word": false
+},
+"رنيم": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"رنين": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"رهام": {
+"g": "F",
+"word": false
+},
+"رهف": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"رهيف": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"رواء": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"روبرت": {
+"g": "M",
+"word": false
+},
+"روبير": {
+"g": "M",
+"word": false
+},
+"روح": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"روحي": {
+"g": "M",
+"word": false
+},
+"روزاليا": {
+"g": "F",
+"word": false
+},
+"روضة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"روعة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"روكش": {
+"g": "M",
+"word": false
+},
+"روميو": {
+"g": "M",
+"word": false
+},
+"رويحي": {
+"g": "M",
+"word": false
+},
+"رويشد": {
+"g": "M",
+"word": false
+},
+"ريا": {
+"g": "F",
+"word": false
+},
+"رياض": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ريان": {
+"g": "M",
+"word": false
+},
+"ريبال": {
+"g": "M",
+"word": false
+},
+"ريتشارد": {
+"g": "M",
+"word": false
+},
+"ريحانة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ريزكار": {
+"g": "M",
+"word": false
+},
+"ريفا": {
+"g": "F",
+"word": false
+},
+"ريم": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ريما": {
+"g": "F",
+"word": false
+},
+"ريماس": {
+"g": "F",
+"word": true
+},
+"ريمون": {
+"g": "M",
+"word": false
+},
+"ريونكي": {
+"g": "M",
+"word": false
+},
+"زاخر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"زادوك": {
+"g": "M",
+"word": false
+},
+"زارميك": {
+"g": "F",
+"word": false
+},
+"زاريه": {
+"g": "M",
+"word": false
+},
+"زاكي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"زاهد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"زاهر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"زاهي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"زاهية": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"زايد": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"زبرقان": {
+"g": "M",
+"word": false
+},
+"زبير": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"زرارة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"زرياب": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"زغلول": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"زفر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"زكار": {
+"g": "M",
+"word": false
+},
+"زكريا": {
+"g": "M",
+"word": false
+},
+"زكوان": {
+"g": "M",
+"word": false
+},
+"زكي": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"زكية": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"زليخا": {
+"g": "F",
+"word": true
+},
+"زليخة": {
+"g": "F",
+"word": true
+},
+"زمردة": {
+"g": "F",
+"word": false
+},
+"زنوبة": {
+"g": "F",
+"word": true
+},
+"زهار": {
+"g": "M",
+"word": false
+},
+"زهدي": {
+"g": "M",
+"word": false
+},
+"زهراء": {
+"g": "F",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"زهراب": {
+"g": "F",
+"word": false
+},
+"زهرات": {
+"g": "F",
+"word": true
+},
+"زهران": {
+"g": "M",
+"word": false
+},
+"زهراني": {
+"g": "M",
+"word": false
+},
+"زهرة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"زهوان": {
+"g": "M",
+"word": false
+},
+"زهوة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"زهيد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"زهير": {
+"g": "U",
+"word": true,
+"cat": "صفة"
+},
+"زوار": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"زوبة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"زوركين": {
+"g": "M",
+"word": false
+},
+"زوزان": {
+"g": "M",
+"word": false
+},
+"زوفينا": {
+"g": "F",
+"word": false
+},
+"زياد": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"زيادة": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"زيان": {
+"g": "U",
+"word": true,
+"cat": "صفة"
+},
+"زيبور": {
+"g": "F",
+"word": false
+},
+"زيد": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"زيدان": {
+"g": "M",
+"word": false
+},
+"زيدون": {
+"g": "M",
+"word": false
+},
+"زيكو": {
+"g": "M",
+"word": false
+},
+"زين": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"زيناس": {
+"g": "M",
+"word": false
+},
+"زينب": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"زينة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"زيوارت": {
+"g": "F",
+"word": false
+},
+"سائد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"سابا": {
+"g": "M",
+"word": false
+},
+"سابغ": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ساتر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ساجد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ساجدة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"ساجر": {
+"g": "M",
+"word": false
+},
+"ساجع": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ساجعة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"ساجي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"سادن": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"سارة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"سارح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ساري": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ساطع": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ساعدة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ساعف": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"سالار": {
+"g": "M",
+"word": false
+},
+"سالم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"سالي": {
+"g": "F",
+"word": false
+},
+"سام": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سامح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"سامد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"سامر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"سامي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"سامية": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"سانتينا": {
+"g": "F",
+"word": false
+},
+"ساندرا": {
+"g": "F",
+"word": false
+},
+"ساهد": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"ساهر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ساهرة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"ساير": {
+"g": "M",
+"word": true
+},
+"سباهي": {
+"g": "M",
+"word": false
+},
+"سبرة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سبع": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ستار": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ستيتة": {
+"g": "F",
+"word": false
+},
+"ستيفن": {
+"g": "M",
+"word": false
+},
+"سجي": {
+"g": "F",
+"word": true
+},
+"سجيع": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"سحبان": {
+"g": "M",
+"word": false
+},
+"سحر": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"سحيم": {
+"g": "M",
+"word": false
+},
+"سداد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سدر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سديد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"سديم": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"سدين": {
+"g": "M",
+"word": false
+},
+"سراج": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سرايا": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سربام": {
+"g": "M",
+"word": true
+},
+"سربست": {
+"g": "M",
+"word": false
+},
+"سرحان": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"سردار": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"سركيس": {
+"g": "M",
+"word": false
+},
+"سرمد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سرور": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"سري": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سرية": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"سطام": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سعاد": {
+"g": "F",
+"word": true
+},
+"سعد": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"سعدة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"سعدون": {
+"g": "M",
+"word": false
+},
+"سعدي": {
+"g": "U",
+"word": false
+},
+"سعدية": {
+"g": "F",
+"word": true
+},
+"سعود": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"سعيد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"سفوان": {
+"g": "M",
+"word": false
+},
+"سفيان": {
+"g": "M",
+"word": false
+},
+"سكن": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"سكينة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"سلام": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سلامة": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"سلحدار": {
+"g": "M",
+"word": false
+},
+"سلسبيل": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"سلطان": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سلطانة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"سلفان": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سلفانا": {
+"g": "F",
+"word": false
+},
+"سلمان": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"سلمة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سلمي": {
+"g": "F",
+"word": true
+},
+"سلوة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"سلوي": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"سليم": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"سليمان": {
+"g": "M",
+"word": false
+},
+"سماح": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"سماهر": {
+"g": "F",
+"word": false
+},
+"سمر": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"سمرة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سمرمر": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"سمعان": {
+"g": "M",
+"word": false
+},
+"سموءل": {
+"g": "M",
+"word": false
+},
+"سموال": {
+"g": "M",
+"word": true
+},
+"سمية": {
+"g": "F",
+"word": true
+},
+"سميح": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"سميحة": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"سمير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"سميرة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"سميع": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"سناء": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"سنان": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سنجقدار": {
+"g": "M",
+"word": false
+},
+"سنمار": {
+"g": "M",
+"word": false
+},
+"سنيحة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"سهاد": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"سهام": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"سهل": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"سهي": {
+"g": "F",
+"word": true
+},
+"سهيب": {
+"g": "M",
+"word": true
+},
+"سهير": {
+"g": "F",
+"word": false
+},
+"سهيل": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سهيلة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"سوار": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"سودة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"سوزان": {
+"g": "F",
+"word": false
+},
+"سوزي": {
+"g": "F",
+"word": false
+},
+"سوسن": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"سوسي": {
+"g": "F",
+"word": false
+},
+"سوليتا": {
+"g": "F",
+"word": false
+},
+"سولينا": {
+"g": "F",
+"word": false
+},
+"سومر": {
+"g": "M",
+"word": false
+},
+"سويد": {
+"g": "M",
+"word": false
+},
+"سيار": {
+"g": "M",
+"word": false
+},
+"سيبويه": {
+"g": "M",
+"word": true
+},
+"سيد": {
+"g": "M",
+"word": false
+},
+"سيرلي": {
+"g": "F",
+"word": false
+},
+"سيرون": {
+"g": "F",
+"word": false
+},
+"سيرين": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"سيف": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"سيفاك": {
+"g": "M",
+"word": false
+},
+"سيفان": {
+"g": "F",
+"word": false
+},
+"سيمة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"سيمون": {
+"g": "M",
+"word": false
+},
+"سينثيا": {
+"g": "F",
+"word": true
+},
+"سينين": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"شائقة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"شاجية": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"شادي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"شادية": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"شاذلية": {
+"g": "F",
+"word": true
+},
+"شارت": {
+"g": "F",
+"word": false
+},
+"شارد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"شارف": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"شارل": {
+"g": "M",
+"word": false
+},
+"شارلوت": {
+"g": "F",
+"word": false
+},
+"شاري": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"شافع": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"شافي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"شاكر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"شاكرة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"شاليش": {
+"g": "M",
+"word": false
+},
+"شام": {
+"g": "F",
+"word": true
+},
+"شامان": {
+"g": "M",
+"word": false
+},
+"شامة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"شامخ": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"شاهة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"شاهد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"شاهر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"شاهين": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"شبارق": {
+"g": "M",
+"word": false
+},
+"شبل": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"شبلي": {
+"g": "M",
+"word": false
+},
+"شبيب": {
+"g": "M",
+"word": false
+},
+"شبيبي": {
+"g": "M",
+"word": false
+},
+"شتا": {
+"g": "M",
+"word": true
+},
+"شتوان": {
+"g": "M",
+"word": false
+},
+"شجاع": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"شحود": {
+"g": "M",
+"word": false
+},
+"شداد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"شديد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"شذي": {
+"g": "F",
+"word": false
+},
+"شربجي": {
+"g": "M",
+"word": false
+},
+"شربل": {
+"g": "M",
+"word": true
+},
+"شرحبيل": {
+"g": "M",
+"word": false
+},
+"شرع": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"شرف": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"شريح": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"شريف": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"شريفة": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"شريك": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"شريهان": {
+"g": "F",
+"word": false
+},
+"شعبان": {
+"g": "M",
+"word": true,
+"cat": "علم زمن"
+},
+"شعباني": {
+"g": "M",
+"word": false
+},
+"شعبة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"شعيب": {
+"g": "M",
+"word": false
+},
+"شفيع": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"شفيق": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"شفيقة": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"شكري": {
+"g": "M",
+"word": false
+},
+"شكرية": {
+"g": "F",
+"word": true
+},
+"شكور": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"شكيب": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"شلبي": {
+"g": "M",
+"word": false
+},
+"شماء": {
+"g": "F",
+"word": true
+},
+"شمائل": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"شماخ": {
+"g": "M",
+"word": false
+},
+"شماع": {
+"g": "M",
+"word": false
+},
+"شمر": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"شمروخ": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"شمسة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"شمعون": {
+"g": "M",
+"word": false
+},
+"شميم": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"شنودة": {
+"g": "M",
+"word": false
+},
+"شهاب": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"شهبر": {
+"g": "M",
+"word": false
+},
+"شهبندر": {
+"g": "M",
+"word": false
+},
+"شهد": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"شهدة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"شهرزاد": {
+"g": "F",
+"word": true
+},
+"شهلاء": {
+"g": "F",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"شهلة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"شهم": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"شهوان": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"شهيد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"شوشان": {
+"g": "F",
+"word": false
+},
+"شوقي": {
+"g": "M",
+"word": false
+},
+"شوقية": {
+"g": "F",
+"word": true
+},
+"شوكت": {
+"g": "M",
+"word": false
+},
+"شويكار": {
+"g": "M",
+"word": false
+},
+"شيار": {
+"g": "F",
+"word": false
+},
+"شيبان": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"شيبة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"شيحان": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"شيخو": {
+"g": "M",
+"word": false
+},
+"شيخون": {
+"g": "M",
+"word": false
+},
+"شيرزاد": {
+"g": "M",
+"word": false
+},
+"شيركو": {
+"g": "M",
+"word": false
+},
+"شيشكلي": {
+"g": "M",
+"word": false
+},
+"شيلا": {
+"g": "F",
+"word": false
+},
+"شيماء": {
+"g": "F",
+"word": false
+},
+"شوار": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"صائب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"صائبة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"صائن": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"صابر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"صابرين": {
+"g": "F",
+"word": false
+},
+"صابوني": {
+"g": "M",
+"word": false
+},
+"صادح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"صادر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"صادع": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"صادق": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"صادقة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"صارم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"صاعد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"صافي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"صالح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"صبا": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"صباح": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"صباغ": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"صبان": {
+"g": "M",
+"word": false
+},
+"صبحان": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"صبحي": {
+"g": "M",
+"word": false
+},
+"صبري": {
+"g": "M",
+"word": false
+},
+"صبرية": {
+"g": "F",
+"word": true
+},
+"صبيح": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"صخر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"صداح": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"صدام": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"صديع": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"صديق": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"صريح": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"صعب": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"صفوان": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"صفوت": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"صفوح": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"صفية": {
+"g": "F",
+"word": true
+},
+"صقال": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"صقر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"صلاح": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"صلحي": {
+"g": "M",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"صلوح": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"صمصام": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"صموئيل": {
+"g": "M",
+"word": false
+},
+"صميم": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"صهيب": {
+"g": "M",
+"word": false
+},
+"صياح": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"صيتة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ضاحكة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ضاحي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ضاحية": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ضارعة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"ضافية": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"ضاهر": {
+"g": "M",
+"word": false
+},
+"ضاوي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ضحاك": {
+"g": "M",
+"word": false
+},
+"ضحوك": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"ضحي": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ضرار": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"ضرام": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ضرغام": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ضمضم": {
+"g": "M",
+"word": false
+},
+"ضوء": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"ضياء": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"ضيغم": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"ضيف": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"ضيفة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"طارف": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"طارق": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"طامح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"طانيوس": {
+"g": "M",
+"word": false
+},
+"طاهر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"طاهرة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"طاووس": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"طباع": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"طرابيشي": {
+"g": "M",
+"word": false
+},
+"طراد": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"طرازي": {
+"g": "M",
+"word": false
+},
+"طربوش": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"طرزي": {
+"g": "M",
+"word": false
+},
+"طرفة": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"طرقجي": {
+"g": "M",
+"word": false
+},
+"طريف": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"طريفة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ططري": {
+"g": "M",
+"word": false
+},
+"طعمة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"طفيل": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"طلال": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"طلحة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"طلعت": {
+"g": "M",
+"word": true
+},
+"طماح": {
+"g": "M",
+"word": false
+},
+"طموح": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"طنوس": {
+"g": "M",
+"word": false
+},
+"طه": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"طوخي": {
+"g": "M",
+"word": false
+},
+"طوقان": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"طيب": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"طيفور": {
+"g": "M",
+"word": false
+},
+"ظافر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ظاهر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ظريف": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"ظريفة": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"ظعينة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ظفار": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"ظفير": {
+"g": "M",
+"word": false
+},
+"ظفيرة": {
+"g": "F",
+"word": false
+},
+"ظهير": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ظهيرة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"عائد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"عائذ": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"عائشة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"عابد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"عاتكة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"عادل": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"عارب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"عارف": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"عازار": {
+"g": "M",
+"word": false
+},
+"عازب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"عازم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"عاشق": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"عاشور": {
+"g": "M",
+"word": false
+},
+"عاصم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"عاصي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"عاطف": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"عاكف": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"عالم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"عامر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"عاني": {
+"g": "M",
+"word": true
+},
+"عايد": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"عايشة": {
+"g": "F",
+"word": false
+},
+"عباد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عبادة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عباس": {
+"g": "M",
+"word": false
+},
+"عبدة": {
+"g": "U",
+"word": true,
+"cat": "فاعل"
+},
+"عبده": {
+"g": "M",
+"word": true
+},
+"عبلاء": {
+"g": "F",
+"word": true
+},
+"عبلة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"عبود": {
+"g": "M",
+"word": false
+},
+"عبودة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"عبيد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عبيدة": {
+"g": "U",
+"word": true,
+"cat": "اسم"
+},
+"عبير": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"عبيس": {
+"g": "M",
+"word": false
+},
+"عتاب": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"عتر": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"عثمان": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"عجاج": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"عجرم": {
+"g": "M",
+"word": false
+},
+"عجم": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عجمان": {
+"g": "M",
+"word": false
+},
+"عجير": {
+"g": "M",
+"word": false
+},
+"عدل": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عدنان": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"عدناني": {
+"g": "M",
+"word": false
+},
+"عدوان": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"عدوي": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"عدي": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عديل": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"عذبة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"عراب": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"عرابي": {
+"g": "M",
+"word": false
+},
+"عراد": {
+"g": "M",
+"word": false
+},
+"عرفات": {
+"g": "M",
+"word": true,
+"cat": "اسم مكان"
+},
+"عرفان": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"عرفة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عروة": {
+"g": "U",
+"word": true,
+"cat": "noun"
+},
+"عريان": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"عريب": {
+"g": "M",
+"word": false
+},
+"عريف": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"عرين": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"عز": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"عزة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"عزت": {
+"g": "M",
+"word": false
+},
+"عزرة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"عزم": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"عزيز": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"عزيزة": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"عسلي": {
+"g": "M",
+"word": false
+},
+"عشير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"عصمت": {
+"g": "U",
+"word": false
+},
+"عطاء": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عطار": {
+"g": "M",
+"word": false
+},
+"عطفان": {
+"g": "M",
+"word": false
+},
+"عطوان": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"عفاف": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"عفان": {
+"g": "M",
+"word": false
+},
+"عفراء": {
+"g": "F",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"عفلق": {
+"g": "M",
+"word": false
+},
+"عقاب": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عقال": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عقبة": {
+"g": "M",
+"word": true,
+"cat": "noun",
+"function": true
+},
+"عقل": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عقلة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عقيل": {
+"g": "M",
+"word": false
+},
+"عكاشة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"عكرمة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"عكلة": {
+"g": "M",
+"word": false
+},
+"عكوك": {
+"g": "M",
+"word": false
+},
+"علا": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"علاء": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"علاف": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"علايا": {
+"g": "M",
+"word": false
+},
+"علقمة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"علوان": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"علوش": {
+"g": "M",
+"word": false
+},
+"علوه": {
+"g": "M",
+"word": false
+},
+"علوي": {
+"g": "M",
+"word": false
+},
+"علي": {
+"g": "M",
+"word": true,
+"cat": "صفة",
+"function": true
+},
+"علياء": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"عليان": {
+"g": "M",
+"word": false
+},
+"عماد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عمار": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عمارة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عمر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عمران": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"عمرو": {
+"g": "M",
+"word": false
+},
+"عملس": {
+"g": "M",
+"word": false
+},
+"عميد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"عمير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"عنبر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عنبسة": {
+"g": "M",
+"word": false
+},
+"عنتبلي": {
+"g": "M",
+"word": false
+},
+"عنتر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عنترة": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"عنود": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"عنيد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"عنيف": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"عوض": {
+"g": "M",
+"word": true,
+"cat": "مصدر",
+"function": true
+},
+"عوف": {
+"g": "M",
+"word": false
+},
+"عون": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عوني": {
+"g": "M",
+"word": false
+},
+"عويس": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"عياش": {
+"g": "M",
+"word": false
+},
+"عياض": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"عيان": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"عيد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"عيدو": {
+"g": "M",
+"word": false
+},
+"عيسي": {
+"g": "M",
+"word": false
+},
+"عينة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"غادة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"غازي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"غاضر": {
+"g": "M",
+"word": false
+},
+"غافر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"غالب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"غالي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"غامد": {
+"g": "M",
+"word": false
+},
+"غاندي": {
+"g": "M",
+"word": false
+},
+"غانم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"غباش": {
+"g": "M",
+"word": false
+},
+"غبطة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"غراء": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"غرب": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"غرد": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"غريب": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"غريض": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"غريغوريوس": {
+"g": "M",
+"word": true
+},
+"غزل": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"غزوان": {
+"g": "M",
+"word": false
+},
+"غزيل": {
+"g": "M",
+"word": false
+},
+"غسان": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"غسوان": {
+"g": "M",
+"word": false
+},
+"غصاب": {
+"g": "M",
+"word": false
+},
+"غصون": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"غضب": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"غضران": {
+"g": "M",
+"word": false
+},
+"غضنفر": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"غطاس": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"غطريف": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"غفار": {
+"g": "M",
+"word": false
+},
+"غلا": {
+"g": "F",
+"word": true
+},
+"غلاب": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"غلام": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"غمام": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"غناء": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"غندور": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"غنوة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"غنوم": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"غني": {
+"g": "U",
+"word": true,
+"cat": "مصدر"
+},
+"غنيان": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"غنية": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"غنيم": {
+"g": "M",
+"word": false
+},
+"غوار": {
+"g": "M",
+"word": false
+},
+"غوث": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"غياث": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"غيث": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"غيد": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"غيداء": {
+"g": "F",
+"word": false
+},
+"غيدان": {
+"g": "M",
+"word": false
+},
+"غيسان": {
+"g": "M",
+"word": false
+},
+"غيلان": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"فؤاد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"فائز": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"فائزة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"فائق": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"فاتح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"فاتك": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"فاتن": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"فاتنة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"فاخر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"فادي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"فادية": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"فارس": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"فارض": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"فارع": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"فارعة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"فاروق": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"فاضل": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"فاطر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"فاطمة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"فالح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"فالنتاين": {
+"g": "M",
+"word": false
+},
+"فانا": {
+"g": "M",
+"word": true
+},
+"فاهد": {
+"g": "M",
+"word": false
+},
+"فايز": {
+"g": "M",
+"word": false
+},
+"فتاح": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"فتال": {
+"g": "M",
+"word": false
+},
+"فتح": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"فتحي": {
+"g": "M",
+"word": false
+},
+"فتحية": {
+"g": "F",
+"word": false
+},
+"فتوح": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"فتيح": {
+"g": "M",
+"word": false
+},
+"فجر": {
+"g": "U",
+"word": true,
+"cat": "مصدر"
+},
+"فحل": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"فخر": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"فخري": {
+"g": "M",
+"word": false
+},
+"فدوي": {
+"g": "F",
+"word": false
+},
+"فرا": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"فراج": {
+"g": "M",
+"word": false
+},
+"فرار": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"فراس": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"فرانسوا": {
+"g": "M",
+"word": false
+},
+"فرج": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"فرح": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"فرحات": {
+"g": "M",
+"word": false
+},
+"فرحان": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"فرزان": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"فرزدق": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"فرقان": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"فرقد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"فرمان": {
+"g": "M",
+"word": false
+},
+"فرناس": {
+"g": "M",
+"word": false
+},
+"فرنجية": {
+"g": "M",
+"word": false
+},
+"فرنسيس": {
+"g": "M",
+"word": false
+},
+"فرهاد": {
+"g": "M",
+"word": false
+},
+"فرهود": {
+"g": "M",
+"word": false
+},
+"فروان": {
+"g": "M",
+"word": false
+},
+"فروح": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"فريال": {
+"g": "F",
+"word": false
+},
+"فريج": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"فريد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"فريدة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"فريدريك": {
+"g": "M",
+"word": false
+},
+"فريز": {
+"g": "M",
+"word": false
+},
+"فريع": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"فصيح": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"فضالة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"فضل": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"فضلون": {
+"g": "M",
+"word": false
+},
+"فضيل": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"فطوم": {
+"g": "F",
+"word": true
+},
+"فطومة": {
+"g": "F",
+"word": true
+},
+"فطيم": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"فطين": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"فكرت": {
+"g": "M",
+"word": false
+},
+"فكري": {
+"g": "M",
+"word": true
+},
+"فلاديمير": {
+"g": "M",
+"word": false
+},
+"فلسطين": {
+"g": "U",
+"word": true,
+"cat": "noun"
+},
+"فلوة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"فلوح": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"فليح": {
+"g": "M",
+"word": false
+},
+"فلير": {
+"g": "F",
+"word": false
+},
+"فندي": {
+"g": "M",
+"word": false
+},
+"فهار": {
+"g": "M",
+"word": false
+},
+"فهد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"فهر": {
+"g": "M",
+"word": true
+},
+"فهمي": {
+"g": "M",
+"word": false
+},
+"فهمية": {
+"g": "F",
+"word": false
+},
+"فهيد": {
+"g": "M",
+"word": false
+},
+"فهيم": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"فواز": {
+"g": "M",
+"word": false
+},
+"فوزي": {
+"g": "M",
+"word": false
+},
+"فوزية": {
+"g": "F",
+"word": false
+},
+"فياح": {
+"g": "M",
+"word": false
+},
+"فياد": {
+"g": "M",
+"word": false
+},
+"فياض": {
+"g": "M",
+"word": false
+},
+"فيحاء": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"فيروز": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"فيصل": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"فيض": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"فيضي": {
+"g": "M",
+"word": false
+},
+"فيفي": {
+"g": "F",
+"word": false
+},
+"فيفيان": {
+"g": "F",
+"word": false
+},
+"فيكتور": {
+"g": "M",
+"word": false
+},
+"فيلبس": {
+"g": "M",
+"word": true
+},
+"فيليب": {
+"g": "M",
+"word": false
+},
+"فيليبوس": {
+"g": "M",
+"word": true
+},
+"قابس": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"قابوس": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"قابيل": {
+"g": "M",
+"word": false
+},
+"قادر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"قارون": {
+"g": "M",
+"word": false
+},
+"قاسط": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"قاسم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"قاسمة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"قاطرجي": {
+"g": "M",
+"word": false
+},
+"قاهر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"قبيصة": {
+"g": "M",
+"word": false
+},
+"قتادة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"قتيبة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"قثم": {
+"g": "M",
+"word": true
+},
+"قحطان": {
+"g": "M",
+"word": false
+},
+"قداح": {
+"g": "M",
+"word": false
+},
+"قدامة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"قدري": {
+"g": "M",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"قدموس": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"قدور": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"قدورة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"قرة": {
+"g": "M",
+"word": false
+},
+"قرقش": {
+"g": "M",
+"word": false
+},
+"قرنة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"قزاز": {
+"g": "M",
+"word": false
+},
+"قسام": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"قسطنطين": {
+"g": "M",
+"word": true
+},
+"قسيم": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"قشلان": {
+"g": "M",
+"word": false
+},
+"قصبجي": {
+"g": "M",
+"word": false
+},
+"قصي": {
+"g": "M",
+"word": true
+},
+"قضاعة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"قطامي": {
+"g": "M",
+"word": false
+},
+"قطب": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"قعقاع": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"قفاري": {
+"g": "M",
+"word": false
+},
+"قلاش": {
+"g": "M",
+"word": false
+},
+"قنبر": {
+"g": "M",
+"word": true
+},
+"قنديل": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"قنواتي": {
+"g": "M",
+"word": false
+},
+"قنوت": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"قنوع": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"قهار": {
+"g": "M",
+"word": true
+},
+"قهرمان": {
+"g": "M",
+"word": false
+},
+"قواس": {
+"g": "M",
+"word": false
+},
+"قواف": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"قوتلي": {
+"g": "M",
+"word": false
+},
+"قوشجي": {
+"g": "M",
+"word": false
+},
+"قولي": {
+"g": "M",
+"word": false
+},
+"قيس": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"قيصر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"قيم": {
+"g": "M",
+"word": true,
+"cat": "اسم آلة"
+},
+"كابي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"كاتب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"كارلوس": {
+"g": "M",
+"word": false
+},
+"كارم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"كارول": {
+"g": "F",
+"word": false
+},
+"كاسب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"كاسر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"كاظم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"كافل": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"كافور": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"كافي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"كامل": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"كاملة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"كاهل": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"كايد": {
+"g": "M",
+"word": true
+},
+"كايزاك": {
+"g": "M",
+"word": false
+},
+"كبة": {
+"g": "M",
+"word": false
+},
+"كثير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"كحالة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"كدز": {
+"g": "M",
+"word": false
+},
+"كرابيد": {
+"g": "M",
+"word": false
+},
+"كرار": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"كرام": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"كرزون": {
+"g": "M",
+"word": false
+},
+"كرم": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"كرمان": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"كرمو": {
+"g": "M",
+"word": false
+},
+"كريستوفر": {
+"g": "M",
+"word": true
+},
+"كريكور": {
+"g": "M",
+"word": false
+},
+"كريم": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"كريمان": {
+"g": "M",
+"word": false
+},
+"كسار": {
+"g": "M",
+"word": false
+},
+"كعب": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"كفافي": {
+"g": "M",
+"word": false
+},
+"كفي": {
+"g": "M",
+"word": true
+},
+"كلاب": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"كلال": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"كلثوم": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"كلدة": {
+"g": "M",
+"word": false
+},
+"كلود": {
+"g": "M",
+"word": false
+},
+"كليب": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"كلير": {
+"g": "M",
+"word": false
+},
+"كليم": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"كلينا": {
+"g": "F",
+"word": false
+},
+"كمال": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"كميت": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"كميل": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"كناز": {
+"g": "M",
+"word": false
+},
+"كنان": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"كنانة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"كندة": {
+"g": "U",
+"word": true
+},
+"كنزة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"كنعان": {
+"g": "M",
+"word": false
+},
+"كنون": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"كهلان": {
+"g": "M",
+"word": false
+},
+"كواش": {
+"g": "M",
+"word": false
+},
+"كوثر": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"كوجر": {
+"g": "M",
+"word": false
+},
+"كوركين": {
+"g": "M",
+"word": false
+},
+"كوشيار": {
+"g": "M",
+"word": false
+},
+"كومان": {
+"g": "M",
+"word": false
+},
+"كوهدار": {
+"g": "M",
+"word": false
+},
+"كيالي": {
+"g": "M",
+"word": false
+},
+"كيخيا": {
+"g": "M",
+"word": false
+},
+"كيرلس": {
+"g": "M",
+"word": true
+},
+"كيلاني": {
+"g": "M",
+"word": false
+},
+"كيورك": {
+"g": "M",
+"word": false
+},
+"لؤلؤ": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"لؤلؤة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"لؤي": {
+"g": "M",
+"word": false
+},
+"لابق": {
+"g": "M",
+"word": false
+},
+"لادن": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"لاذة": {
+"g": "F",
+"word": false
+},
+"لازار": {
+"g": "F",
+"word": false
+},
+"لالا": {
+"g": "F",
+"word": false
+},
+"لباب": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"لبابة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"لبانة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"لبني": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"لبيب": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"لبيبة": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"لبيد": {
+"g": "M",
+"word": false
+},
+"لجين": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"لجينة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"لحاظ": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"لذة": {
+"g": "F",
+"word": true
+},
+"لطفي": {
+"g": "M",
+"word": false
+},
+"لطفية": {
+"g": "F",
+"word": true
+},
+"لطوف": {
+"g": "M",
+"word": false
+},
+"لطيف": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"لعوب": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"لفاء": {
+"g": "F",
+"word": false
+},
+"لقاء": {
+"g": "U",
+"word": true,
+"cat": "مصدر"
+},
+"لقمان": {
+"g": "M",
+"word": false
+},
+"لما": {
+"g": "F",
+"word": true,
+"function": true
+},
+"لماح": {
+"g": "M",
+"word": false
+},
+"لماظة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"لمحة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"لمعي": {
+"g": "M",
+"word": false
+},
+"لمي": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"لمياء": {
+"g": "F",
+"word": false
+},
+"لميحة": {
+"g": "F",
+"word": false
+},
+"لميس": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"لميع": {
+"g": "M",
+"word": false
+},
+"لندا": {
+"g": "F",
+"word": false
+},
+"لهب": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"لهبان": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"لهيف": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"لواحظ": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"لورانس": {
+"g": "M",
+"word": false
+},
+"لوريس": {
+"g": "M",
+"word": false
+},
+"لوزت": {
+"g": "M",
+"word": false
+},
+"لوزي": {
+"g": "M",
+"word": true,
+"cat": "منسوب"
+},
+"لوسين": {
+"g": "F",
+"word": false
+},
+"لوعة": {
+"g": "F",
+"word": true,
+"cat": "اسم المرة"
+},
+"لوقا": {
+"g": "M",
+"word": false
+},
+"لولا": {
+"g": "F",
+"word": true,
+"function": true
+},
+"لولوا": {
+"g": "F",
+"word": false
+},
+"لوليتا": {
+"g": "F",
+"word": false
+},
+"لونجين": {
+"g": "F",
+"word": false
+},
+"لويزا": {
+"g": "F",
+"word": false
+},
+"لويس": {
+"g": "M",
+"word": false
+},
+"ليا": {
+"g": "F",
+"word": false
+},
+"ليان": {
+"g": "U",
+"word": true,
+"cat": "اسم"
+},
+"ليانة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"ليث": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ليل": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ليلي": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ليمان": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"ليمه": {
+"g": "M",
+"word": false
+},
+"ليون": {
+"g": "M",
+"word": false
+},
+"مامون": {
+"g": "M",
+"word": false
+},
+"مؤمن": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مؤنس": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مؤيد": {
+"g": "M",
+"word": false
+},
+"مائد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ماتع": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"ماجد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ماجدة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"مارك": {
+"g": "M",
+"word": false
+},
+"مارون": {
+"g": "M",
+"word": false
+},
+"مازن": {
+"g": "M",
+"word": false
+},
+"ماضي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مالك": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مانع": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مانوك": {
+"g": "M",
+"word": false
+},
+"ماهة": {
+"g": "F",
+"word": false
+},
+"ماهر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ماهي": {
+"g": "F",
+"word": true
+},
+"ماهيتاب": {
+"g": "F",
+"word": true
+},
+"ماهينور": {
+"g": "F",
+"word": true
+},
+"مايك": {
+"g": "M",
+"word": true
+},
+"مايكل": {
+"g": "M",
+"word": true
+},
+"مبارك": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"مبخوت": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مبدئ": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مبرور": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"مبروك": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مبشر": {
+"g": "M",
+"word": false
+},
+"مبين": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"متام": {
+"g": "F",
+"word": false
+},
+"مترف": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"متعب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"متمم": {
+"g": "M",
+"word": false
+},
+"مثاب": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"مثوي": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"مجاب": {
+"g": "M",
+"word": false
+},
+"مجاشع": {
+"g": "M",
+"word": true
+},
+"مجاهد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مجاور": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مجتبي": {
+"g": "M",
+"word": false
+},
+"مجحم": {
+"g": "M",
+"word": false
+},
+"مجدل": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"مجدي": {
+"g": "M",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"مجواد": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مجيب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مجيد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مجير": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"محاسن": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"محب": {
+"g": "M",
+"word": true
+},
+"محبوب": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"محجن": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"محرز": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"محرم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"محروس": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"محسن": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"محفوظ": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"محمد": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"محمود": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"محيا": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"محيو": {
+"g": "M",
+"word": false
+},
+"مخلد": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مخلص": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مخلف": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مخول": {
+"g": "M",
+"word": true
+},
+"مدثر": {
+"g": "M",
+"word": false
+},
+"مدحت": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"مدرك": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مدلج": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مديحة": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"مديد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"مراد": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"مراش": {
+"g": "M",
+"word": false
+},
+"مرام": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"مربد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"مرتجي": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"مرتضي": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مرثد": {
+"g": "M",
+"word": false
+},
+"مرح": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"مرحب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مرداس": {
+"g": "M",
+"word": false
+},
+"مرزوق": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"مرسي": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"مرشد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مرشدي": {
+"g": "M",
+"word": false
+},
+"مرقس": {
+"g": "M",
+"word": true
+},
+"مرمر": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"مرهج": {
+"g": "M",
+"word": false
+},
+"مرهف": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"مروان": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مروة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"مريم": {
+"g": "F",
+"word": false
+},
+"مزاحم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مزدلف": {
+"g": "M",
+"word": false
+},
+"مزكتلي": {
+"g": "M",
+"word": false
+},
+"مزن": {
+"g": "M",
+"word": true
+},
+"مزنة": {
+"g": "F",
+"word": false
+},
+"مزهر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مزيد": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"مزينة": {
+"g": "M",
+"word": false
+},
+"مساعد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مسافر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مساور": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مستعين": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مستور": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"مسرة": {
+"g": "F",
+"word": false
+},
+"مسرور": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"مسعد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مسعر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"مسعود": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"مسفار": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"مسفر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مسلم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مسلمة": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مسوتي": {
+"g": "M",
+"word": false
+},
+"مسور": {
+"g": "M",
+"word": true
+},
+"مسيب": {
+"g": "M",
+"word": false
+},
+"مشاري": {
+"g": "M",
+"word": false
+},
+"مشتاق": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مشرف": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مشعل": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مشكور": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مشير": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مصباح": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"مصدق": {
+"g": "M",
+"word": false
+},
+"مصطفي": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"مصعب": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"مصلح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مضر": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"مطاع": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"مطاوع": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مطر": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"مطلب": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"مطلق": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مطير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"مطيري": {
+"g": "M",
+"word": false
+},
+"مطيع": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مظفر": {
+"g": "M",
+"word": false
+},
+"مظهر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"معاد": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"معاذ": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"معاوية": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"معتب": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"معتز": {
+"g": "M",
+"word": false
+},
+"معتصم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"معتضد": {
+"g": "M",
+"word": false
+},
+"معتمر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"معتوق": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"معد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"معروف": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"معز": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"معصوم": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"معطي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"معلوف": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"معلي": {
+"g": "M",
+"word": true
+},
+"معمر": {
+"g": "M",
+"word": false
+},
+"معن": {
+"g": "M",
+"word": true
+},
+"معين": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مغوار": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"مغيث": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مغيرة": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مفتاح": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"مفتي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مفلح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مفيد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مقاتل": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مقار": {
+"g": "M",
+"word": true
+},
+"مقبل": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مقتدر": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مقتدي": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"مقداد": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مقرن": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مقسط": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مكاريوس": {
+"g": "M",
+"word": true
+},
+"مكتوم": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"مكين": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"ملا": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"ملاتيوس": {
+"g": "M",
+"word": true
+},
+"ملهب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ملهم": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"ممدوح": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"مملوك": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"ممو": {
+"g": "M",
+"word": false
+},
+"مناح": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"مناع": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"مناف": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"منال": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"منالاوس": {
+"g": "M",
+"word": true
+},
+"منان": {
+"g": "M",
+"word": false
+},
+"منتصر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"منجد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"منذر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"منصف": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"منصور": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"منظور": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"منعم": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"منقاري": {
+"g": "M",
+"word": false
+},
+"منقذ": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"منهل": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مني": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"منيب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"منير": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"منيرة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"منيرفا": {
+"g": "F",
+"word": false
+},
+"منيع": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"منيف": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مها": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"مهاب": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مهاجر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مهدي": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مهدية": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"مهلهل": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مهمندار": {
+"g": "M",
+"word": false
+},
+"مهنا": {
+"g": "F",
+"word": false
+},
+"مهند": {
+"g": "M",
+"word": false
+},
+"مهني": {
+"g": "M",
+"word": true
+},
+"مهيب": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"مهير": {
+"g": "M",
+"word": false
+},
+"مهيمن": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"مهيوب": {
+"g": "M",
+"word": false
+},
+"مودود": {
+"g": "M",
+"word": false
+},
+"موسع": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"موسي": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"موفق": {
+"g": "M",
+"word": false
+},
+"مولود": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"موهوب": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"مي": {
+"g": "F",
+"word": false
+},
+"مياد": {
+"g": "M",
+"word": false
+},
+"ميادة": {
+"g": "F",
+"word": false
+},
+"ميار": {
+"g": "M",
+"word": false
+},
+"مياس": {
+"g": "M",
+"word": false
+},
+"مياسر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ميثوديوس": {
+"g": "M",
+"word": true
+},
+"ميخائيل": {
+"g": "M",
+"word": false
+},
+"ميراي": {
+"g": "F",
+"word": false
+},
+"ميرتا": {
+"g": "F",
+"word": false
+},
+"ميرزا": {
+"g": "M",
+"word": false
+},
+"ميروت": {
+"g": "F",
+"word": false
+},
+"ميساء": {
+"g": "F",
+"word": false
+},
+"ميسم": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ميسون": {
+"g": "F",
+"word": false
+},
+"ميشال": {
+"g": "U",
+"word": false
+},
+"ميكائيل": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"ميلاد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ميلكا": {
+"g": "F",
+"word": false
+},
+"ميمن": {
+"g": "M",
+"word": true
+},
+"ميمون": {
+"g": "M",
+"word": true,
+"cat": "مفعول"
+},
+"ميمونة": {
+"g": "F",
+"word": true,
+"cat": "مفعول"
+},
+"ميمي": {
+"g": "F",
+"word": false
+},
+"ميناس": {
+"g": "M",
+"word": false
+},
+"نائل": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"نابغ": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"نابغة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"نابودة": {
+"g": "M",
+"word": false
+},
+"ناتانيا": {
+"g": "F",
+"word": false
+},
+"ناجح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ناجد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ناجي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"نادر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ناديا": {
+"g": "F",
+"word": true
+},
+"نادية": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"نادين": {
+"g": "F",
+"word": false
+},
+"نارا": {
+"g": "F",
+"word": false
+},
+"ناشئ": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ناشد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ناشر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ناشي": {
+"g": "M",
+"word": false
+},
+"ناصح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ناصر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ناصف": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ناصيف": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"ناضر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ناطور": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ناظم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ناعسة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"ناعم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"نافح": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"نافع": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"نامق": {
+"g": "M",
+"word": false
+},
+"نامي": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"نانسي": {
+"g": "F",
+"word": false
+},
+"ناهض": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ناهل": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ناهي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"نايف": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"نايفة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"نبال": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"نبراس": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"نبيل": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"نبيلة": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"نبيه": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"نتاشا": {
+"g": "F",
+"word": false
+},
+"نتانيا": {
+"g": "F",
+"word": false
+},
+"نجا": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"نجاة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"نجاتي": {
+"g": "M",
+"word": false
+},
+"نجاد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"نجد": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"نجدة": {
+"g": "M",
+"word": true,
+"cat": "اسم المرة"
+},
+"نجدت": {
+"g": "M",
+"word": false
+},
+"نجلاء": {
+"g": "F",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"نجم": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"نجوان": {
+"g": "M",
+"word": false
+},
+"نجوة": {
+"g": "F",
+"word": true,
+"cat": "اسم المرة"
+},
+"نجود": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"نجوي": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"نجيب": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"نجيح": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"نجيد": {
+"g": "M",
+"word": true
+},
+"نداء": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"ندرة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ندي": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"نديم": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"نذير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"نرجس": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"نرسيس": {
+"g": "M",
+"word": false
+},
+"نرمين": {
+"g": "F",
+"word": false
+},
+"نزار": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"نزهة": {
+"g": "F",
+"word": true,
+"cat": "اسم المرة"
+},
+"نزيه": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"نسرين": {
+"g": "F",
+"word": true
+},
+"نسيب": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"نسيبة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"نسيم": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"نسيمة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"نشات": {
+"g": "M",
+"word": true
+},
+"نشاة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"نشان": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"نشتاه": {
+"g": "M",
+"word": false
+},
+"نشمي": {
+"g": "M",
+"word": false
+},
+"نشوان": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"نشوي": {
+"g": "F",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"نصار": {
+"g": "M",
+"word": true
+},
+"نصر": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"نصرة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"نصرت": {
+"g": "M",
+"word": false
+},
+"نصوح": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"نصير": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"نصيف": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"نضار": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"نضال": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"نضر": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"نضلة": {
+"g": "M",
+"word": true
+},
+"نضير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"نظام": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"نظمي": {
+"g": "M",
+"word": true
+},
+"نظير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"نظيف": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"نعمان": {
+"g": "M",
+"word": false
+},
+"نعمة": {
+"g": "F",
+"word": true,
+"cat": "noun",
+"function": true
+},
+"نعمت": {
+"g": "M",
+"word": true
+},
+"نعوم": {
+"g": "M",
+"word": true
+},
+"نعيم": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"نعيمة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"نغم": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"نفار": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"نفير": {
+"g": "F",
+"word": true,
+"cat": "صيغة"
+},
+"نفيس": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"نقشبندي": {
+"g": "M",
+"word": false
+},
+"نمر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"نمير": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"نميق": {
+"g": "M",
+"word": false
+},
+"نهاد": {
+"g": "M",
+"word": true
+},
+"نهاوند": {
+"g": "F",
+"word": false
+},
+"نهشل": {
+"g": "M",
+"word": false
+},
+"نهلان": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"نهلة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"نهي": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"نهيد": {
+"g": "M",
+"word": true
+},
+"نوار": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"نواس": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"نواف": {
+"g": "M",
+"word": true
+},
+"نوال": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"نوح": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"نور": {
+"g": "U",
+"word": true,
+"cat": "noun"
+},
+"نورا": {
+"g": "F",
+"word": false
+},
+"نوران": {
+"g": "F",
+"word": true
+},
+"نورة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"نورس": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"نوري": {
+"g": "M",
+"word": true,
+"cat": "اسم تفضيل"
+},
+"نوزين": {
+"g": "M",
+"word": false
+},
+"نوف": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"نوفة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"نوفل": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"نون": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"نويرة": {
+"g": "M",
+"word": false
+},
+"نيازي": {
+"g": "M",
+"word": false
+},
+"نيتا": {
+"g": "F",
+"word": false
+},
+"نيسان": {
+"g": "M",
+"word": true,
+"cat": "علم زمن"
+},
+"نيشان": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"نيفادا": {
+"g": "F",
+"word": false
+},
+"نيقولا": {
+"g": "M",
+"word": false
+},
+"نيقولاوس": {
+"g": "M",
+"word": true
+},
+"نينا": {
+"g": "F",
+"word": false
+},
+"هائل": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"هائمة": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"هاجد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"هاجر": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"هادف": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"هادي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"هادية": {
+"g": "F",
+"word": true,
+"cat": "صفة"
+},
+"هاروت": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"هاروتيون": {
+"g": "M",
+"word": false
+},
+"هارون": {
+"g": "M",
+"word": false
+},
+"هاسميك": {
+"g": "F",
+"word": false
+},
+"هاشم": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"هاكوب": {
+"g": "M",
+"word": false
+},
+"هالة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"هانئ": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"هانئة": {
+"g": "F",
+"word": true,
+"cat": "فاعل"
+},
+"هاني": {
+"g": "M",
+"word": false
+},
+"هانية": {
+"g": "F",
+"word": true
+},
+"هبار": {
+"g": "M",
+"word": false
+},
+"هبة": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"هبيرة": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"هجام": {
+"g": "M",
+"word": false
+},
+"هجرس": {
+"g": "M",
+"word": false
+},
+"هجيج": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"هدايا": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"هدي": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"هدير": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"هديل": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"هراس": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"هرثمة": {
+"g": "M",
+"word": false
+},
+"هرمينا": {
+"g": "M",
+"word": true
+},
+"هريرة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"هريم": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"هزاع": {
+"g": "M",
+"word": false
+},
+"هشام": {
+"g": "M",
+"word": true,
+"cat": "اسم عم"
+},
+"هفال": {
+"g": "M",
+"word": false
+},
+"هلا": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"هلال": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"هماس": {
+"g": "M",
+"word": false
+},
+"همام": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"همة": {
+"g": "M",
+"word": true
+},
+"هناء": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"هناد": {
+"g": "F",
+"word": false
+},
+"هنادي": {
+"g": "F",
+"word": false
+},
+"هند": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"هنري": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"هنوف": {
+"g": "F",
+"word": false
+},
+"هنيء": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"هنية": {
+"g": "F",
+"word": true
+},
+"هنيدة": {
+"g": "F",
+"word": true
+},
+"هواري": {
+"g": "M",
+"word": false
+},
+"هواس": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"هواش": {
+"g": "M",
+"word": false
+},
+"هود": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"هوري": {
+"g": "F",
+"word": false
+},
+"هوزان": {
+"g": "M",
+"word": false
+},
+"هوشيار": {
+"g": "M",
+"word": false
+},
+"هوكر": {
+"g": "M",
+"word": false
+},
+"هيام": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"هيثم": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"هيصر": {
+"g": "M",
+"word": false
+},
+"هيفاء": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"هيلا": {
+"g": "F",
+"word": false
+},
+"هيلانة": {
+"g": "F",
+"word": true,
+"cat": "اسم"
+},
+"هيلدا": {
+"g": "F",
+"word": false
+},
+"هيمان": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"وائل": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"واثق": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"واثلة": {
+"g": "M",
+"word": true
+},
+"واجد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"وادع": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"وارتان": {
+"g": "M",
+"word": false
+},
+"وارث": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"وارد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"وارف": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"واسل": {
+"g": "M",
+"word": false
+},
+"واسم": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"واصب": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"واصف": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"واصل": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"واعد": {
+"g": "M",
+"word": true,
+"cat": "صفة"
+},
+"واعظ": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"وافد": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"وافي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"والي": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"وانيس": {
+"g": "M",
+"word": false
+},
+"واهب": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"وثاب": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"وثيل": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"وجدي": {
+"g": "M",
+"word": false
+},
+"وجيد": {
+"g": "M",
+"word": false
+},
+"وجيه": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"وحيد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"وداد": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"ودامون": {
+"g": "M",
+"word": true
+},
+"ودود": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"وديد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"وديع": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"وراق": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ورد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ورشنوفة": {
+"g": "M",
+"word": true
+},
+"وريد": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"وسام": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"وسني": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"وسيل": {
+"g": "M",
+"word": false
+},
+"وسيم": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"وصفي": {
+"g": "M",
+"word": false
+},
+"وضاح": {
+"g": "M",
+"word": false
+},
+"وعد": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"وفاء": {
+"g": "F",
+"word": true,
+"cat": "مصدر"
+},
+"وفائي": {
+"g": "M",
+"word": false
+},
+"وفيق": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"وكيع": {
+"g": "M",
+"word": false
+},
+"وكيل": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"ولاء": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ولهان": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"وليد": {
+"g": "M",
+"word": true,
+"cat": "صيغة"
+},
+"وليف": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"وليم": {
+"g": "M",
+"word": false
+},
+"وميض": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"ونوس": {
+"g": "M",
+"word": false
+},
+"ونيس": {
+"g": "M",
+"word": false
+},
+"وهاب": {
+"g": "M",
+"word": false
+},
+"وهب": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"وهبة": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"وهيب": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"ويس": {
+"g": "M",
+"word": false
+},
+"يارا": {
+"g": "F",
+"word": false
+},
+"يازجي": {
+"g": "M",
+"word": false
+},
+"ياسر": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"ياسمين": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"ياسين": {
+"g": "M",
+"word": false
+},
+"ياقوت": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"ياقوتة": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"يامن": {
+"g": "M",
+"word": true,
+"cat": "فاعل"
+},
+"يحيي": {
+"g": "M",
+"word": true
+},
+"يريفان": {
+"g": "F",
+"word": false
+},
+"يزيد": {
+"g": "M",
+"word": true
+},
+"يسار": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"يسر": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"يسري": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"يعرب": {
+"g": "M",
+"word": true
+},
+"يعسوب": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"يعفور": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"يعقوب": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"يغيا": {
+"g": "M",
+"word": false
+},
+"يقظان": {
+"g": "M",
+"word": true,
+"cat": "صفة مشبهة"
+},
+"يقين": {
+"g": "M",
+"word": true,
+"cat": "مصدر"
+},
+"يكن": {
+"g": "M",
+"word": true,
+"function": true
+},
+"يم": {
+"g": "F",
+"word": true
+},
+"يمام": {
+"g": "M",
+"word": true,
+"cat": "noun"
+},
+"يمان": {
+"g": "M",
+"word": true
+},
+"يمن": {
+"g": "F",
+"word": true,
+"cat": "noun"
+},
+"يمني": {
+"g": "U",
+"word": true,
+"cat": "noun"
+},
+"ينال": {
+"g": "M",
+"word": true
+},
+"يوحنا": {
+"g": "M",
+"word": false
+},
+"يوري": {
+"g": "M",
+"word": true
+},
+"يوريت": {
+"g": "F",
+"word": false
+},
+"يوسف": {
+"g": "M",
+"word": true,
+"cat": "اسم"
+},
+"يولا": {
+"g": "F",
+"word": true
+},
+"يولاند": {
+"g": "F",
+"word": false
+},
+"يونان": {
+"g": "M",
+"word": true
+},
+"يونس": {
+"g": "M",
+"word": false
+}
+}
+}

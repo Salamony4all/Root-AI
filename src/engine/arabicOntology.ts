@@ -23,11 +23,18 @@ export interface CrossRootVerbBridge {
   formalNotation: string;
 }
 
+export interface DisjointPlaceGroup {
+  id: string;
+  name: string;
+  places: string[];
+}
+
 export interface ArabicOntologyPack {
   version: string;
   name: string;
   subsumptions: NominalSubsumptionEdge[];
   verbBridges: CrossRootVerbBridge[];
+  disjointGroups?: DisjointPlaceGroup[];
 }
 
 export interface OntologyJumpTraceItem {
@@ -60,8 +67,16 @@ export interface OntologyImportResult {
  */
 export const DEFAULT_ARABIC_ONTOLOGY: ArabicOntologyPack = {
   version: '1.0.0',
-  name: 'Mīzān Classical Arabic Core Ontology',
-  subsumptions: [
+    name: 'Mīzān Classical Arabic Core Ontology',
+    // v7 commonsense: house parts are mutually exclusive locations
+    disjointGroups: [
+      {
+        id: 'D-1',
+        name: 'house_parts',
+        places: ['مطبخ', 'حمام', 'صالة', 'حديقة', 'بستان', 'شرفة', 'سطح', 'مرآب', 'قبو', 'ممر'],
+      },
+    ],
+    subsumptions: [
     // Human / Agentive hierarchy: طَالِب ⊑ إِنْسَان ⊑ كَائِن
     { id: 'SUB-01', childArabic: 'طَالِب', parentArabic: 'إِنْسَان', childGloss: 'student', parentGloss: 'human' },
     { id: 'SUB-02', childArabic: 'إِنْسَان', parentArabic: 'كَائِن', childGloss: 'human', parentGloss: 'being' },
@@ -117,9 +132,12 @@ export const DEFAULT_ARABIC_ONTOLOGY: ArabicOntologyPack = {
     { id: 'SUB-46', childArabic: 'مَنْطِق', parentArabic: 'عِلْم', childGloss: 'logic', parentGloss: 'science' },
     { id: 'SUB-47', childArabic: 'طَاقَة', parentArabic: 'ظَاهِرَة', childGloss: 'energy', parentGloss: 'phenomenon' },
     { id: 'SUB-48', childArabic: 'جَاذِبِيَّة', parentArabic: 'قُوَّة', childGloss: 'gravity', parentGloss: 'force' },
-    { id: 'SUB-49', childArabic: 'قَلْب', parentArabic: 'عُضْو', childGloss: 'heart', parentGloss: 'organ' },
-    { id: 'SUB-50', childArabic: 'دِمَاغ', parentArabic: 'عُضْو', childGloss: 'brain', parentGloss: 'organ' },
-  ],
+        { id: 'SUB-49', childArabic: 'قَلْب', parentArabic: 'عُضْو', childGloss: 'heart', parentGloss: 'organ' },
+        { id: 'SUB-50', childArabic: 'دِمَاغ', parentArabic: 'عُضْو', childGloss: 'brain', parentGloss: 'organ' },
+        // v7 commonsense partitions: طفل = ولد + بنت (each part is-a the whole)
+        { id: 'PART-1', childArabic: 'ولد', parentArabic: 'طفل', childGloss: 'boy', parentGloss: 'child' },
+        { id: 'PART-2', childArabic: 'بنت', parentArabic: 'طفل', childGloss: 'girl', parentGloss: 'child' },
+      ],
   verbBridges: [
     // Acyclic Cross-Root ENTAILS bridges
     {
@@ -599,7 +617,37 @@ export function checkOntologyOpposition(params: {
   if (params.polarity === 'NEGATIVE') return null;
   const ontology = params.ontology ?? DEFAULT_ARABIC_ONTOLOGY;
   const newSubj = normalizeEntityKey(params.subjectArabic);
-  const newObj = normalizeEntityKey(params.objectArabic);
+    const newObj = normalizeEntityKey(params.objectArabic);
+
+    // v7 commonsense: disjoint places (same entity cannot be in two exclusive locations)
+    if (params.newVerbRoot === 'IN') {
+      const newPlace = newObj;
+      const syntheticBridge: CrossRootVerbBridge = {
+        id: 'DISJOINT-PLACES',
+        kind: 'OPPOSES',
+        fromRoot: 'IN',
+        toRoot: 'IN',
+        name: 'Disjoint places',
+        description: 'The same entity cannot be in two mutually exclusive places at once.',
+        formalNotation: 'placeA ⊥ placeB',
+      };
+      for (const fact of params.existingFacts) {
+        if ((fact.clauseType ?? '') !== 'IN') continue;
+        if (normalizeEntityKey(fact.subject) !== newSubj) continue;
+        for (const group of ontology.disjointGroups ?? []) {
+          const places = group.places.map(normalizeEntityKey);
+          if (places.includes(newPlace) && places.includes(normalizeEntityKey(fact.object))) {
+            return {
+              bridge: syntheticBridge,
+              conflictingFactId: fact.id,
+              conflictingFactSentence: fact.sentence,
+              conflictingFactHash: fact.proofHash,
+              reason: `DISJOINT PLACES HALT (${group.id}): ${params.subjectArabic} cannot be in both ${params.objectArabic} and ${fact.object} at once.`,
+            };
+          }
+        }
+      }
+    }
 
   // Expand a root into itself + all roots it transitively ENTAILS
   const expandEntailedRoots = (startRoot: string): Set<string> => {

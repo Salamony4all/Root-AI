@@ -5,6 +5,9 @@ import {
   DEFAULT_ARABIC_ONTOLOGY,
 } from './engine/arabicOntology';
 import { DEFAULT_LEXICON, LexiconCorpus } from './engine/lexicon';
+import { buildDictionaryEnrichedCorpus } from './engine/dictionary';
+import { validateAndImportBulkRootPack } from './engine/lexiconIndex';
+import { loadV6RomCorpus, selectTurnCorpus } from './engine/rollout';
 import { PipelineRunResult, ProofCache, runVerificationPipeline } from './engine/proof';
 import { VerifiedFact, VerifiedFactStore, WebSotProvenance } from './engine/factStore';
 import {
@@ -50,7 +53,9 @@ export default function App() {
   const [drawerSection, setDrawerSection] = useState<DrawerSection>('tests');
 
   const [activePacks, setActivePacks] = useState<DomainPackId[]>(['general']);
-  const [corpus, setCorpus] = useState<LexiconCorpus>(DEFAULT_LEXICON);
+  const [corpus, setCorpus] = useState<LexiconCorpus>(() =>
+    buildDictionaryEnrichedCorpus(DEFAULT_LEXICON),
+  );
   const [ontology, setOntology] = useState<ArabicOntologyPack>(DEFAULT_ARABIC_ONTOLOGY);
   const [facts, setFacts] = useState<VerifiedFact[]>([]);
   const [rules, setRules] = useState<HornRule[]>(DEFAULT_HORN_RULES);
@@ -67,6 +72,28 @@ export default function App() {
   const cacheRef = useRef<ProofCache>(new ProofCache());
   const factStoreRef = useRef<VerifiedFactStore>(new VerifiedFactStore());
   const corpusRef = useRef<LexiconCorpus>(corpus);
+
+  // Optional noun enrichment: 10k filtered common nouns (safe zone; 20k+ halts everything).
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/data/v6-nouns-10k.pack.json')
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`noun pack ${r.status}`))))
+      .then((pack) => {
+        if (cancelled) return;
+        const res = validateAndImportBulkRootPack(JSON.stringify(pack), corpusRef.current);
+        if (res.valid && res.corpus) {
+          corpusRef.current = res.corpus;
+          setCorpus(res.corpus);
+        }
+      })
+      .catch(() => {
+        /* enrichment is optional; the seed stays active */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const romCorpusPromiseRef = useRef<Promise<LexiconCorpus | null> | null>(null);
   const ontologyRef = useRef<ArabicOntologyPack>(ontology);
   const rulesRef = useRef<HornRule[]>(rules);
   const quantStoreRef = useRef<QuantTemporalStore>(quantStore);
@@ -345,6 +372,13 @@ export default function App() {
     return { valid: true, errors: [] };
   }, []);
 
+  const loadRom = useCallback(() => {
+    if (!romCorpusPromiseRef.current) {
+      romCorpusPromiseRef.current = loadV6RomCorpus();
+    }
+    return romCorpusPromiseRef.current;
+  }, []);
+
   const handleSendChatTurn = useCallback(
     async (
       text: string,
@@ -355,10 +389,19 @@ export default function App() {
         inflatedPdfText?: string;
       }
     ) => {
-      const outcome = await processDialogueTurn({
-        userInput: text,
-        state: discourseStateRef.current,
-        corpus: corpusRef.current,
+      let turnCorpus = corpusRef.current;
+            if (turnCorpus === DEFAULT_LEXICON) {
+              const selected = await selectTurnCorpus(text, turnCorpus, loadRom);
+              if (selected.escalated) {
+                turnCorpus = selected.corpus;
+                corpusRef.current = selected.corpus;
+                setCorpus(selected.corpus);
+              }
+            }
+            const outcome = await processDialogueTurn({
+              userInput: text,
+              state: discourseStateRef.current,
+              corpus: turnCorpus,
         proofCache: cacheRef.current,
         facts: factStoreRef.current.getAll(),
         rules: rulesRef.current,

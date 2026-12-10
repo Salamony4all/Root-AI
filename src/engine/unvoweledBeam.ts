@@ -736,6 +736,30 @@ export function disambiguateUnvoweledSentence(
   }
 
   const best = tiedAtMin[0];
+  // Refuse to restore a definite article with a vowel on its alef (اُلْ/أُلْ).
+  // The pipeline would otherwise commit a surface the verifier rejects.
+  const origWords = normalized.split(/\s+/);
+  const restWords = best.vocalizedSentence.split(/\s+/);
+  const misalignedArticle = restWords.some(
+    (rw, i) => /^[أا][ٌٍُِ]ل/.test(rw) && /^ال/i.test(origWords[i] ?? ''),
+  );
+  if (misalignedArticle) {
+    return {
+      status: 'HALT',
+      originalInput: normalized,
+      wasUnvoweledOrPartial,
+      restoredVocalization: null,
+      winnerVerification: best.verification,
+      tiedReadings: [best],
+      tokenCandidateCounts,
+      totalLatticeSize,
+      evaluatedReadings,
+      prunedAmbiguityCount: Math.max(0, totalLatticeSize - 1),
+      latencyMs,
+      haltReason:
+        'malformed definite-article vocalization (vowel on the article alef) in the unique reading; refusing to guess',
+    };
+  }
   return {
     status: 'DISAMBIGUATED',
     originalInput: normalized,

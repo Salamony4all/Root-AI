@@ -1,5 +1,5 @@
 import { resolveNominalAgreementTarget, resolveVerbAgreementGender } from './arabicOntology';
-import { LexiconCorpus } from './lexicon';
+import { LexiconCorpus, stripDiacritics } from './lexicon';
 import { ClausePhraseParse, parseWithPhraseGrammar, PhraseNode } from './phraseParser';
 import { CandidateTuple, unzipSentence, UnzippedToken } from './unzipper';
 
@@ -73,7 +73,9 @@ export interface VerificationResult {
   /** True when >= 2 valid parses tied at exact minimum Tropical cost (e.g. Maqṣūr identical-gender tie) */
   ambiguityTie?: boolean;
   /** All distinct tied readings when ambiguityTie === true */
-  tiedReadings?: AmbiguityTieReading[];
+    tiedReadings?: AmbiguityTieReading[];
+    /** Set when a tie was resolved by direct evidence in the input (e.g. definiteness), not by a coin flip */
+    disambiguation?: string;
   evaluatedCount: number;
   survivingCount: number;
   minCost: number;
@@ -369,31 +371,76 @@ function rankAndFinalize(
     }
 
     if (uniqueTies.length > 1) {
-      return {
-        sentence: normalized,
-        tokens,
-        clauseType,
-        polarity,
-        status: 'HALT',
-        ambiguityTie: true,
-        tiedReadings: uniqueTies,
-        haltReason: `AMBIGUOUS_TIE: ${uniqueTies.length} distinct readings tied at minimum Tropical cost ${minCost} (${uniqueTies.map((t) => t.label).join(' vs ')}); Mīzān refuses to guess.`,
-        evaluatedCount: parses.length,
-        survivingCount: surviving.length,
-        minCost,
-        parses,
-        winner: null,
-      };
-    }
+          // Evidence-based resolution: if the input's own definiteness marking picks
+          // out exactly one reading (e.g. "الطبيب" vs "طبيب"), use it; otherwise halt.
+          const inputTokens = new Set(
+            normalized
+              .split(/\s+/)
+              .map((t) => stripDiacritics(t.replace(/[؟?!.,،:;()«»"']/g, '')).trim())
+              .filter(Boolean),
+          );
+          const supported = uniqueTies.filter(
+            (t) => inputTokens.has(stripDiacritics(t.subject)) && inputTokens.has(stripDiacritics(t.object)),
+          );
+          if (supported.length === 1) {
+            const key = `${supported[0].order}|${supported[0].verb}|${supported[0].subject}|${supported[0].object}`;
+            const parse = minCostSurvivors.find(
+              (p) => `${p.order}|${p.verb.surface}|${p.subject.surface}|${p.object.surface}` === key,
+            );
+            if (parse) {
+              parse.isWinner = true;
+              return {
+                sentence: normalized,
+                tokens,
+                clauseType: parse.clauseType,
+                polarity,
+                status: 'VERIFIED',
+                disambiguation: 'input definiteness matches this reading',
+                haltReason: null,
+                evaluatedCount: parses.length,
+                survivingCount: surviving.length,
+                minCost,
+                parses,
+                winner: parse,
+              };
+            }
+          }
+          return {
+            sentence: normalized,
+            tokens,
+            clauseType,
+            polarity,
+            status: 'HALT',
+            ambiguityTie: true,
+            tiedReadings: uniqueTies,
+            haltReason: `AMBIGUOUS_TIE: ${uniqueTies.length} distinct readings tied at minimum Tropical cost ${minCost} (${uniqueTies.map((t) => t.label).join(' vs ')}); Mīzān refuses to guess.`,
+            evaluatedCount: parses.length,
+            survivingCount: surviving.length,
+            minCost,
+            parses,
+            winner: null,
+          };
+        }
   }
 
-  const winner = minCostSurvivors[0];
+  let winner = minCostSurvivors[0];
+  // Prefer a real verbal parse over the NP_NAT placeholder when the sentence
+  // can be read both ways (e.g. كتب خالد الدرس: a verbal clause vs a phrase).
+  // The placeholder root "NAT" is not a lexical root.
+  if (winner.clauseType === 'PHRASE' && winner.verb?.root === 'NAT') {
+    // The NP_NAT placeholder is not a lexical root; if a real verbal parse
+    // exists, prefer the cheapest one (the phrase reading is a mis-parse).
+    const verbal = parses
+      .filter((p) => p.clauseType === 'VERBAL' && p.verb?.root && p.verb.root !== 'NAT')
+      .sort((a, b) => a.cost - b.cost)[0];
+    if (verbal) winner = verbal;
+  }
   winner.isWinner = true;
 
   return {
     sentence: normalized,
     tokens,
-    clauseType,
+    clauseType: winner.clauseType,
     polarity,
     status: 'VERIFIED',
     haltReason: null,

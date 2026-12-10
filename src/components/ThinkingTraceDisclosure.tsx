@@ -9,6 +9,7 @@ import {
 import { ArabicCoreThinkingTrace } from '../engine/thinkingTrace';
 import { PhraseNode } from '../engine/phraseParser';
 import { TreeOfWordsView } from './TreeOfWordsView';
+import { HypothesisBoard } from './HypothesisBoard';
 
 interface ThinkingTraceDisclosureProps {
   trace: ArabicCoreThinkingTrace;
@@ -174,15 +175,12 @@ export function ThinkingTraceDisclosure({ trace }: ThinkingTraceDisclosureProps)
                       </span>
                     </div>
                   )}
-                  {trace.unvoweledBeam.tiedReadings &&
-                    trace.unvoweledBeam.tiedReadings.length > 1 && (
-                      <div className="mt-1 flex flex-wrap items-baseline gap-2">
-                        <span className="text-[10px] opacity-80">Tied Readings:</span>
-                        <span dir="rtl" lang="ar" className="font-arabic text-base font-semibold">
-                          {trace.unvoweledBeam.tiedReadings.join('  |  ')}
-                        </span>
-                      </div>
-                    )}
+                  {trace.unvoweledBeam.tiedReadings && trace.unvoweledBeam.tiedReadings.length > 1 && (
+                                      <HypothesisBoard
+                                        readings={trace.unvoweledBeam.tiedReadings}
+                                        caption="Tied readings (hypotheses)"
+                                      />
+                                    )}
                 </div>
               )}
 

@@ -323,6 +323,27 @@ export function TestsKbDrawer({
     });
   };
 
+  const handleLoadV6Rom = async () => {
+    try {
+      const res0 = await fetch('/data/v6-roots.pack.json');
+      if (!res0.ok) throw new Error(`HTTP ${res0.status}`);
+      const res = validateAndImportBulkRootPack(await res0.text(), corpus, ontology);
+      if (!res.valid || !res.corpus || !res.ontology) {
+        setRootPackMessage({ ok: false, text: `ROM rejected: ${res.errors.join(' ')}` });
+        return;
+      }
+      onUpdateCorpus(res.corpus);
+      onUpdateOntology(res.ontology);
+      const idx = getOrBuildLexiconIndex(res.corpus);
+      setRootPackMessage({
+        ok: true,
+        text: `Loaded v6 ROM: +${res.addedRoots} roots (${res.skippedRoots} duplicates). ${idx.indexedRootCount} roots / ${idx.totalIndexedSkeletons.toLocaleString()} skeletons indexed in ${idx.buildMs.toFixed(0)} ms.`,
+      });
+    } catch (err) {
+      setRootPackMessage({ ok: false, text: `ROM load failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  };
+
   const handleResetSeedRoots = () => {
     onUpdateCorpus(DEFAULT_LEXICON);
     onUpdateOntology(DEFAULT_ARABIC_ONTOLOGY);
@@ -1223,8 +1244,16 @@ export function TestsKbDrawer({
                     className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
-                    Load 500-Root Stress Pack
-                  </button>
+                                        Load 500-Root Stress Pack
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleLoadV6Rom()}
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-900 transition-colors hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200 dark:hover:bg-emerald-900/40"
+                                      >
+                                        <Layers className="h-3.5 w-3.5" />
+                                        Load v6 ROM (5,421 roots)
+                                      </button>
                   <button
                     type="button"
                     onClick={handleOpenRootPackImport}

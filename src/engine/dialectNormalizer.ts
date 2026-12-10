@@ -15,6 +15,7 @@
  */
 
 import { stripDiacritics } from './lexicon';
+import { V7_BRIDGE_FUNCTION_WORDS } from './v7DialectBridge.generated';
 
 export type ArabicDialectId =
   | 'msa'
@@ -512,6 +513,19 @@ export function normalizeArabicDialect(rawInput: string): DialectNormalizationRe
       vote(hit.dialect, 1);
       if (hit.hint && !pragmaticHint) pragmaticHint = hit.hint;
       outTokens.push(`${leadP}${hit.msa}${trailP}`);
+      continue;
+    }
+
+    // 4a2. v7 function-word bridge (pronouns/prepositions/particles not in the hand map)
+    const bridgeHit = V7_BRIDGE_FUNCTION_WORDS[bare];
+    if (bridgeHit) {
+      rewrites.push({
+        original: core,
+        normalized: bridgeHit,
+        dialect: 'msa',
+        rule: 'v7 function-word bridge (pronoun/particle/preposition)',
+      });
+      outTokens.push(`${leadP}${bridgeHit}${trailP}`);
       continue;
     }
 

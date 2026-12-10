@@ -174,6 +174,12 @@ export async function runVerificationPipeline(
 
   const start = performance.now();
   const verification = verifySentence(sentence, corpus);
+  // Integrity guard: never commit a vocalization with a malformed definite article
+  // (اُلْ/أِلْ instead of الْ), whatever path produced it.
+  if (/[أا]ُلْ|[أا]ِلْ/.test(verification.sentence ?? '')) {
+    verification.status = 'HALT';
+    verification.haltReason = 'malformed definite-article vocalization (اُلْ/أِلْ)';
+  }
   let certificate: ProofCertificate | null = null;
 
   if (verification.status === 'VERIFIED' && verification.winner) {

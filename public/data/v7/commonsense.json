@@ -1,0 +1,26 @@
+{
+  "schema": "general-reasoning-v5/commonsense/1",
+  "note": "Hand-reviewed commonsense tables (2026-11-06), each used by one guarded rule in v5_decode.py and tested with counter-examples in tests/test_commonsense_rules.py. Nothing here is a fact about a story; each entry is a relation between word meanings.",
+  "disjoint_places": {
+    "note": "One place at a time: a person in one member of a group is in no other member at the same time (the parts of a house exclude one another). Places that can contain each other (a library inside a school, a pharmacy inside a hospital, a city inside a country) are deliberately in no group, so no conclusion is drawn for them.",
+    "house_parts": [
+      "مطبخ",
+      "حمام",
+      "صالة",
+      "حديقة",
+      "بستان",
+      "شرفة",
+      "سطح",
+      "مرآب",
+      "قبو",
+      "ممر"
+    ]
+  },
+  "partitions": {
+    "note": "A class that is exactly the union of its parts, so a count of the whole is the sum of the counts of the parts (children = boys + girls). WordNet has the parts as hyponyms but not that they exhaust the class.",
+    "طفل": [
+      "ولد",
+      "بنت"
+    ]
+  }
+}
