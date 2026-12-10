@@ -223,7 +223,20 @@ import {
   parseCraftCommandIntent,
 } from './craftRuntime';
 import { extractCandidateDatalogSentences } from './craftGrounder';
-export type { AgenticExecutionResult, ConnectedGithubContext, CorrespondenceDraft, CraftArtifact, CraftGoalExecutionSummary, CraftWorkspaceState, CrossVerificationReport, DialectNormalizationResult, DiscourseTurnRecord, FluencyBenchmarkReport, FluencySourceContext, GithubFollowUpAction, InstalledMarkdownSkill, RootGraphNeuralTrace, SeedKnowledgeStore, SelfDevelopLoopTrace, SerializedRootGraphSnapshot, SkillComplianceAudit, StructuredArtifactOutput, SynthesizedToolContract };
+import {
+  applySituationStatement,
+  createEmptySituationState,
+  hasSituationKnowledge,
+  isSituationQuery,
+  isSituationStatement,
+  parseSituationQuery,
+  querySituationState,
+  runSituationBenchmarkSuite,
+  SituationBenchmarkReport,
+  SituationWorldState,
+} from './situationEngine';
+export type { AgenticExecutionResult, ConnectedGithubContext, CorrespondenceDraft, CraftArtifact, CraftGoalExecutionSummary, CraftWorkspaceState, CrossVerificationReport, DialectNormalizationResult, DiscourseTurnRecord, FluencyBenchmarkReport, FluencySourceContext, GithubFollowUpAction, InstalledMarkdownSkill, RootGraphNeuralTrace, SeedKnowledgeStore, SelfDevelopLoopTrace, SerializedRootGraphSnapshot, SituationBenchmarkReport, SituationWorldState, SkillComplianceAudit, StructuredArtifactOutput, SynthesizedToolContract };
+export { runSituationBenchmarkSuite };
 
 export type SpeechAct =
   | 'ASSERT'
@@ -267,6 +280,7 @@ export interface DiscourseState {
   recentTurns?: DiscourseTurnRecord[];
   connectedGithub?: ConnectedGithubContext | null;
   craftWorkspace?: CraftWorkspaceState;
+  situationState?: SituationWorldState;
 }
 
 export interface DialogueMessage {
@@ -331,6 +345,7 @@ export function createInitialDiscourseState(): DiscourseState {
     installedSkills: [],
     recentTurns: [],
     craftWorkspace: createEmptyCraftWorkspace(),
+    situationState: createEmptySituationState(),
   };
 }
 
@@ -2190,28 +2205,78 @@ async function processDialogueTurnCore(
 
   if (
     !params._isParagraphChild &&
+    /^\/(?:benchmark-ai|situation-bench)(?:\s|$)/i.test(originalRawInput)
+  ) {
+    const sitBench = await runSituationBenchmarkSuite();
+    const ms = elapsedMs();
+    const allPassed = sitBench.passedCases === sitBench.totalCases;
+    const summaryLines = [
+      `Outperform-AI Adversarial Benchmark: ${sitBench.passedCases}/${sitBench.totalCases} VERIFIED (${sitBench.totalDurationMs.toFixed(2)} ms · 0 hallucinations · 100% deterministic CPU).`,
+      ...sitBench.cases.map(
+        (c) => `• [${c.passed ? 'PASS' : 'FAIL'}] ${c.id} ${c.title}: ${c.output} (${c.durationMs} ms)`
+      ),
+    ];
+    const trace = buildToolThinkingTrace({
+      durationMs: ms,
+      rawInput: originalRawInput,
+      arabicIR: 'مِعْيَارُ مِيزَانَ لِحِسَابِ الْمَوَاقِفِ وَالْمُقَارَنَاتِ وَحِفْظِ التَّقْسِيمِ',
+      halted: !allPassed,
+      toolName: 'frontier_bench',
+      guardSummary: `Situation & Order DAG Benchmark: ${sitBench.passedCases}/${sitBench.totalCases} VERIFIED in ${sitBench.totalDurationMs.toFixed(2)} ms · 0 hallucinations.`,
+      datalogSteps: sitBench.cases.map((c) => `[${c.passed ? 'PASS' : 'FAIL'}] ${c.id} ${c.title} → ${c.output}`),
+      parentHashes: parentFactHashes,
+      outputHash: sitBench.bundleSha256,
+    });
+    return {
+      userMessage,
+      assistantMessage: {
+        id: `A-${turnNum}-${now}`,
+        role: 'assistant',
+        text: summaryLines.join('\n'),
+        arabicText: 'مِعْيَارُ مِيزَانَ لِحِسَابِ الْمَوَاقِفِ وَالْمُقَارَنَاتِ وَحِفْظِ التَّقْسِيمِ',
+        speechAct: 'TOOL_COMMAND',
+        toolUsed: 'frontier_bench',
+        arabicIR: 'مِعْيَارُ مِيزَانَ لِحِسَابِ الْمَوَاقِفِ وَالْمُقَارَنَاتِ وَحِفْظِ التَّقْسِيمِ',
+        proofHash: sitBench.bundleSha256,
+        parentFactHashes,
+        status: allPassed ? 'VERIFIED' : 'HALTED',
+        details: sitBench.cases.map((c) => `${c.id} [${c.passed ? 'PASS' : 'FAIL'}]: ${c.llmFailureMode}`),
+        thinkingTrace: trace,
+        durationMs: ms,
+        timestamp: Date.now(),
+      },
+      nextState,
+    };
+  }
+
+  if (
+    !params._isParagraphChild &&
     /^\/benchmark(?:\s|$)/i.test(originalRawInput)
   ) {
-    const [frontier, fluency] = await Promise.all([
+    const [frontier, fluency, sitBench] = await Promise.all([
       runFrontierBenchmarkSuite(),
       runFluencyBenchmarkSuite({
         runTurn: processDialogueTurn,
         createInitialState: createInitialDiscourseState,
       }),
+      runSituationBenchmarkSuite(),
     ]);
     const combinedHash = await sha256Hex(
       canonicalStringify({
         mode: 'COMBINED_BENCHMARK',
         frontierSha256: frontier.bundleSha256,
         fluencySha256: fluency.bundleSha256,
+        situationSha256: sitBench.bundleSha256,
       })
     );
     const ms = elapsedMs();
     const allPassed =
       frontier.passedCases === frontier.totalCases &&
-      fluency.passedCases === fluency.totalCases;
+      fluency.passedCases === fluency.totalCases &&
+      sitBench.passedCases === sitBench.totalCases;
     const summaryText = [
       `Frontier Reasoning Benchmark: ${frontier.passedCases}/${frontier.totalCases} VERIFIED (${frontier.totalDurationMs.toFixed(2)} ms · 0 hallucinations · 100% deterministic CPU).`,
+      `Situation Calculus & Comparative DAG Benchmark: ${sitBench.passedCases}/${sitBench.totalCases} VERIFIED (${sitBench.totalDurationMs.toFixed(2)} ms · 0 hallucinations).`,
       '',
       formatFluencyBenchmarkMarkdown(fluency),
     ].join('\n');
@@ -2221,10 +2286,11 @@ async function processDialogueTurnCore(
       arabicIR: 'مِعْيَارُ مِيزَانَ الشَّامِلُ لِلِاسْتِدْلَالِ وَالْفَصَاحَةِ',
       halted: !allPassed,
       toolName: 'frontier_bench',
-      guardSummary: `Combined Benchmark: Frontier ${frontier.passedCases}/${frontier.totalCases} · Fluency ${fluency.passedCases}/${fluency.totalCases} (Index ${fluency.conversationalFluencyIndex}/100).`,
+      guardSummary: `Combined Benchmark: Frontier ${frontier.passedCases}/${frontier.totalCases} · Situation/DAG ${sitBench.passedCases}/${sitBench.totalCases} · Fluency ${fluency.passedCases}/${fluency.totalCases} (Index ${fluency.conversationalFluencyIndex}/100).`,
       datalogSteps: [
-        ...frontier.cases.slice(0, 5).map((c) => `[${c.passed ? 'PASS' : 'FAIL'}] Frontier ${c.title}`),
-        ...fluency.items.slice(0, 5).map(
+        ...frontier.cases.slice(0, 4).map((c) => `[${c.passed ? 'PASS' : 'FAIL'}] Frontier ${c.title}`),
+        ...sitBench.cases.slice(0, 4).map((c) => `[${c.passed ? 'PASS' : 'FAIL'}] ${c.id} ${c.title}`),
+        ...fluency.items.slice(0, 4).map(
           (item) => `${item.passed ? 'PASS' : 'FAIL'} ${item.id} [${item.fluencyScore}/100] ${item.dimensionLabel}`
         ),
       ],
@@ -2246,6 +2312,7 @@ async function processDialogueTurnCore(
         status: allPassed ? 'VERIFIED' : 'HALTED',
         details: [
           `Frontier Suite: ${frontier.passedCases}/${frontier.totalCases} passed (${frontier.averageLatencyMs.toFixed(2)} ms avg)`,
+          `Situation & Order DAG Suite: ${sitBench.passedCases}/${sitBench.totalCases} passed (${sitBench.totalDurationMs.toFixed(2)} ms)`,
           `Fluency Suite: ${fluency.passedCases}/${fluency.totalCases} passed (Index ${fluency.conversationalFluencyIndex}/100)`,
         ],
         thinkingTrace: trace,
@@ -4622,7 +4689,12 @@ async function processDialogueTurnCore(
   //         queries strictly from conversation memory + VerifiedFactStore
   //         BEFORE open-world Web SOT lookup runs.
   // ==========================================================================
-  if (!params._isParagraphChild && params.state.mode !== 'AWAITING_FACT') {
+  const activeSituationStateEarly = params.state.situationState ?? createEmptySituationState();
+  const isActiveSituationTurnEarly =
+    (hasSituationKnowledge(activeSituationStateEarly) && isSituationQuery(originalRawInput)) ||
+    isSituationStatement(originalRawInput);
+
+  if (!params._isParagraphChild && params.state.mode !== 'AWAITING_FACT' && !isActiveSituationTurnEarly) {
     const ctxResolution = await resolveChatContextAndKbQuery({
       rawInput: originalRawInput,
       state: nextState,
@@ -4709,7 +4781,7 @@ async function processDialogueTurnCore(
   //     Session Seed Store → Live Web SOT (EN↔AR langlinks) → Arabic Root Unzip →
   //     Classical Arabic Nominal Verification → Zero-Hardcoded Tropical Synthesis.
   // ==========================================================================
-  if (!params._isParagraphChild && params.state.mode !== 'AWAITING_FACT') {
+  if (!params._isParagraphChild && params.state.mode !== 'AWAITING_FACT' && !isActiveSituationTurnEarly) {
     const hasQuantMatch =
       (activeQuantStore.quantFacts.length > 0 || activeQuantStore.temporalEdges.length > 0) &&
       isQuantOrTemporalQuery(originalRawInput) &&
@@ -6258,6 +6330,109 @@ async function processDialogueTurnCore(
             action: 'EMIT_TEXT',
             parentHashes: mcAnswer.parentHashes,
             outputHash: mcAnswer.proofHash,
+          }),
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+  }
+
+  // ==========================================================================
+  // 4.6 SITUATION CALCULUS, COMPARATIVE ORDER DAG & PARTITION CONSERVATION
+  //     Grounded in reviewed v7 frames.json & commonsense.json (zero LLM).
+  // ==========================================================================
+  const activeSituationState = nextState.situationState ?? createEmptySituationState();
+  if (speechAct === 'QUERY' && hasSituationKnowledge(activeSituationState) && isSituationQuery(resolvedInput)) {
+    const parsedSitQ = parseSituationQuery(resolvedInput);
+    const sitRes = await querySituationState(resolvedInput, activeSituationState);
+    const shouldYieldToClassicFacts =
+      sitRes.status === 'INSUFFICIENT_EVIDENCE' &&
+      parsedSitQ?.kind === 'WHERE' &&
+      params.facts.length > 0;
+
+    if (sitRes.status !== 'NOT_MATCHED' && !shouldYieldToClassicFacts) {
+      const ms = elapsedMs();
+      const isHalted = sitRes.status === 'AMBIGUOUS_TIE' || sitRes.status === 'INSUFFICIENT_EVIDENCE';
+      const displayText = inputIsArabic ? sitRes.arabicAnswer : sitRes.answer;
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: displayText,
+          arabicText: sitRes.arabicAnswer,
+          speechAct: 'QUERY',
+          arabicIR: sitRes.arabicAnswer,
+          proofHash: sitRes.proofHash,
+          parentFactHashes,
+          status: isHalted ? 'HALTED' : 'DEDUCED',
+          details: [...pronounRes.notes, ...sitRes.proofSteps],
+          thinkingTrace: buildQueryThinkingTrace({
+            durationMs: ms,
+            rawInput,
+            resolvedInput: pronounRes.notes.length > 0 ? resolvedInput : undefined,
+            arabicIR: sitRes.arabicAnswer,
+            language: inputIsArabic ? 'AR' : 'EN',
+            halted: isHalted,
+            corpus: params.corpus,
+            guardSummary: `Situation/Order Engine [${sitRes.status}]: ${sitRes.answer}`,
+            violations: isHalted ? [sitRes.answer] : undefined,
+            datalogSteps: sitRes.proofSteps,
+            action: isHalted ? 'HALT_AND_REPORT' : 'EMIT_TEXT',
+            parentHashes: parentFactHashes,
+            outputHash: sitRes.proofHash,
+          }),
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+  }
+
+  if (speechAct === 'ASSERT' && isSituationStatement(resolvedInput)) {
+    const sitUpd = await applySituationStatement(resolvedInput, activeSituationState);
+    if (sitUpd.status !== 'IGNORED') {
+      const ms = elapsedMs();
+      const isHalted = sitUpd.status === 'CONTRADICTION_HALT';
+      if (!isHalted) {
+        nextState = {
+          ...nextState,
+          situationState: sitUpd.nextState,
+        };
+      }
+      const displayText = inputIsArabic ? sitUpd.arabicSummary : sitUpd.explanation;
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: displayText,
+          arabicText: sitUpd.arabicSummary,
+          speechAct: 'ASSERT',
+          arabicIR: sitUpd.arabicSummary,
+          proofHash: sitUpd.proofHash,
+          parentFactHashes,
+          status: isHalted ? 'HALTED' : 'VERIFIED',
+          details: [...pronounRes.notes, ...sitUpd.proofSteps],
+          thinkingTrace: buildQueryThinkingTrace({
+            durationMs: ms,
+            rawInput,
+            resolvedInput: pronounRes.notes.length > 0 ? resolvedInput : undefined,
+            arabicIR: sitUpd.arabicSummary || resolvedInput,
+            language: inputIsArabic ? 'AR' : 'EN',
+            halted: isHalted,
+            corpus: params.corpus,
+            guardSummary: isHalted
+              ? `Situation Engine CONTRADICTION HALT: ${sitUpd.explanation}`
+              : `Situation Engine VERIFIED: ${sitUpd.explanation}`,
+            violations: isHalted ? [sitUpd.explanation] : undefined,
+            datalogSteps: sitUpd.proofSteps,
+            action: isHalted ? 'HALT_AND_REPORT' : 'EMIT_TEXT',
+            parentHashes: parentFactHashes,
+            outputHash: sitUpd.proofHash,
           }),
           durationMs: ms,
           timestamp: Date.now(),

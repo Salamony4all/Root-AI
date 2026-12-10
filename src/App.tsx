@@ -372,9 +372,9 @@ export default function App() {
     return { valid: true, errors: [] };
   }, []);
 
-  const loadRom = useCallback(() => {
+  const loadRom = useCallback((base: LexiconCorpus) => {
     if (!romCorpusPromiseRef.current) {
-      romCorpusPromiseRef.current = loadV6RomCorpus();
+      romCorpusPromiseRef.current = loadV6RomCorpus(base);
     }
     return romCorpusPromiseRef.current;
   }, []);
@@ -390,14 +390,14 @@ export default function App() {
       }
     ) => {
       let turnCorpus = corpusRef.current;
-            if (turnCorpus === DEFAULT_LEXICON) {
-              const selected = await selectTurnCorpus(text, turnCorpus, loadRom);
-              if (selected.escalated) {
-                turnCorpus = selected.corpus;
-                corpusRef.current = selected.corpus;
-                setCorpus(selected.corpus);
-              }
-            }
+      if (turnCorpus.roots.length <= DEFAULT_LEXICON.roots.length) {
+        const selected = await selectTurnCorpus(text, turnCorpus, () => loadRom(turnCorpus));
+        if (selected.escalated) {
+          turnCorpus = selected.corpus;
+          corpusRef.current = selected.corpus;
+          setCorpus(selected.corpus);
+        }
+      }
             const outcome = await processDialogueTurn({
               userInput: text,
               state: discourseStateRef.current,

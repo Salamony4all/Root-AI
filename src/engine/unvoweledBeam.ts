@@ -63,6 +63,7 @@ const SHORT_VOWELS = new Set(['\u064E', '\u064F', '\u0650', '\u0652', '\u064B', 
 
 interface CharDiacSlot {
   letter: string;
+  rawLetter: string;
   vowel: string | null;
   shadda: boolean;
 }
@@ -83,6 +84,7 @@ function toCharDiacSlots(word: string): CharDiacSlot[] {
     }
     slots.push({
       letter: ch.replace(/[أإآٱ]/g, 'ا'),
+      rawLetter: ch,
       vowel: null,
       shadda: false,
     });
@@ -90,21 +92,64 @@ function toCharDiacSlots(word: string): CharDiacSlot[] {
   return slots;
 }
 
+const SUN_LETTERS = new Set([
+  'ت', 'ث', 'د', 'ذ', 'ر', 'ز', 'س', 'ش', 'ص', 'ض', 'ط', 'ظ', 'ل', 'ن',
+]);
+
+function applyDefiniteArticle(stem: string): string {
+  if (stem.startsWith('ال')) return stem;
+  const firstChar = stem[0];
+  if (firstChar && SUN_LETTERS.has(firstChar)) {
+    return stem[1] === '\u0651' ? `ال${stem}` : `ال${firstChar}\u0651${stem.slice(1)}`;
+  }
+  return `الْ${stem}`;
+}
+
+function isIndefiniteAccusativeAlifExtension(
+  c: BeamTokenCandidate,
+  rawSkeleton: string
+): boolean {
+  if (c.pos !== 'N' || c.definite || c.case !== 'Acc' || c.isConstructBare) {
+    return false;
+  }
+  if (!/(?:\u064Bا|ا\u064B)$/.test(c.surface)) {
+    return false;
+  }
+  return normalizeSkeleton(c.surface) === `${rawSkeleton}ا`;
+}
+
 /**
  * Enforces user-supplied diacritics as HARD constraints:
  * Any short vowel, tanwīn, or shadda explicitly typed by the user must match
  * the candidate vocalized surface at that exact character position.
+ * Optionally permits trailing orthographic Alif tanwīn (ـًا) for unvoweled
+ * indefinite masculine accusative nouns (e.g. درس -> دَرْسًا).
  */
 export function isCompatibleWithUserDiacritics(
   candidateSurface: string,
-  userRawToken: string
+  userRawToken: string,
+  allowTrailingAccAlif = false
 ): boolean {
   const candSlots = toCharDiacSlots(candidateSurface);
   const userSlots = toCharDiacSlots(userRawToken);
-  if (candSlots.length !== userSlots.length) return false;
+  if (candSlots.length !== userSlots.length) {
+    const lastCand = candSlots[candSlots.length - 1];
+    const prevCand = candSlots[candSlots.length - 2];
+    const isAccAlifExt =
+      allowTrailingAccAlif &&
+      candSlots.length === userSlots.length + 1 &&
+      lastCand?.letter === 'ا' &&
+      (lastCand.vowel === '\u064B' || prevCand?.vowel === '\u064B');
+    if (!isAccAlifExt) return false;
+    const userLast = userSlots[userSlots.length - 1];
+    if (userLast?.vowel && userLast.vowel !== '\u064B') return false;
+  }
 
   for (let i = 0; i < userSlots.length; i++) {
     if (candSlots[i].letter !== userSlots[i].letter) return false;
+    // Asymmetric hamza preservation: if user explicitly wrote أ / إ / آ (e.g. قرأ),
+    // reject bare-alif homographs (e.g. قَرَا / قَرَّا) while still allowing bare ا -> أ/إ/آ.
+    if (/[أإآ]/.test(userSlots[i].rawLetter) && candSlots[i].rawLetter === 'ا') return false;
     if (userSlots[i].shadda && !candSlots[i].shadda) return false;
     if (userSlots[i].vowel && candSlots[i].vowel && userSlots[i].vowel !== candSlots[i].vowel) {
       return false;
@@ -244,11 +289,17 @@ export function generateTokenVocalizations(
   const seenSurface = new Map<string, BeamTokenCandidate>();
 
   const pushCand = (c: BeamTokenCandidate) => {
-    if (normalizeSkeleton(c.surface) !== rawSkeleton) return;
-    if (!isCompatibleWithUserDiacritics(c.surface, clean)) return;
-    const prev = seenSurface.get(c.surface);
-    if (!prev || c.morphCost < prev.morphCost) {
-      seenSurface.set(c.surface, c);
+    const canonicalSurface = c.surface.replace(/\u0651([\u064B-\u0650\u0652])/g, '$1\u0651');
+    const normalizedCand =
+      canonicalSurface === c.surface ? c : { ...c, surface: canonicalSurface };
+    const exactSkeleton = normalizeSkeleton(normalizedCand.surface) === rawSkeleton;
+    const accAlifExt =
+      !exactSkeleton && isIndefiniteAccusativeAlifExtension(normalizedCand, rawSkeleton);
+    if (!exactSkeleton && !accAlifExt) return;
+    if (!isCompatibleWithUserDiacritics(normalizedCand.surface, clean, accAlifExt)) return;
+    const prev = seenSurface.get(normalizedCand.surface);
+    if (!prev || normalizedCand.morphCost < prev.morphCost) {
+      seenSurface.set(normalizedCand.surface, normalizedCand);
     }
   };
 
@@ -301,7 +352,11 @@ export function generateTokenVocalizations(
         morphCost: 0,
       });
     } else if (pn.category === 'common') {
+      // Unvoweled or shadda-only bulk-pack nouns (e.g. v6-nouns-10k: خالد, كتّاب) act as
+      // fallback (+0.25) so fully vocalized FST/dictionary realizations strictly win.
+      const commonMorphCost = /[\u064E-\u0650\u0652]/.test(pn.surface) ? 0 : 0.25;
       if (hasAl) {
+        const defStem = applyDefiniteArticle(pn.surface);
         const forms: Array<{ v: string; c: GrammaticalCase }> = [
           { v: 'ُ', c: 'Nom' },
           { v: 'َ', c: 'Acc' },
@@ -309,7 +364,7 @@ export function generateTokenVocalizations(
         ];
         for (const f of forms) {
           pushCand({
-            surface: `الْ${pn.surface}${f.v}`,
+            surface: `${defStem}${f.v}`,
             pos: 'N',
             case: f.c,
             gender: pn.gender,
@@ -317,13 +372,17 @@ export function generateTokenVocalizations(
             definite: true,
             root: pn.root ?? 'NON-DERIVED',
             pattern: 'COMMON_NOUN',
-            morphCost: 0,
+            morphCost: commonMorphCost,
             isHuman: pn.surface === 'إِنْسَان',
           });
         }
       } else {
+        const bareEnd = stripDiacritics(pn.surface);
+        const accEnding =
+          bareEnd.endsWith('ة') || bareEnd.endsWith('ء') || bareEnd.endsWith('ى') ? 'ً' : 'ًا';
         const forms: Array<{ v: string; c: GrammaticalCase }> = [
           { v: 'ٌ', c: 'Nom' },
+          { v: accEnding, c: 'Acc' },
           { v: 'ٍ', c: 'Gen' },
         ];
         for (const f of forms) {
@@ -336,7 +395,7 @@ export function generateTokenVocalizations(
             definite: false,
             root: pn.root ?? 'NON-DERIVED',
             pattern: 'COMMON_NOUN',
-            morphCost: 0,
+            morphCost: commonMorphCost,
             isHuman: pn.surface === 'إِنْسَان',
           });
         }
@@ -357,10 +416,16 @@ export function generateTokenVocalizations(
       a.slot.startsWith('past_passive') || a.slot.startsWith('present_passive');
     const isDerivedPassiveParticiple = a.slot === 'passive_participle' && a.form !== 'I';
     const isDerivedForm = a.form !== 'I';
+    // When the user did not type a shadda, geminated broken plural فُعَّال (e.g. كُتَّاب)
+    // carries a slight markedness cost (+0.05) relative to non-geminated attested singulars
+    // (e.g. كِتَاب), while still beating unattested homographs (+0.15, e.g. طُلَّاب vs طِلَاب).
+    const unwrittenGeminateBrokenPlural =
+      !clean.includes('\u0651') && a.slot === 'broken_plural' && a.pattern === 'فُعَّال';
     const baseMorphCost =
       (isPassiveVerb ? 3.0 : 0) +
       (isDerivedPassiveParticiple ? 0.35 : 0) +
       (isDerivedForm ? 0.25 : 0) +
+      (unwrittenGeminateBrokenPlural ? 0.05 : 0) +
       (a.clitics.proclitics.filter((p) => p.kind !== 'DEF').length * 0.2) +
       (enclitic ? 0.15 : 0);
 
@@ -389,6 +454,15 @@ export function generateTokenVocalizations(
         corpus,
       });
 
+      const isAttestedDerivedNominal =
+        a.features.pos === 'N' &&
+        isDerivedForm &&
+        !isDerivedPassiveParticiple &&
+        getSubsumptionChain(gen.surface, ontology).length > 0;
+      const effectiveBaseMorphCost = isAttestedDerivedNominal
+        ? Math.max(0, baseMorphCost - 0.25)
+        : baseMorphCost;
+
       pushCand({
         surface: gen.surface,
         pos: a.features.pos,
@@ -398,7 +472,7 @@ export function generateTokenVocalizations(
         definite: Boolean(a.features.definite),
         root: a.root,
         pattern: a.pattern,
-        morphCost: Number(baseMorphCost.toFixed(2)),
+        morphCost: Number(effectiveBaseMorphCost.toFixed(2)),
         ...(a.features.isBrokenPlural ? { isBrokenPlural: true } : {}),
         ...(typeof a.features.isHuman === 'boolean' ? { isHuman: a.features.isHuman } : {}),
       });
@@ -662,6 +736,24 @@ export function disambiguateUnvoweledSentence(
 
     const ver = verifySentence(vocalizedSentence, corpus);
     if (ver.status === 'VERIFIED' && ver.winner) {
+      // Guard against unvoweled VOS animacy-inversion hallucinations (e.g. كتبت الطالب الدرس ->
+      // كَتَبَتْ الطَّالِبَ الدُّرُسُ "the lessons wrote the student") where an inanimate broken plural
+      // is fabricated as a feminine-agreeing VOS agent over a human patient to rescue a gender mismatch.
+      if (
+        wasUnvoweledOrPartial &&
+        (ver.winner.order === 'VOS' || ver.winner.order === 'NEG_VOS') &&
+        ver.winner.subject.isBrokenPlural &&
+        ver.winner.subject.isHuman === false
+      ) {
+        const objIsHuman =
+          ver.winner.object.isHuman === true ||
+          ver.winner.object.role === 'agent' ||
+          getSubsumptionChain(ver.winner.object.surface, ontology).includes('إِنْسَان');
+        if (objIsHuman) {
+          continue;
+        }
+      }
+
       const morphSum = combo.reduce((sum, c) => sum + c.morphCost, 0);
       // Allow bare-construct Iḍāfah (`عِلْمُ الطَّالِبِ`) to tie cleanly with active VSO (`عَلِمَ الطَّالِبُ`)
       const effectiveMorph =
@@ -714,9 +806,22 @@ export function disambiguateUnvoweledSentence(
     };
   }
 
-  survivors.sort((a, b) => a.totalCost - b.totalCost);
-  const minCost = survivors[0].totalCost;
-  const tiedAtMin = survivors.filter((s) => Math.abs(s.totalCost - minCost) < 0.001);
+  // Filter out readings with a malformed definite article (اُلْ/أِلْ on an الـ word)
+  // whenever at least one clean reading survived (e.g. الْمَاءَ vs bogus اُلَمَاءَ).
+  // If ONLY malformed readings survived, keep them so the integrity HALT fires explicitly below.
+  const origWords = normalized.split(/\s+/);
+  const hasMalformedArticle = (sent: string): boolean => {
+    const restWords = sent.split(/\s+/);
+    return restWords.some(
+      (rw, i) => /^[أا][ٌٍُِ]ل/.test(rw) && /^ال/i.test(origWords[i] ?? ''),
+    );
+  };
+  const cleanSurvivors = survivors.filter((s) => !hasMalformedArticle(s.vocalizedSentence));
+  const pool = cleanSurvivors.length > 0 ? cleanSurvivors : survivors;
+
+  pool.sort((a, b) => a.totalCost - b.totalCost);
+  const minCost = pool[0].totalCost;
+  const tiedAtMin = pool.filter((s) => Math.abs(s.totalCost - minCost) < 0.001);
 
   if (tiedAtMin.length > 1) {
     return {
@@ -738,12 +843,7 @@ export function disambiguateUnvoweledSentence(
   const best = tiedAtMin[0];
   // Refuse to restore a definite article with a vowel on its alef (اُلْ/أُلْ).
   // The pipeline would otherwise commit a surface the verifier rejects.
-  const origWords = normalized.split(/\s+/);
-  const restWords = best.vocalizedSentence.split(/\s+/);
-  const misalignedArticle = restWords.some(
-    (rw, i) => /^[أا][ٌٍُِ]ل/.test(rw) && /^ال/i.test(origWords[i] ?? ''),
-  );
-  if (misalignedArticle) {
+  if (hasMalformedArticle(best.vocalizedSentence)) {
     return {
       status: 'HALT',
       originalInput: normalized,

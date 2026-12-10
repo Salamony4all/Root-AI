@@ -274,7 +274,8 @@ const PROTECTED_AN_STEMS = new Set(['انسان', 'عمان', 'سلطان', 'ب�
 const SHORT_VOWELS_ONT = new Set(['\u064E', '\u064F', '\u0650', '\u0652', '\u064B', '\u064C', '\u064D']);
 
 function normalizeBareNominal(surface: string): string {
-  const base = stripDiacritics(surface)
+  const withoutAccAlif = surface.trim().replace(/(?:\u064Bا|ا\u064B)$/, '');
+  const base = stripDiacritics(withoutAccAlif)
     .replace(/[أإآٱ]/g, 'ا')
     .replace(/^ال/, '')
     .trim();
@@ -292,7 +293,8 @@ function normalizeBareNominal(surface: string): string {
 function isVocalizedStemCompatible(surface: string, conceptArabic: string): boolean {
   const extractSlots = (word: string) => {
     // Strip leading definite article الـ (with optional sukun/sun-letter shadda handled below)
-    let cleaned = word.trim();
+    // and trailing accusative tanwīn orthographic alif (ـًا / اً)
+    let cleaned = word.trim().replace(/(?:\u064Bا|ا\u064B)$/, '');
     const hadAl = stripDiacritics(cleaned).startsWith('ال') && stripDiacritics(cleaned).length >= 4;
     if (hadAl) {
       // Remove first two base letters (ا and ل) plus their attached diacritics

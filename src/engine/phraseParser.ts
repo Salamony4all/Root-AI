@@ -275,12 +275,12 @@ export function buildPhraseChart(tokens: UnzippedToken[]): {
           for (const right of rightNPs) {
             // 1. IḌĀFAH (الإضافة): left (المضاف) + right (المضاف إليه)
             // Strict guards:
-            //   - left must be a simple noun (not already modified by Na't)
+            //   - left must be a simple noun (not already modified by Na't) with explicit/taqdīrī case
             //   - left must NOT have الـ (definite === false) and NOT have possessive enclitic
             //   - left must NOT have tanwīn (hasTanwin === false)
             //   - right MUST be strictly Genitive (case === 'Gen')
             //   - Resulting NP inherits definiteness from right, and case/gender/number from left!
-            if (left.kind === 'NP_SIMPLE' && right.case === 'Gen') {
+            if (left.kind === 'NP_SIMPLE' && left.case !== 'None' && right.case === 'Gen') {
               const leftHasAl = left.definite || Boolean(left.head.clitics?.hasDefiniteArticle);
               const leftHasEnclitic = Boolean(left.head.clitics?.enclitic);
               if (leftHasAl) {
@@ -318,19 +318,27 @@ export function buildPhraseChart(tokens: UnzippedToken[]): {
               }
             }
 
-            // 2. NAʿT / ADJECTIVE (النعت): 4-way agreement (case, humanness-adjusted gender & number, definiteness)
+            // 2. NAʿT / ADJECTIVE (النعت): 4-way agreement (explicit/taqdīrī case, humanness-adjusted gender & number, definiteness)
             if (right.kind === 'NP_SIMPLE') {
               const natTarget = resolveNominalAgreementTarget(left);
-              const caseMatch = left.case === right.case;
+              const hasValidCase = left.case !== 'None' && right.case !== 'None';
+              const caseMatch = hasValidCase && left.case === right.case;
               const genderMatch = natTarget.expectedGender === right.gender;
               const numberMatch = natTarget.expectedNumber === right.number;
               const defMatch = left.definite === right.definite;
 
               if (caseMatch && genderMatch && numberMatch && defMatch) {
-                // Guard against treating two proper nouns as Na't (e.g. مُوسَى عِيسَى)
+                // Guard against non-adjectival Naʿt modifiers: two proper nouns (e.g. مُوسَى عِيسَى),
+                // locations, and Form I verbal nouns/maṣdars (e.g. الدَّرْسُ modifying الطَّبِيبُ in double-Nom clauses),
+                // while preserving Badal apposition (e.g. الطَّالِبُ مُوسَى).
                 const bothProper =
                   left.head.role === 'proper_noun' && right.head.role === 'proper_noun';
-                if (!bothProper) {
+                const invalidNatModifier =
+                  bothProper ||
+                  right.head.role === 'location' ||
+                  right.head.role === 'action' ||
+                  right.head.pattern === 'فَعْل';
+                if (!invalidNatModifier) {
                   addNP(i, j, {
                     kind: 'NP_NAT',
                     surface: joinSurfaces(tokens, i, j),
@@ -352,7 +360,7 @@ export function buildPhraseChart(tokens: UnzippedToken[]): {
                     children: [left, right],
                   });
                 }
-              } else if (defMatch && (caseMatch || genderMatch || numberMatch)) {
+              } else if (hasValidCase && defMatch && (caseMatch || genderMatch || numberMatch)) {
                 // Record near-miss adjective disagreement for crisp HALT diagnostics
                 const diffs: string[] = [];
                 if (!caseMatch) diffs.push(`case ${left.case}≠${right.case}`);

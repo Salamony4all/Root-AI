@@ -424,14 +424,11 @@ function rankAndFinalize(
   }
 
   let winner = minCostSurvivors[0];
-  // Prefer a real verbal parse over the NP_NAT placeholder when the sentence
-  // can be read both ways (e.g. كتب خالد الدرس: a verbal clause vs a phrase).
-  // The placeholder root "NAT" is not a lexical root.
+  // Prefer a VALID real verbal parse over an NP_NAT phrase placeholder when both survive
+  // with finite cost; NEVER promote an invalid (cost = Infinity) verbal parse to VERIFIED.
   if (winner.clauseType === 'PHRASE' && winner.verb?.root === 'NAT') {
-    // The NP_NAT placeholder is not a lexical root; if a real verbal parse
-    // exists, prefer the cheapest one (the phrase reading is a mis-parse).
     const verbal = parses
-      .filter((p) => p.clauseType === 'VERBAL' && p.verb?.root && p.verb.root !== 'NAT')
+      .filter((p) => p.valid && Number.isFinite(p.cost) && p.clauseType === 'VERBAL' && p.verb?.root && p.verb.root !== 'NAT')
       .sort((a, b) => a.cost - b.cost)[0];
     if (verbal) winner = verbal;
   }
