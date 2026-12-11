@@ -487,6 +487,16 @@ export const BILINGUAL_DICTIONARY_ENTRIES: DictionaryRichEntry[] = [
   { id: 'd-sayyara', root: 'س-ي-ر', arabicSurface: 'سَيَّارَةٌ', arabicPlural: 'سَيَّارَاتٌ', pos: 'N', englishGlosses: ['car', 'automobile', 'vehicle'], domain: 'everyday', exampleArabic: 'تَنَظَّفَتِ السَّيَّارَةُ', exampleEnglish: 'The car became clean.' },
   { id: 'd-miftah', root: 'ف-ت-ح', arabicSurface: 'مِفْتَاحٌ', arabicPlural: 'مَفَاتِيحُ', pos: 'N', englishGlosses: ['key'], domain: 'everyday', exampleArabic: 'أَخَذَ مُوسَى الْمِفْتَاحَ', exampleEnglish: 'Musa took the key.' },
   { id: 'd-khabar', root: 'خ-ب-ر', arabicSurface: 'خَبَرٌ', arabicPlural: 'أَخْبَارٌ', pos: 'N', englishGlosses: ['news', 'report', 'information'], domain: 'everyday', exampleArabic: 'اِسْتَعْلَمَ زَيْدٌ الْخَبَرَ', exampleEnglish: 'Zayd inquired about the news.' },
+  { id: 'd-masdar', root: 'ص-د-ر', arabicSurface: 'مَصْدَرٌ', arabicPlural: 'مَصَادِرُ', pos: 'N', englishGlosses: ['source', 'origin', 'wellspring'], domain: 'core', exampleArabic: 'الْمَاءُ مَصْدَرُ الْحَيَاةِ', exampleEnglish: 'Water is the source of life.' },
+  { id: 'd-asas', root: 'أ-س-س', arabicSurface: 'أَسَاسٌ', arabicPlural: 'أُسُسٌ', pos: 'N', englishGlosses: ['foundation', 'basis', 'cornerstone'], domain: 'core', exampleArabic: 'الْمَاءُ أَسَاسُ الْحَيَاةِ', exampleEnglish: 'Water is the foundation of life.' },
+  { id: 'd-murakkab', root: 'ر-ك-ب', arabicSurface: 'مُرَكَّبٌ', arabicPlural: 'مُرَكَّبَاتٌ', pos: 'N', englishGlosses: ['compound', 'chemical compound'], domain: 'academic', exampleArabic: 'الْمَاءُ مُرَكَّبٌ', exampleEnglish: 'Water is a compound.' },
+  { id: 'd-shams', root: 'ش-م-س', arabicSurface: 'شَمْسٌ', arabicPlural: 'شُمُوسٌ', pos: 'N', englishGlosses: ['sun'], domain: 'core', exampleArabic: 'الشَّمْسُ نَجْمٌ', exampleEnglish: 'The sun is a star.' },
+  { id: 'd-ard', root: 'أ-ر-ض', arabicSurface: 'أَرْضٌ', arabicPlural: 'أَرَاضٍ', pos: 'N', englishGlosses: ['earth', 'ground', 'land'], domain: 'core', exampleArabic: 'الشَّمْسُ تُدْفِئُ الْأَرْضَ', exampleEnglish: 'The sun warms the earth.' },
+  { id: 'd-najm', root: 'ن-ج-م', arabicSurface: 'نَجْمٌ', arabicPlural: 'نُجُومٌ', pos: 'N', englishGlosses: ['star'], domain: 'academic', exampleArabic: 'الشَّمْسُ نَجْمٌ', exampleEnglish: 'The sun is a star.' },
+  { id: 'd-juz', root: 'ج-ز-أ', arabicSurface: 'جُزْءٌ', arabicPlural: 'أَجْزَاءٌ', pos: 'N', englishGlosses: ['part', 'portion', 'segment'], domain: 'core', exampleArabic: 'الْمَاءُ جُزْءٌ مِنَ الْجِسْمِ', exampleEnglish: 'Water is part of the body.' },
+  { id: 'd-asl', root: 'أ-ص-ل', arabicSurface: 'أَصْلٌ', arabicPlural: 'أُصُولٌ', pos: 'N', englishGlosses: ['origin', 'root'], domain: 'core', exampleArabic: 'الْمَاءُ أَصْلُ الْحَيَاةِ', exampleEnglish: 'Water is the origin of life.' },
+  { id: 'd-dhahab', root: 'ذ-ه-ب', arabicSurface: 'ذَهَبٌ', pos: 'N', englishGlosses: ['gold'], domain: 'engineering', exampleArabic: 'الذَّهَبُ مَعْدِنٌ', exampleEnglish: 'Gold is a metal.' },
+  { id: 'd-daruri', root: 'ض-ر-ر', arabicSurface: 'ضَرُورِيٌّ', pos: 'ADJ', englishGlosses: ['essential', 'vital', 'necessary'], domain: 'core', exampleArabic: 'الْمَاءُ ضَرُورِيٌّ لِلْحَيَاةِ', exampleEnglish: 'Water is essential for life.' },
 ];
 
 function normAr(text: string): string {

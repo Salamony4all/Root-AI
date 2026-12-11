@@ -799,9 +799,220 @@ async function startServer() {
     });
   });
 
+  // Pure Arabic-root-indexed inquiry dimensions for matching Wikipedia article sections
+  // to any user aspect follow-up ("benefit", "risk", "use", "origin", "structure", "فائدة", "أضرار", etc.)
+  const ASPECT_INQUIRY_AXES: ReadonlyArray<{
+    root: string;
+    queryTriggers: ReadonlyArray<string>;
+    sectionStems: ReadonlyArray<string>;
+  }> = [
+    {
+      root: 'ف-ي-د',
+      queryTriggers: [
+        'benefit', 'benefits', 'advantage', 'advantages', 'health', 'healthy', 'nutrition',
+        'nutritional', 'value', 'useful', 'good', 'medicine', 'medicinal', 'importance', 'important',
+        'فائد', 'فوائد', 'نفع', 'منافع', 'مزايا', 'تغذ', 'غذائ', 'صح', 'أهمي', 'قيم',
+      ],
+      sectionStems: [
+        'benefit', 'nutrit', 'health', 'medic', 'human use', 'edible', 'food', 'vitamin',
+        'value', 'advantage', 'importan', 'use', 'application', 'role', 'function',
+        'فائد', 'فوائد', 'تغذ', 'قيم', 'صح', 'طب', 'استخدام', 'استعمال', 'أهمي', 'غذاء',
+      ],
+    },
+    {
+      root: 'ض-ر-ر',
+      queryTriggers: [
+        'risk', 'risks', 'danger', 'dangerous', 'harm', 'harmful', 'toxic', 'toxicity',
+        'poison', 'poisonous', 'side effect', 'disadvantage', 'disadvantages', 'hazard', 'bad', 'safe', 'safety',
+        'خطر', 'مخاطر', 'ضرر', 'أضرار', 'سم', 'سام', 'سلبي', 'عيب', 'عيوب', 'أمان', 'سلام',
+      ],
+      sectionStems: [
+        'toxic', 'poison', 'risk', 'danger', 'hazard', 'safety', 'harm', 'adverse',
+        'side effect', 'health risk', 'disadvantage', 'problem', 'disease', 'threat', 'criticism',
+        'سام', 'سمي', 'خطر', 'مخاطر', 'أضرار', 'ضرر', 'أمراض', 'إصاب', 'سلام', 'تحذير',
+      ],
+    },
+    {
+      root: 'ع-م-ل',
+      queryTriggers: [
+        'use', 'uses', 'usage', 'used', 'application', 'applications', 'purpose', 'function',
+        'functions', 'role', 'work', 'works', 'do',
+        'استخدام', 'استخدامات', 'استعمال', 'تطبيق', 'تطبيقات', 'وظيف', 'دور', 'غرض', 'عمل', 'يعمل',
+      ],
+      sectionStems: [
+        'human use', 'use', 'application', 'function', 'purpose', 'role', 'utiliz', 'cultivat', 'culinar', 'industr',
+        'استخدام', 'استعمال', 'تطبيق', 'وظيف', 'دور', 'عمل', 'إنتاج', 'صناع',
+      ],
+    },
+    {
+      root: 'أ-ص-ل',
+      queryTriggers: [
+        'origin', 'origins', 'history', 'etymology', 'source', 'sources', 'discovery', 'discovered', 'evolution',
+        'أصل', 'أصول', 'تاريخ', 'تسمي', 'مصدر', 'نشأ', 'اكتشاف', 'تطور',
+      ],
+      sectionStems: [
+        'history', 'origin', 'etymology', 'evolution', 'discover', 'background', 'source', 'naming',
+        'تاريخ', 'أصل', 'تسمي', 'نشأ', 'اكتشاف', 'تطور', 'مصدر',
+      ],
+    },
+    {
+      root: 'ن-م-و',
+      queryTriggers: [
+        'grow', 'growth', 'grown', 'form', 'formation', 'produce', 'production', 'made',
+        'make', 'mechanism', 'process', 'cycle', 'reproduce', 'reproduction',
+        'نمو', 'ينمو', 'تكوين', 'تكون', 'إنتاج', 'آلي', 'عملي', 'تكاثر', 'دور',
+      ],
+      sectionStems: [
+        'growth', 'production', 'formation', 'mechanism', 'process', 'life cycle', 'reproduction',
+        'biology', 'cultivation', 'synthesis', 'manufacturing', 'development', 'how it works',
+        'نمو', 'إنتاج', 'تكوين', 'آلي', 'عملي', 'تكاثر', 'زراع', 'تطوير',
+      ],
+    },
+    {
+      root: 'ن-و-ع',
+      queryTriggers: [
+        'type', 'types', 'kind', 'kinds', 'species', 'classification', 'variety', 'varieties',
+        'category', 'categories', 'example', 'examples',
+        'نوع', 'أنواع', 'تصنيف', 'أصناف', 'صنف', 'أمثل', 'فصائل',
+      ],
+      sectionStems: [
+        'classif', 'type', 'species', 'variet', 'categor', 'taxonom', 'kind', 'example', 'edible', 'forms',
+        'تصنيف', 'أنواع', 'أصناف', 'فصائل', 'أمثل',
+      ],
+    },
+    {
+      root: 'ر-ك-ب',
+      queryTriggers: [
+        'structure', 'composition', 'contain', 'contains', 'ingredients', 'property', 'properties',
+        'characteristic', 'characteristics', 'feature', 'features', 'morphology', 'anatomy', 'chemistry', 'chemical',
+        'تركيب', 'بني', 'مكونات', 'خصائص', 'صفات', 'ميزات', 'شكل', 'كيمي', 'تشريح',
+      ],
+      sectionStems: [
+        'structur', 'composit', 'morpholog', 'propert', 'characterist', 'featur', 'anatom',
+        'chemist', 'constituent', 'nutrit', 'physical', 'identif',
+        'تركيب', 'بني', 'خصائص', 'صفات', 'شكل', 'مكونات', 'كيمي', 'تشريح',
+      ],
+    },
+    {
+      root: 'م-ك-ن',
+      queryTriggers: [
+        'habitat', 'where', 'found', 'location', 'distribution', 'environment', 'ecology', 'climate',
+        'أين', 'موطن', 'بيئ', 'توزيع', 'مكان', 'مناخ', 'انتشار',
+      ],
+      sectionStems: [
+        'habitat', 'distribution', 'ecolog', 'environment', 'geograph', 'range', 'occurrence', 'location',
+        'موطن', 'توزيع', 'بيئ', 'انتشار', 'جغراف', 'مناخ',
+      ],
+    },
+  ];
+
+  const BOILERPLATE_SECTION_RE =
+    /^(?:references|citations|sources|external\s+links|see\s+also|gallery|notes|further\s+reading|bibliography|footnotes|انظر\s+أيضا|انظر\s+أيضاً|مراجع|المراجع|روابط\s+خارجية|وصلات\s+خارجية|مصادر|المصادر|معرض\s+الصور)$/i;
+
+  function scoreWikipediaSectionForAspect(sectionLine: string, rawAspect: string): number {
+    const cleanLine = stripHtmlToPlainText(sectionLine, 120).trim();
+    if (!cleanLine || BOILERPLATE_SECTION_RE.test(cleanLine)) return -100;
+    const lowLine = cleanLine.toLowerCase();
+    const lowAspect = rawAspect.toLowerCase().trim();
+    if (!lowAspect) return 0;
+
+    let score = 0;
+    const aspectTokens = lowAspect
+      .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 2);
+
+    // 1. Direct lexical stem match between user aspect and Wikipedia section heading
+    for (const tok of aspectTokens) {
+      const stem = tok.length >= 5 ? tok.slice(0, Math.max(4, tok.length - 2)) : tok;
+      if (lowLine === tok) score += 20;
+      else if (lowLine.includes(tok)) score += 14;
+      else if (stem.length >= 3 && lowLine.includes(stem)) score += 10;
+    }
+
+    // 2. Arabic-root semantic inquiry axis match
+    for (const axis of ASPECT_INQUIRY_AXES) {
+      const axisHit = aspectTokens.some((tok) =>
+        axis.queryTriggers.some((tr) => tok === tr || tok.startsWith(tr) || tr.startsWith(tok))
+      );
+      if (!axisHit) continue;
+      for (let i = 0; i < axis.sectionStems.length; i++) {
+        const stem = axis.sectionStems[i];
+        if (lowLine.includes(stem)) {
+          // Earlier stems in the axis are higher priority (e.g. benefit/nutrition before generic use)
+          score += Math.max(4, 12 - Math.floor(i / 2));
+          break;
+        }
+      }
+    }
+
+    return score;
+  }
+
+  function decodeBasicHtmlEntities(text: string): string {
+    return text
+      .replace(/&#160;|&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&ndash;|&#8211;/gi, '–')
+      .replace(/&mdash;|&#8212;/gi, '—')
+      .replace(/&#(\d+);/g, (_, code) => {
+        const num = Number(code);
+        return Number.isFinite(num) && num >= 32 && num <= 0x10ffff ? String.fromCodePoint(num) : ' ';
+      });
+  }
+
+  function extractCleanProseFromWikipediaSectionHtml(html: string, maxChars = 520): string {
+    const cleaned = html
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<table[\s\S]*?<\/table>/gi, ' ')
+      .replace(/<figure[\s\S]*?<\/figure>/gi, ' ')
+      .replace(/<div[^>]*class="[^"]*(?:thumb|infobox|navbox|hatnote|shortdescription|mbox|toc|mw-heading)[^"]*"[\s\S]*?<\/div>/gi, ' ')
+      .replace(/<sup[\s\S]*?<\/sup>/gi, '')
+      .replace(/<span[^>]*class="[^"]*mw-editsection[^"]*"[\s\S]*?<\/span>/gi, '');
+
+    const paragraphs: string[] = [];
+    const pRe = /<p\b[^>]*>([\s\S]*?)<\/p>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = pRe.exec(cleaned)) !== null) {
+      const rawP = decodeBasicHtmlEntities(m[1].replace(/<[^>]+>/g, ' '))
+        .replace(/\[\s*\d+\s*\]/g, '')
+        .replace(/\(\s*table\s*\)/gi, '')
+        .replace(/\s+([,.;:!?،؛؟])/g, '$1')
+        .replace(/(\d)\.\s+(\d)/g, '$1.$2')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (rawP.length >= 40) {
+        paragraphs.push(rawP);
+      }
+      if (paragraphs.join(' ').length >= maxChars * 1.3) break;
+    }
+
+    if (paragraphs.length === 0) return '';
+    const joined = paragraphs.join(' ');
+    if (joined.length <= maxChars) return joined;
+
+    // Trim cleanly on sentence boundary
+    const sentences = joined.match(/[^.!?؟]+[.!?؟]+/g) ?? [joined];
+    let acc = '';
+    for (const sent of sentences) {
+      const next = acc ? `${acc} ${sent.trim()}` : sent.trim();
+      if (next.length > maxChars && acc.length >= 120) break;
+      acc = next;
+    }
+    return acc || joined.slice(0, maxChars).trim();
+  }
+
   // 2. Live Topic Lookup against Wikipedia REST Summary API (EN or AR)
+  //    Supports optional ?aspect=<aspect> to ground an active-turn follow-up against
+  //    the active topic's own verified encyclopedic section (never hijacking to unrelated articles).
   app.get('/api/web-sot/lookup', async (req, res) => {
     const rawQ = typeof req.query.q === 'string' ? req.query.q : '';
+    const rawAspect = typeof req.query.aspect === 'string' ? sanitizeTopicQuery(req.query.aspect) : '';
     const lang = req.query.lang === 'ar' ? 'ar' : 'en';
     const rawTopic = sanitizeTopicQuery(rawQ);
 
@@ -913,6 +1124,56 @@ async function startServer() {
       return;
     }
 
+    // Topic-Anchored Aspect Section Grounding (e.g. q=Mushroom&aspect=benefit):
+    // Inspect the active topic's OWN Wikipedia sections first so follow-up turns stay
+    // strictly grounded in the active topic rather than drifting to unrelated articles.
+    let sectionTitle: string | undefined;
+    let aspectMatched: string | undefined;
+    if (rawAspect) {
+      try {
+        const pageParam = encodeURIComponent((doc.title || topic).replace(/\s+/g, '_'));
+        const sectionsUrl = `https://${host}/w/api.php?action=parse&page=${pageParam}&prop=sections&redirects=1&format=json`;
+        const secOutcome = await fetchAllowlistedUrl(sectionsUrl);
+        if (secOutcome.ok && secOutcome.bodyText) {
+          const secJson = JSON.parse(secOutcome.bodyText) as {
+            parse?: { sections?: Array<{ index?: string; line?: string; anchor?: string }> };
+          };
+          const sections = secJson?.parse?.sections ?? [];
+          const ranked = sections
+            .map((s) => ({
+              index: s.index ?? '',
+              line: stripHtmlToPlainText(s.line ?? '', 120).trim(),
+              anchor: s.anchor ?? '',
+              score: scoreWikipediaSectionForAspect(s.line ?? '', rawAspect),
+            }))
+            .filter((s) => Boolean(s.index) && s.score > 0)
+            .sort((a, b) => b.score - a.score);
+
+          for (const best of ranked.slice(0, 3)) {
+            const textUrl = `https://${host}/w/api.php?action=parse&page=${pageParam}&prop=text&section=${encodeURIComponent(best.index)}&redirects=1&format=json`;
+            const textOutcome = await fetchAllowlistedUrl(textUrl);
+            if (!textOutcome.ok || !textOutcome.bodyText) continue;
+            const textJson = JSON.parse(textOutcome.bodyText) as {
+              parse?: { text?: { '*'?: string } };
+            };
+            const prose = extractCleanProseFromWikipediaSectionHtml(textJson?.parse?.text?.['*'] ?? '', 520);
+            if (prose.length >= 60) {
+              sectionTitle = best.line;
+              aspectMatched = rawAspect;
+              doc = {
+                ...doc,
+                extract: prose,
+                canonicalUrl: best.anchor ? `${doc.canonicalUrl}#${best.anchor}` : doc.canonicalUrl,
+              };
+              break;
+            }
+          }
+        }
+      } catch {
+        // Non-fatal: fall through to anchored search or primary topic summary
+      }
+    }
+
     // Resolve the official cross-language Wikipedia title (AR title for EN topics, EN title for AR topics)
     // using the allowlisted Wikipedia MediaWiki API on the exact same host.
     let crossLangTitle: string | undefined;
@@ -941,11 +1202,13 @@ async function startServer() {
 
     const fetchedAt = new Date().toISOString();
     const canonicalPayload = JSON.stringify({
+      aspectMatched: aspectMatched ?? null,
       canonicalUrl: doc.canonicalUrl,
       crossLangTitle: crossLangTitle ?? null,
       description: doc.description,
       extract: doc.extract,
       lang,
+      sectionTitle: sectionTitle ?? null,
       sourceHost: outcome.host,
       title: doc.title,
     });
@@ -961,6 +1224,8 @@ async function startServer() {
       crossLangTitle,
       description: doc.description,
       extract: doc.extract,
+      sectionTitle,
+      aspectMatched,
       httpStatus: outcome.httpStatus,
       fetchedAt,
       sourceSha256,

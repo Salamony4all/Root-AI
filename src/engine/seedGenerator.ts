@@ -21,7 +21,7 @@ import { BILINGUAL_DICTIONARY_ENTRIES, buildDictionaryEnrichedCorpus } from './d
 import { VerifiedFact } from './factStore';
 import { fstAnalyze, FstEncliticCode, fstGenerate } from './fstMorphology';
 import { HornRule } from './generalReasoner';
-import { LexiconCorpus, stripDiacritics } from './lexicon';
+import { DEFAULT_LEXICON, LexiconCorpus, stripDiacritics } from './lexicon';
 import { splitRootRadicals, synthesizeFormParadigm } from './morphology';
 import { VerbFormId } from './phonology';
 import { QuantTemporalStore } from './quantTemporal';
@@ -407,6 +407,12 @@ function attachDefiniteAl(noun: string): string {
   const clean = noun.trim().replace(/[ًٌٍ]$/, '');
   if (!clean) return clean;
   if (clean.startsWith('ال') || clean.startsWith('الْ')) return clean;
+  // Classical Arabic Nahw rule: in an idafa construct (e.g. "عيش الغراب"), the mudaf (first noun)
+  // is already made definite by its definite mudaf ilayhi and NEVER takes a leading ال.
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length >= 2 && stripDiacritics(words[1]).startsWith('ال')) {
+    return clean;
+  }
   const bareNoHamza = stripDiacritics(clean).replace(/[إأآٱ]/g, 'ا');
   // Classical Arabic rule: اِمْرَأَة with definite ال becomes الْمَرْأَة (never الْأمرأة)
   if (bareNoHamza === 'امراة') {
@@ -422,6 +428,24 @@ function attachDefiniteAl(noun: string): string {
 function applyCaseEnding(word: string, gramCase: 'Nom' | 'Acc' | 'Gen', definite: boolean): string {
   const base = word.trim().replace(/[ًٌٍَُِ]$/, '');
   if (!base) return base;
+  // Classical Arabic idafa construct (mudaf + definite mudaf ilayhi, e.g. "عيش الغراب"):
+  // inflect mudaf by grammatical case and mudaf ilayhi in Genitive (كسرة).
+  const words = base.split(/\s+/).filter(Boolean);
+  if (words.length === 2 && !stripDiacritics(words[0]).startsWith('ال') && stripDiacritics(words[1]).startsWith('ال')) {
+    const w0Base = words[0].replace(/[ًٌٍَُِ]$/, '');
+    const w1Base = words[1].replace(/[ًٌٍَُِ]$/, '');
+    const w0Last = stripDiacritics(w0Base).slice(-1);
+    const w1Last = stripDiacritics(w1Base).slice(-1);
+    const w0Inf = w0Last === 'ى' || w0Last === 'ا'
+      ? w0Base
+      : gramCase === 'Nom'
+        ? `${w0Base}ُ`
+        : gramCase === 'Acc'
+          ? `${w0Base}َ`
+          : `${w0Base}ِ`;
+    const w1Inf = w1Last === 'ى' || w1Last === 'ا' ? w1Base : `${w1Base}ِ`;
+    return `${w0Inf} ${w1Inf}`;
+  }
   const lastBase = stripDiacritics(base).slice(-1);
   if (lastBase === 'ى' || lastBase === 'ا') return base; // Maqṣūr invariant
   if (definite) {
@@ -2872,6 +2896,490 @@ export function extractGeneralizedOpenSeeds(
     bridgeQuery: seeds[0],
     language: isAr ? 'AR' : 'EN',
     usedActiveSeedContext: false,
+  };
+}
+
+// ============================================================================
+// 11. ACTIVE-TURN ELLIPTICAL TOPIC FOLLOW-UP RESOLVER (ARABIC-ROOT CORE)
+//     Resolves elliptical & pronominal follow-ups ("What is the benefit",
+//     "What are its risks?", "How does it grow?", "ما الفائدة؟", "ما أضراره؟")
+//     against the active discourse topic so multi-turn chat stays anchored and
+//     never hijacks into unrelated standalone lookups (e.g. "Benefit corporation").
+// ============================================================================
+
+export interface ActiveDiscourseTopic {
+  term: string;
+  arabicSurface: string;
+  root: string;
+  extractSnippet?: string;
+  summaryTerms: string[];
+  categories: Array<{ en: string; ar: string }>;
+  sourceUrl?: string;
+  sourceHost?: string;
+}
+
+export interface EllipticalTopicFollowUp {
+  kind: 'TOPIC_ASPECT_FOLLOWUP';
+  topicTerm: string;
+  topicArabicSurface: string;
+  topicRoot: string;
+  aspectRaw: string;
+  aspectCanonical: string;
+  aspectArabicSurface: string;
+  aspectRoot: string;
+  language: 'AR' | 'EN';
+  triggerPattern: 'DEFINITE_ASPECT' | 'POSSESSIVE_ASPECT' | 'PRONOMINAL_CLAUSE' | 'BARE_ASPECT';
+}
+
+interface ArabicRootAspectSpec {
+  root: string;
+  arDefinite: string;
+  enCanonical: string;
+  enAliases: ReadonlyArray<string>;
+  arAliases: ReadonlyArray<string>;
+}
+
+const ARABIC_ROOT_ASPECT_DIMENSIONS: ReadonlyArray<ArabicRootAspectSpec> = [
+  {
+    root: 'ف-ي-د',
+    arDefinite: 'الفائدة',
+    enCanonical: 'benefit',
+    enAliases: [
+      'benefit', 'benefits', 'advantage', 'advantages', 'health benefit', 'health benefits',
+      'value', 'merit', 'merits', 'good', 'useful', 'usefulness', 'importance', 'important',
+      'pro', 'pros', 'upside',
+    ],
+    arAliases: ['فائدة', 'فائده', 'فوائد', 'نفع', 'منفعة', 'منفعه', 'منافع', 'ميزة', 'مزايا', 'أهمية', 'اهمية', 'قيمة', 'قيمه', 'مفيد', 'مفيدة', 'مهم', 'مهمة'],
+  },
+  {
+    root: 'غ-ذ-و',
+    arDefinite: 'القيمة الغذائية',
+    enCanonical: 'nutrition',
+    enAliases: ['nutrition', 'nutritional value', 'nutrients', 'nutrient', 'vitamins', 'calories', 'diet', 'dietary'],
+    arAliases: ['تغذية', 'غذاء', 'القيمة الغذائية', 'قيمة غذائية', 'عناصر غذائية', 'فيتامينات'],
+  },
+  {
+    root: 'ض-ر-ر',
+    arDefinite: 'المخاطر والأضرار',
+    enCanonical: 'risk',
+    enAliases: [
+      'risk', 'risks', 'danger', 'dangers', 'dangerous', 'harm', 'harms', 'harmful',
+      'side effect', 'side effects', 'disadvantage', 'disadvantages', 'hazard', 'hazards',
+      'toxicity', 'toxic', 'poison', 'poisonous', 'con', 'cons', 'downside', 'drawback', 'drawbacks', 'safety',
+    ],
+    arAliases: ['خطر', 'أخطار', 'اخطار', 'مخاطر', 'ضرر', 'أضرار', 'اضرار', 'سمية', 'سام', 'سامة', 'سلبيات', 'عيب', 'عيوب', 'آثار جانبية', 'اثار جانبية'],
+  },
+  {
+    root: 'ع-م-ل',
+    arDefinite: 'الاستخدام والوظيفة',
+    enCanonical: 'use',
+    enAliases: [
+      'use', 'uses', 'usage', 'used', 'application', 'applications', 'purpose', 'purposes',
+      'function', 'functions', 'role', 'roles', 'utility', 'work', 'works', 'do', 'does',
+    ],
+    arAliases: ['استخدام', 'استخدامات', 'استعمال', 'استعمالات', 'تطبيق', 'تطبيقات', 'وظيفة', 'وظيفه', 'وظائف', 'دور', 'أدوار', 'غرض', 'أغراض', 'عمل', 'يعمل', 'تعمل'],
+  },
+  {
+    root: 'أ-ص-ل',
+    arDefinite: 'الأصل والتاريخ',
+    enCanonical: 'origin',
+    enAliases: ['origin', 'origins', 'history', 'etymology', 'source', 'sources', 'discovery', 'background', 'evolution'],
+    arAliases: ['أصل', 'اصل', 'أصول', 'اصول', 'تاريخ', 'مصدر', 'مصادر', 'نشأة', 'نشاه', 'تسمية', 'تطور'],
+  },
+  {
+    root: 'ن-م-و',
+    arDefinite: 'النمو والتكوين',
+    enCanonical: 'growth',
+    enAliases: ['growth', 'grow', 'grows', 'grown', 'formation', 'form', 'production', 'produce', 'mechanism', 'process', 'made', 'lifecycle', 'life cycle', 'reproduction'],
+    arAliases: ['نمو', 'ينمو', 'تنمو', 'تكوين', 'تكون', 'إنتاج', 'انتاج', 'آلية', 'اليه', 'عملية', 'تكاثر', 'صناعة'],
+  },
+  {
+    root: 'ن-و-ع',
+    arDefinite: 'الأنواع والتصنيف',
+    enCanonical: 'types',
+    enAliases: ['type', 'types', 'kind', 'kinds', 'species', 'classification', 'variety', 'varieties', 'category', 'categories', 'example', 'examples'],
+    arAliases: ['نوع', 'أنواع', 'انواع', 'تصنيف', 'أصناف', 'اصناف', 'صنف', 'أمثلة', 'امثلة', 'فصائل'],
+  },
+  {
+    root: 'ر-ك-ب',
+    arDefinite: 'التركيب والخصائص',
+    enCanonical: 'composition',
+    enAliases: [
+      'structure', 'composition', 'components', 'ingredients', 'contain', 'contains', 'property', 'properties',
+      'characteristic', 'characteristics', 'feature', 'features', 'morphology', 'anatomy', 'chemistry',
+      'size', 'weight', 'color', 'colour', 'taste', 'smell', 'shape',
+    ],
+    arAliases: ['تركيب', 'بنية', 'مكونات', 'خصائص', 'صفات', 'ميزات', 'شكل', 'حجم', 'لون', 'طعم', 'رائحة'],
+  },
+  {
+    root: 'م-ك-ن',
+    arDefinite: 'الموطن والانتشار',
+    enCanonical: 'habitat',
+    enAliases: ['habitat', 'location', 'distribution', 'environment', 'ecology', 'found', 'live', 'lives', 'where'],
+    arAliases: ['موطن', 'مكان', 'بيئة', 'انتشار', 'توزيع', 'مناخ', 'أين', 'اين'],
+  },
+  {
+    root: 'س-ب-ب',
+    arDefinite: 'السبب والأثر',
+    enCanonical: 'cause',
+    enAliases: ['cause', 'causes', 'reason', 'reasons', 'effect', 'effects', 'impact', 'impacts', 'result', 'results', 'outcome', 'consequence', 'consequences', 'symptom', 'symptoms', 'treatment', 'solution', 'difference', 'meaning', 'definition'],
+    arAliases: ['سبب', 'أسباب', 'اسباب', 'أثر', 'اثر', 'آثار', 'اثار', 'تأثير', 'تاثير', 'نتيجة', 'نتائج', 'علاج', 'حل', 'فرق', 'معنى', 'تعريف'],
+  },
+];
+
+function matchArabicRootAspectDimension(rawAspect: string): ArabicRootAspectSpec | null {
+  const cleaned = rawAspect
+    .trim()
+    .replace(/[؟?!.,;:]+$/g, '')
+    .replace(/^(?:the|a|an|its|their|main|key|primary|health|medical|major)\s+/i, '')
+    .trim();
+  if (!cleaned) return null;
+  const low = cleaned.toLowerCase();
+  const bareAr = stripDiacritics(cleaned)
+    .replace(/^ال/, '')
+    .replace(/(?:ها|هم|هن|ه)$/, (m) => (cleaned.length >= 5 ? '' : m))
+    .replace(/ت$/, 'ة');
+
+  for (const dim of ARABIC_ROOT_ASPECT_DIMENSIONS) {
+    if (dim.enAliases.some((a) => a === low)) return dim;
+    if (dim.arAliases.some((a) => stripDiacritics(a).replace(/^ال/, '') === bareAr || stripDiacritics(a) === stripDiacritics(cleaned))) {
+      return dim;
+    }
+  }
+  return null;
+}
+
+/**
+ * Pure algorithmic detector for multi-turn elliptical & pronominal follow-ups
+ * anchored on the active session topic (e.g. Turn 1: "mushroom" → Turn 2:
+ * "What is the benefit", "What are its risks?", "How does it grow?", "ما الفائدة؟", "ما أضراره؟").
+ * Returns `null` if there is no active topic or if the user is asking about a new standalone entity.
+ */
+export function parseEllipticalTopicFollowUp(
+  rawInput: string,
+  activeTopic: ActiveDiscourseTopic | null | undefined,
+  corpus: LexiconCorpus = DEFAULT_LEXICON
+): EllipticalTopicFollowUp | null {
+  if (!activeTopic || !activeTopic.term) return null;
+  const trimmed = rawInput.trim();
+  if (!trimmed || trimmed.startsWith('/') || trimmed.includes('\n')) return null;
+
+  const isAr = /[\u0600-\u06FF]/.test(trimmed);
+  const noPunct = trimmed.replace(/[?؟.!،؛]+$/g, '').trim();
+  if (!noPunct) return null;
+
+  const buildResult = (
+    aspectRaw: string,
+    language: 'AR' | 'EN',
+    triggerPattern: EllipticalTopicFollowUp['triggerPattern'],
+    dim?: ArabicRootAspectSpec | null
+  ): EllipticalTopicFollowUp => {
+    const resolvedDim = dim ?? matchArabicRootAspectDimension(aspectRaw);
+    const derivedArRoot =
+      resolvedDim?.root ??
+      deriveTriliteralRootFromArabicSurface(
+        /[\u0600-\u06FF]/.test(aspectRaw) ? aspectRaw : resolvedDim?.arDefinite ?? aspectRaw,
+        corpus
+      ).root;
+    return {
+      kind: 'TOPIC_ASPECT_FOLLOWUP',
+      topicTerm: activeTopic.term,
+      topicArabicSurface: activeTopic.arabicSurface,
+      topicRoot: activeTopic.root,
+      aspectRaw: aspectRaw.trim(),
+      aspectCanonical: resolvedDim?.enCanonical ?? aspectRaw.trim().toLowerCase(),
+      aspectArabicSurface:
+        resolvedDim?.arDefinite ??
+        (/[\u0600-\u06FF]/.test(aspectRaw) ? attachDefiniteAl(aspectRaw) : aspectRaw.trim()),
+      aspectRoot: derivedArRoot,
+      language,
+      triggerPattern,
+    };
+  };
+
+  if (!isAr) {
+    // Exclude explicit two-entity queries ("What is the source of life?", "What is the difference between A and B?")
+    if (/\b(?:of|between)\s+(?!it\b|this\b|that\b|them\b)[a-z]/i.test(noPunct) && !/\bmade\s+of\b/i.test(noPunct)) {
+      return null;
+    }
+
+    // 1. Possessive explicit follow-ups: "What is its benefit?", "What are their uses?", "Tell me its origin", "Its benefits"
+    const enPossessive = noPunct.match(
+      /^(?:(?:what\s+(?:is|are)|what's|tell\s+me(?:\s+about)?|explain|describe|list|give\s+me|and)\s+)?(?:its|their)\s+([a-z][a-z\s-]{1,30})$/i
+    );
+    if (enPossessive && enPossessive[1]) {
+      const asp = enPossessive[1].trim();
+      if (asp.split(/\s+/).length <= 3) {
+        return buildResult(asp, 'EN', 'POSSESSIVE_ASPECT');
+      }
+    }
+
+    // 2. Pronominal clause follow-ups referring explicitly to `it` / `this` / `that` / `they`:
+    //    "What is it used for?", "What is it good for?", "What is it made of?",
+    //    "What does it do?", "What does it contain?", "How does it work/grow?",
+    //    "How is it used/made?", "Why is it important/useful/dangerous?", "Where does it grow/live?", "Where is it found?"
+    const enUsedFor = noPunct.match(/^what\s+(?:is|are)\s+(?:it|this|that|they)\s+(used|good|known)\s+for$/i);
+    if (enUsedFor) {
+      const word = enUsedFor[1].toLowerCase() === 'good' ? 'benefit' : 'use';
+      return buildResult(word, 'EN', 'PRONOMINAL_CLAUSE');
+    }
+
+    const enMadeOf = noPunct.match(/^what\s+(?:is|are)\s+(?:it|this|that|they)\s+(?:made|composed)\s+of$/i);
+    if (enMadeOf) {
+      return buildResult('composition', 'EN', 'PRONOMINAL_CLAUSE');
+    }
+
+    const enDoesIt = noPunct.match(
+      /^(?:what|how|where)\s+(?:does|do)\s+(?:it|this|that|they)\s+([a-z]{2,20})(?:\s+for|\s+in)?$/i
+    );
+    if (enDoesIt && enDoesIt[1]) {
+      const verb = enDoesIt[1].toLowerCase();
+      if (/^where\b/i.test(noPunct)) return buildResult('habitat', 'EN', 'PRONOMINAL_CLAUSE');
+      if (verb === 'contain' || verb === 'have' || verb === 'include') return buildResult('composition', 'EN', 'PRONOMINAL_CLAUSE');
+      if (verb === 'help' || verb === 'benefit') return buildResult('benefit', 'EN', 'PRONOMINAL_CLAUSE');
+      return buildResult(verb, 'EN', 'PRONOMINAL_CLAUSE');
+    }
+
+    const enHowIsIt = noPunct.match(/^(?:how|where)\s+(?:is|are)\s+(?:it|this|that|they)\s+([a-z]{3,20})$/i);
+    if (enHowIsIt && enHowIsIt[1]) {
+      const verb = enHowIsIt[1].toLowerCase();
+      if (/^where\b/i.test(noPunct) || verb === 'found' || verb === 'located') {
+        return buildResult('habitat', 'EN', 'PRONOMINAL_CLAUSE');
+      }
+      return buildResult(verb, 'EN', 'PRONOMINAL_CLAUSE');
+    }
+
+    const enWhyIsIt = noPunct.match(/^why\s+(?:is|are)\s+(?:it|this|that|they)\s+([a-z]{3,20})$/i);
+    if (enWhyIsIt && enWhyIsIt[1]) {
+      return buildResult(enWhyIsIt[1].toLowerCase(), 'EN', 'PRONOMINAL_CLAUSE');
+    }
+
+    // 3. Definite elliptical aspect follow-ups: "What is the benefit", "What are the benefits?",
+    //    "What is the risk?", "What are the uses?", "What is the nutritional value?", "Explain the benefit"
+    //    Strictly gated to recognized relational/aspect nouns so "What is the sun?" still switches topic to sun!
+    const enDefAspect = noPunct.match(
+      /^(?:what\s+(?:is|are)|what's|tell\s+me(?:\s+about)?|explain|describe|list|and(?:\s+what\s+(?:is|are))?)\s+(?:the\s+|any\s+)?(?:(?:main|key|primary|health|medical|major|common)\s+)?([a-z][a-z\s-]{1,28})$/i
+    );
+    if (enDefAspect && enDefAspect[1]) {
+      const cand = enDefAspect[1].trim();
+      const dim = matchArabicRootAspectDimension(cand);
+      if (dim) {
+        return buildResult(cand, 'EN', 'DEFINITE_ASPECT', dim);
+      }
+    }
+
+    // 4. Bare aspect follow-up right after an active topic: "benefits?", "uses?", "risks?", "nutrition?"
+    const words = noPunct.split(/\s+/).filter(Boolean);
+    if (words.length <= 2) {
+      const dim = matchArabicRootAspectDimension(noPunct);
+      if (dim && noPunct.toLowerCase() !== activeTopic.term.toLowerCase()) {
+        return buildResult(noPunct, 'EN', 'BARE_ASPECT', dim);
+      }
+    }
+
+    return null;
+  }
+
+  // ---- ARABIC ELLIPTICAL & PRONOMINAL FOLLOW-UPS ----
+  const bareAr = stripDiacritics(noPunct);
+
+  // 1. Pronominal clause follow-ups: "كيف ينمو؟", "كيف يعمل؟", "كيف يستخدم؟", "لماذا هو مفيد؟", "أين ينمو؟", "أين يوجد؟"
+  const arHowClause = bareAr.match(/^كيف\s+(يعمل|تعمل|ينمو|تنمو|يستخدم|تستخدم|يتكون|تتكون|ينتج|تنتج|يفيد|تفيد)$/);
+  if (arHowClause && arHowClause[1]) {
+    return buildResult(arHowClause[1], 'AR', 'PRONOMINAL_CLAUSE');
+  }
+  const arWhereClause = bareAr.match(/^(?:أين|اين)\s+(ينمو|تنمو|يوجد|توجد|يعيش|تعيش|ينتشر|تنتشر)$/);
+  if (arWhereClause) {
+    return buildResult('موطن', 'AR', 'PRONOMINAL_CLAUSE');
+  }
+  const arWhyClause = bareAr.match(/^لماذا\s+(?:هو|هي)\s+([\u0621-\u064A]{3,})$/);
+  if (arWhyClause && arWhyClause[1]) {
+    return buildResult(arWhyClause[1], 'AR', 'PRONOMINAL_CLAUSE');
+  }
+
+  // 2. Possessive suffixed aspect: "ما فائدته؟", "ما فوائده؟", "ما استخدامه؟", "ما أضراره؟", "ما مصدرها؟", "فوائده؟"
+  const arPoss = bareAr.match(
+    /^(?:ما\s+(?:(?:هو|هي)\s+)?)?([\u0621-\u064A]{3,}?)(?:ها|هم|هن|ه)$/
+  );
+  if (arPoss && arPoss[1]) {
+    const stem = arPoss[1].replace(/ت$/, 'ة');
+    const dim = matchArabicRootAspectDimension(stem);
+    if (dim) {
+      return buildResult(stem, 'AR', 'POSSESSIVE_ASPECT', dim);
+    }
+  }
+
+  // 3. Definite elliptical aspect: "ما الفائدة؟", "ما هي الفوائد؟", "ما الفائدة منها؟", "ما القيمة الغذائية؟", "ما الأضرار؟"
+  const arDef = bareAr.match(
+    /^(?:ما\s+(?:(?:هو|هي)\s+)?|اشرح\s+|اذكر\s+|و)(ال[\u0621-\u064A]{2,}(?:\s+ال[\u0621-\u064A]{2,})?)(?:\s+(?:منه|منها|له|لها|فيه|فيها|لذلك))?$/
+  );
+  if (arDef && arDef[1]) {
+    const dim = matchArabicRootAspectDimension(arDef[1]);
+    if (dim) {
+      return buildResult(arDef[1], 'AR', 'DEFINITE_ASPECT', dim);
+    }
+  }
+
+  // 4. Bare Arabic aspect noun right after an active topic: "الفوائد؟", "الأضرار؟", "الاستخدام؟"
+  if (bareAr.split(/\s+/).length <= 2) {
+    const dim = matchArabicRootAspectDimension(bareAr);
+    if (dim) {
+      return buildResult(bareAr, 'AR', 'BARE_ASPECT', dim);
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Strict epistemic anchor guard: ensures any Web SOT document returned for a topic-aspect
+ * follow-up ACTUALLY belongs to the active discourse topic (or its Arabic surface / taxonomy),
+ * preventing unrelated disambiguation hijacks such as "Benefit corporation" for "mushroom".
+ */
+export function isAspectDocumentAnchoredToTopic(
+  doc: { title?: string; crossLangTitle?: string; description?: string; extract?: string; sectionTitle?: string },
+  activeTopic: ActiveDiscourseTopic
+): boolean {
+  const hay = `${doc.title ?? ''} ${doc.crossLangTitle ?? ''} ${doc.description ?? ''} ${(doc.extract ?? '').slice(0, 320)}`.toLowerCase();
+  const hayAr = stripDiacritics(hay);
+
+  const topicEn = activeTopic.term.trim().toLowerCase();
+  const topicEnStem = topicEn.length >= 5 ? topicEn.slice(0, Math.max(4, topicEn.length - 1)) : topicEn;
+  const topicArBare = stripDiacritics(activeTopic.arabicSurface).replace(/^ال/, '').trim();
+
+  if (topicEn.length >= 3 && (hay.includes(topicEn) || (topicEnStem.length >= 4 && hay.includes(topicEnStem)))) {
+    return true;
+  }
+  if (topicArBare.length >= 3 && hayAr.includes(topicArBare)) {
+    return true;
+  }
+  for (const cat of activeTopic.categories.slice(0, 2)) {
+    const cEn = cat.en.trim().toLowerCase();
+    const cStem = cEn.length >= 5 ? cEn.slice(0, Math.max(4, cEn.length - 2)) : cEn;
+    if (
+      cStem.length >= 4 &&
+      !['concept', 'system', 'matter', 'process', 'object', 'entity', 'thing'].includes(cEn) &&
+      hay.includes(cStem)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Pure algorithmic Arabic-Core bilingual synthesizer for an active-topic aspect follow-up
+ * (e.g. Turn 1: "mushroom" -> Turn 2: "What is the benefit"). Produces crisp, grounded
+ * prose strictly anchored to `activeTopic` + `aspectRoot` with zero hardcoded topic facts.
+ */
+export function synthesizeTopicAspectFollowUp(params: {
+  followUp: EllipticalTopicFollowUp;
+  activeTopic: ActiveDiscourseTopic;
+  groundedExtract?: string;
+  sectionTitle?: string;
+  sourceHost?: string;
+  sourceUrl?: string;
+  sourceSha256?: string;
+  aspectMatchedInSource: boolean;
+  corpus: LexiconCorpus;
+  ontology?: ArabicOntologyPack;
+  rules?: HornRule[];
+  seedStore?: SeedKnowledgeStore;
+}): StructuredArtifactOutput & { diagnostics: string[] } {
+  const enrichedCorpus = buildDictionaryEnrichedCorpus(params.corpus);
+  const { followUp, activeTopic } = params;
+  const isAr = followUp.language === 'AR';
+
+  const topicArFormatted = /[\u0600-\u06FF]/.test(activeTopic.arabicSurface)
+    ? applyCaseEnding(attachDefiniteAl(activeTopic.arabicSurface), 'Nom', true)
+    : activeTopic.term;
+  const aspectArFormatted = /[\u0600-\u06FF]/.test(followUp.aspectArabicSurface)
+    ? attachDefiniteAl(followUp.aspectArabicSurface)
+    : followUp.aspectRaw;
+
+  const seedRoots = Array.from(
+    new Set([activeTopic.root, followUp.aspectRoot, 'ع-ل-م', 'و-ث-ق'].filter((r) => r && r.includes('-')))
+  );
+  const { relatedRoots, edgeLog } = expandSeedRelations({
+    seedRoots,
+    ontology: params.ontology ?? DEFAULT_ARABIC_ONTOLOGY,
+    rules: params.rules,
+    seedStore: params.seedStore,
+    maxHops: 1,
+  });
+  const expandedList = relatedRoots.slice(0, 5).map((r) => expandRootViaFst(r, enrichedCorpus));
+
+  const topicTitleEn = capitalizeFirst(activeTopic.term);
+  const aspectLabelEn = params.sectionTitle
+    ? params.sectionTitle
+    : capitalizeFirst(followUp.aspectRaw);
+  const sectionSuffixEn = params.sectionTitle ? ` (${params.sectionTitle})` : '';
+
+  let bodyEn = '';
+  let bodyAr = '';
+
+  if (params.groundedExtract && params.aspectMatchedInSource) {
+    bodyEn = `Regarding the ${followUp.aspectRaw} of ${activeTopic.term}${sectionSuffixEn}: ${params.groundedExtract}`;
+    bodyAr = `بشأن ${aspectArFormatted} في ${topicArFormatted}${params.sectionTitle ? ` (${params.sectionTitle})` : ''}: ${params.groundedExtract}`;
+  } else if (params.groundedExtract) {
+    bodyEn = `From the grounded record for ${activeTopic.term}: ${params.groundedExtract} No dedicated "${followUp.aspectRaw}" section was found in the grounded source yet; you can assert verified facts about ${activeTopic.term} directly or ask about another aspect.`;
+    bodyAr = `بحسب المصدر الموثّق حول ${topicArFormatted}: ${params.groundedExtract} لم يُعثر على قسمٍ مخصّص لـ«${aspectArFormatted}» في المصدر الحالي؛ يمكنك إضافة حقيقة موثّقة مباشرةً أو السؤال عن جانب آخر.`;
+  } else {
+    bodyEn = `No verified evidence for the ${followUp.aspectRaw} of ${activeTopic.term} is currently in Mīzān's grounded memory. You can teach Mīzān directly (e.g. "${topicTitleEn} is ...") or connect to the live source.`;
+    bodyAr = `لا يوجد دليل موثّق حاليًا حول ${aspectArFormatted} لـ«${topicArFormatted}» في الذاكرة النشطة (يمتنع الميزان عن التخمين). يمكنك تزويد الميزان بحقيقة موثّقة مباشرةً.`;
+  }
+
+  const titleAr = `${aspectArFormatted} — ${topicArFormatted} (${activeTopic.root} · ${followUp.aspectRoot})`;
+  const titleEn = `${topicTitleEn} · ${aspectLabelEn} (\u2067${topicArFormatted} · ${activeTopic.root}\u2069)`;
+
+  return {
+    kind: 'KNOWLEDGE_GROWTH',
+    language: followUp.language,
+    titleAr,
+    titleEn,
+    contentText: isAr ? bodyAr : bodyEn,
+    activeRoots: seedRoots,
+    seedTrace: {
+      taskKind: 'KNOWLEDGE_GROWTH',
+      extractedSeeds: [
+        {
+          token: activeTopic.term,
+          root: activeTopic.root,
+          form: 'I',
+          englishBase: activeTopic.term.toLowerCase(),
+          arabicLemma: activeTopic.arabicSurface,
+          pos: 'N',
+          source: 'WEB_SOT',
+        },
+        {
+          token: followUp.aspectRaw,
+          root: followUp.aspectRoot,
+          form: 'I',
+          englishBase: followUp.aspectCanonical,
+          arabicLemma: followUp.aspectArabicSurface,
+          pos: 'N',
+          source: 'DICTIONARY',
+        },
+      ],
+      expandedRoots: expandedList.map((e) => ({
+        root: e.root,
+        form: e.form,
+        derivedArabic: [e.arabicMasdar, e.arabicActiveParticiple, e.arabicPast3ms],
+        englishGloss: e.englishNoun || e.englishVerb,
+      })),
+      traversedRelations: edgeLog.slice(0, 6),
+      grownFromWeb: params.sourceHost ? [params.sourceHost] : [],
+      selectedClauses: [],
+      prunedClauses: [],
+      zeroHardcodedVerified: true,
+    },
+    diagnostics: [
+      `Active-turn topic anchor: ${activeTopic.term} (${activeTopic.arabicSurface} · ${activeTopic.root})`,
+      `Aspect root: ${followUp.aspectRaw} → ${aspectArFormatted} (${followUp.aspectRoot}) [${followUp.triggerPattern}]`,
+      ...(params.sectionTitle ? [`Grounded Wikipedia Section: ${params.sectionTitle}`] : []),
+      ...(params.sourceUrl ? [`Source URL: ${params.sourceUrl}`] : []),
+      ...(params.sourceSha256 ? [`Source SHA-256: ${params.sourceSha256.slice(0, 16)}…`] : []),
+    ],
   };
 }
 

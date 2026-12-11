@@ -11,16 +11,11 @@
  * Zero hardcoded tiny translation maps, zero Node `fs`, zero LLM calls.
  */
 
-import {
-  BILINGUAL_DICTIONARY_ENTRIES,
-  EXPANDED_BILINGUAL_ENTITIES,
-  EXPANDED_BILINGUAL_VERBS,
-  EXTENDED_PROPER_AND_COMMON_NOUNS,
-} from './dictionary';
-import { DEFAULT_LEXICON, Gender, stripDiacritics } from './lexicon';
+import { EXPANDED_BILINGUAL_VERBS } from './dictionary';
+import { Gender, stripDiacritics } from './lexicon';
 import { inferArabicEntityGender } from './morphologicalAlgebra';
-import { synthesizeWord } from './unzipper';
-import { BILINGUAL_ENTITIES, BILINGUAL_VERBS, BilingualVerbEntry } from './uxBridge';
+import { getAllUnifiedRootEntries } from './rootLexiconRegistry';
+import { BILINGUAL_VERBS, BilingualVerbEntry } from './uxBridge';
 import { V7_PREDICATE_LEXICON } from './v7CausalFrames';
 
 // ============================================================================
@@ -198,111 +193,33 @@ function initRosettaBridge(): void {
     );
   }
 
-  // 2. BILINGUAL_ENTITIES + EXPANDED_BILINGUAL_ENTITIES (`uxBridge.ts` + `dictionary.ts`)
-  for (const ent of [...BILINGUAL_ENTITIES, ...EXPANDED_BILINGUAL_ENTITIES]) {
-    let surfaceAr = ent.properSurface;
-    if (!surfaceAr && ent.root && ent.pattern) {
-      try {
-        const rootEntry = DEFAULT_LEXICON.roots.find((r) => r.root === ent.root) ?? {
-          root: ent.root,
-          core_meaning: ent.egressLabel,
-        };
-        const patternEntry = DEFAULT_LEXICON.patterns.find((p) => p.pattern === ent.pattern);
-        if (patternEntry) {
-          surfaceAr = synthesizeWord(rootEntry, patternEntry).word.normalize('NFC');
-        }
-      } catch {
-        surfaceAr = undefined;
-      }
-    }
-    if (!surfaceAr) continue;
-
-    const bareVoc = stripDiacritics(surfaceAr).trim();
+  // 2. Single Unified Root-Indexed Lexicon Registry (consolidates UX Bridge, Dictionary, Web SOT, and Core Lexicon)
+  for (const entry of getAllUnifiedRootEntries()) {
+    const bareVoc = stripDiacritics(entry.arabicSurface).replace(/[\u064B-\u0650]/g, '').trim();
     const arBare = bareVoc.replace(/^ال/, '');
     const stem = basicNormalizeStem(arBare);
     const canonicalKey = PLACE_SYNONYM_CANONICAL[stem]?.key ?? stem;
-    const isProper = !ent.isCommon && !ent.egressIndefinite && !ent.egressLabel.toLowerCase().startsWith('the ') && !ent.egressLabel.toLowerCase().startsWith('a ');
-    const arDefinite = isProper
-      ? bareVoc
-      : bareVoc.startsWith('ال')
-        ? bareVoc
-        : `ال${bareVoc}`;
-    const enDef = ent.egressLabel;
+    const enDef = entry.englishCanonical;
     const enBare = enDef.replace(/^(?:the|a|an)\s+/i, '').trim();
-    const animacy = inferAnimacyFromLexiconOrSurface(arBare, isProper ? 'proper' : 'common', enBare);
-
-    registerRosettaRecord(
-      {
-        canonicalKey,
-        arBare,
-        arDefinite,
-        enDefinite: enDef,
-        enBare,
-        gender: ent.gender,
-        animacy,
-        isProperOrLocation: isProper,
-      },
-      ent.englishAliases,
-      [bareVoc, arDefinite]
+    const animacy = inferAnimacyFromLexiconOrSurface(
+      arBare,
+      entry.isProperOrLocation ? 'proper' : 'common',
+      enBare
     );
-  }
-
-  // 3. DEFAULT_LEXICON & EXTENDED_PROPER_AND_COMMON_NOUNS (`lexicon.ts` + `dictionary.ts`)
-  for (const noun of [...DEFAULT_LEXICON.proper_nouns, ...EXTENDED_PROPER_AND_COMMON_NOUNS]) {
-    const bareVoc = stripDiacritics(noun.surface).trim();
-    const arBare = bareVoc.replace(/^ال/, '');
-    const stem = basicNormalizeStem(arBare);
-    const canonicalKey = PLACE_SYNONYM_CANONICAL[stem]?.key ?? stem;
-    const isProperOrLoc = noun.category === 'proper' || noun.category === 'location';
-    const rawGloss = (noun.gloss ?? '').split(/[/,(]/)[0]?.trim();
-    if (!rawGloss) continue;
-
-    const enBare = rawGloss;
-    const enDef = isProperOrLoc ? rawGloss : `the ${rawGloss.toLowerCase()}`;
-    const arDefinite =
-      noun.category === 'proper' || bareVoc.startsWith('ال') ? bareVoc : `ال${bareVoc}`;
-    const animacy = inferAnimacyFromLexiconOrSurface(arBare, noun.category, enBare);
 
     registerRosettaRecord(
       {
         canonicalKey,
         arBare,
-        arDefinite,
-        enDefinite: enDef,
+        arDefinite: entry.arabicDefinite,
+        enDefinite: entry.isProperOrLocation ? enBare : enDef.toLowerCase().startsWith('the ') || enDef.toLowerCase().startsWith('a ') ? enDef : `the ${enBare.toLowerCase()}`,
         enBare,
-        gender: noun.gender,
+        gender: entry.gender,
         animacy,
-        isProperOrLocation: isProperOrLoc,
+        isProperOrLocation: entry.isProperOrLocation,
       },
-      [rawGloss],
-      [bareVoc, arDefinite]
-    );
-  }
-
-  // 4. Rich dictionary nouns & adjectives (`BILINGUAL_DICTIONARY_ENTRIES`)
-  for (const entry of BILINGUAL_DICTIONARY_ENTRIES) {
-    if (entry.pos !== 'N') continue;
-    const bareVoc = stripDiacritics(entry.arabicSurface).replace(/\u064C|\u064D|\u064B/g, '').trim();
-    const arBare = bareVoc.replace(/^ال/, '');
-    const stem = basicNormalizeStem(arBare);
-    const canonicalKey = PLACE_SYNONYM_CANONICAL[stem]?.key ?? stem;
-    const primaryEn = entry.englishGlosses[0];
-    if (!primaryEn) continue;
-    const gender: Gender = /ة$/.test(arBare) ? 'F' : 'M';
-    const animacy = inferAnimacyFromLexiconOrSurface(arBare, 'common', primaryEn);
-    registerRosettaRecord(
-      {
-        canonicalKey,
-        arBare,
-        arDefinite: bareVoc.startsWith('ال') ? bareVoc : `ال${bareVoc}`,
-        enDefinite: `the ${primaryEn}`,
-        enBare: primaryEn,
-        gender,
-        animacy,
-        isProperOrLocation: false,
-      },
-      [primaryEn],
-      [bareVoc]
+      entry.englishAliases,
+      [bareVoc, entry.arabicDefinite]
     );
   }
 }

@@ -328,120 +328,300 @@ export const V7_EXHAUSTIVE_PARTITIONS: readonly ExhaustivePartitionRule[] = [
 ];
 
 /**
- * Arabic verb surface/stem table covering the 30 situation-calculus verb classes in v7 `frames.json`.
+ * Pure algebraic root + wazn (Arabic morphological form) mapping for situation-calculus
+ * verb frames. Replaces the legacy 200-entry conjugated surface table with live FST /
+ * `decomposeArabicVerb` root+form extraction so ANY Arabic conjugation (past, present,
+ * feminine, dual, plural, 1st/2nd person, Form I-X, unhamzated orthography) resolves
+ * deterministically from its `(root, wazn)` tuple.
  */
-const ARABIC_VERB_FRAME_MAP: Record<string, VerbFrameClass> = {
-  // motion_in
-  دخل: 'motion_in', يدخل: 'motion_in', دخلت: 'motion_in', تدخل: 'motion_in',
-  ولج: 'motion_in', يلج: 'motion_in', ولجت: 'motion_in',
-  // motion_out
-  خرج: 'motion_out', يخرج: 'motion_out', خرجت: 'motion_out', تخرج: 'motion_out',
-  غادر: 'motion_out', يغادر: 'motion_out', غادرت: 'motion_out', تغادر: 'motion_out',
-  رحل: 'motion_out', يرحل: 'motion_out', رحلت: 'motion_out',
-  انصرف: 'motion_out', ينصرف: 'motion_out', انصرفت: 'motion_out',
-  // motion_to
-  ذهب: 'motion_to', يذهب: 'motion_to', ذهبت: 'motion_to', تذهب: 'motion_to',
-  سافر: 'motion_to', يسافر: 'motion_to', سافرت: 'motion_to',
-  وصل: 'motion_to', يصل: 'motion_to', وصلت: 'motion_to', تصل: 'motion_to',
-  رجع: 'motion_to', يرجع: 'motion_to', رجعت: 'motion_to', ترجع: 'motion_to',
-  عاد: 'motion_to', يعود: 'motion_to', عادت: 'motion_to', تعود: 'motion_to',
-  اتى: 'motion_to', ياتي: 'motion_to', اتت: 'motion_to',
-  جاء: 'motion_to', يجيء: 'motion_to', جاءت: 'motion_to',
-  انتقل: 'motion_to', ينتقل: 'motion_to', انتقلت: 'motion_to',
-  // stay
-  بقي: 'stay', يبقى: 'stay', بقيت: 'stay',
-  مكث: 'stay', يمكث: 'stay', مكثت: 'stay',
-  ظل: 'stay', يظل: 'stay', ظلت: 'stay',
-  لبث: 'stay', يلبث: 'stay',
-  // acquire
-  اخذ: 'acquire', ياخذ: 'acquire', اخذت: 'acquire', تاخذ: 'acquire',
-  اشترى: 'acquire', يشتري: 'acquire', اشترت: 'acquire', تشتري: 'acquire',
-  التقط: 'acquire', يلتقط: 'acquire', التقطت: 'acquire',
-  استلم: 'acquire', يستلم: 'acquire', استلمت: 'acquire',
-  نال: 'acquire', ينال: 'acquire', نالت: 'acquire',
-  حمل: 'acquire', يحمل: 'acquire', حملت: 'acquire',
-  // transfer
-  اعطى: 'transfer', يعطي: 'transfer', اعطت: 'transfer', تعطي: 'transfer',
-  وهب: 'transfer', يهب: 'transfer', وهبت: 'transfer',
-  منح: 'transfer', يمنح: 'transfer', منحت: 'transfer',
-  اهدى: 'transfer', يهدي: 'transfer', اهدت: 'transfer',
-  سلم: 'transfer', يسلم: 'transfer', سلمت: 'transfer',
-  ناول: 'transfer', يناول: 'transfer', ناولت: 'transfer',
-  // sell
-  باع: 'sell', يبيع: 'sell', باعت: 'sell', تبيع: 'sell',
-  // put / drop / leave object
-  وضع: 'put', يضع: 'put', وضعت: 'put', تضع: 'put',
-  ترك: 'put', يترك: 'put', تركت: 'put', تترك: 'put',
-  القى: 'put', يلقي: 'put', القت: 'put',
-  خبا: 'put', يخبي: 'put', خبات: 'put',
-  حفظ: 'put', يحفظ: 'put', حفظت: 'put',
-  // lose
-  فقد: 'lose', يفقد: 'lose', فقدت: 'lose',
-  اضاع: 'lose', يضيع: 'lose', اضاعت: 'lose',
-  ضيع: 'lose', ضيعت: 'lose',
-  // consume
-  اكل: 'consume', ياكل: 'consume', اكلت: 'consume', تاكل: 'consume',
-  شرب: 'consume', يشرب: 'consume', شربت: 'consume', تشرب: 'consume',
-  ابتلع: 'consume', يبتلع: 'consume',
-  // destroy
-  كسر: 'destroy', يكسر: 'destroy', كسرت: 'destroy',
-  حطم: 'destroy', يحطم: 'destroy', حطمت: 'destroy',
-  اتلف: 'destroy', يتلف: 'destroy', اتلفت: 'destroy',
-  احرق: 'destroy', يحرق: 'destroy', احرقت: 'destroy',
-  // open / close
-  فتح: 'open', يفتح: 'open', فتحت: 'open', تفتح: 'open',
-  اغلق: 'close', يغلق: 'close', اغلقت: 'close', تغلق: 'close',
-  قفل: 'close', يقفل: 'close', قفلت: 'close',
-  اقفل: 'close', يقفلل: 'close', اقفلت: 'close',
-  // ignite / extinguish
-  اشعل: 'ignite', يشعل: 'ignite', اشعلت: 'ignite',
-  اضاء: 'ignite', يضيء: 'ignite', اضاءت: 'ignite',
-  اطفا: 'extinguish', يطفئ: 'extinguish', اطفات: 'extinguish', يطفي: 'extinguish',
-  // die / kill
-  مات: 'die', يموت: 'die', ماتت: 'die', تموت: 'die',
-  توفي: 'die', يتوفى: 'die', توفيت: 'die',
-  هلك: 'die', يهلك: 'die', هلكت: 'die',
-  قتل: 'kill', يقتل: 'kill', قتلت: 'kill',
-  ذبح: 'kill', يذبح: 'kill', ذبحت: 'kill',
-  // sleep / wake
-  نام: 'sleep', ينام: 'sleep', نامت: 'sleep',
-  استيقظ: 'wake', يستيقظ: 'wake', استيقظت: 'wake',
-  صحا: 'wake', يصحو: 'wake', صحت: 'wake',
-  // sit / stand
-  جلس: 'sit', يجلس: 'sit', جلست: 'sit',
-  قعد: 'sit', يقعد: 'sit', قعدت: 'sit',
-  وقف: 'stand', يقف: 'stand', وقفت: 'stand',
-  // health
-  مرض: 'fall_ill', يمرض: 'fall_ill', مرضت: 'fall_ill',
-  شفي: 'recover', يشفى: 'recover', شفيت: 'recover',
-  تعافى: 'recover', يتعافى: 'recover', تعافت: 'recover',
-  // epistemic
-  اخبر: 'tell', يخبر: 'tell', اخبرت: 'tell',
-  ابلغ: 'tell', يبلغ: 'tell', ابلغت: 'tell',
-  علم: 'know', يعلم: 'know', علمت: 'know',
-  عرف: 'know', يعرف: 'know', عرفت: 'know',
-  نسي: 'forget', ينسى: 'forget', نسيت: 'forget',
-  // own
-  ملك: 'own', يملك: 'own', يمتلك: 'own', تملك: 'own', امتلك: 'own',
-  // create (v7 frames.json)
-  انشا: 'create', انشأ: 'create', ينشئ: 'create', انشات: 'create', تنشئ: 'create',
-  بنى: 'create', بني: 'create', يبني: 'create', بنت: 'create', تبني: 'create',
-  صنع: 'create', يصنع: 'create', صنعت: 'create', تصنع: 'create',
-  خلق: 'create', يخلق: 'create', خلقت: 'create',
-  اسس: 'create', يؤسس: 'create', اسست: 'create',
-  شيد: 'create', يشيد: 'create', شيدت: 'create',
-  ابتكر: 'create', يبتكر: 'create', ابتكرت: 'create',
-  // send (v7 frames.json)
-  ارسل: 'send', يرسل: 'send', ارسلت: 'send', ترسل: 'send',
-  بعث: 'send', يبعث: 'send', بعثت: 'send', تبعث: 'send',
-  // perceive (v7 frames.json)
-  راى: 'perceive', راي: 'perceive', يرى: 'perceive', رات: 'perceive', ترى: 'perceive',
-  شاهد: 'perceive', يشاهد: 'perceive', شاهدت: 'perceive', تشاهد: 'perceive',
-  سمع: 'perceive', يسمع: 'perceive', سمعت: 'perceive', تسمع: 'perceive',
-  لاحظ: 'perceive', يلاحظ: 'perceive', لاحظت: 'perceive',
-  ابصر: 'perceive', يبصر: 'perceive', ابصرت: 'perceive',
-  لمح: 'perceive', يلمح: 'perceive', لمحت: 'perceive',
+const ROOT_FORM_TO_VERB_FRAME: Readonly<Record<string, VerbFrameClass>> = {
+  // Form III (فاعَلَ)
+  'غ-د-ر:III': 'motion_out',
+  'س-ف-ر:III': 'motion_to',
+  'ن-و-ل:III': 'transfer',
+  'ش-ه-د:III': 'perceive',
+  'ل-ح-ظ:III': 'perceive',
+  // Form IV (أفْعَلَ — ONLY inherently Form IV frame verbs; Form IV causatives like `أجلس`/`أخرج`/`أدخل` stay in M1 morph_action!)
+  'ع-ط-و:IV': 'transfer',
+  'ع-ط-ي:IV': 'transfer',
+  'ه-د-ي:IV': 'transfer',
+  'ل-ق-ي:IV': 'put',
+  'ض-ي-ع:IV': 'lose',
+  'ت-ل-ف:IV': 'destroy',
+  'ح-ر-ق:IV': 'destroy',
+  'غ-ل-ق:IV': 'close',
+  'ق-ف-ل:IV': 'close',
+  'ش-ع-ل:IV': 'ignite',
+  'ض-و-ء:IV': 'ignite',
+  'ط-ف-أ:IV': 'extinguish',
+  'ط-ف-ي:IV': 'extinguish',
+  'خ-ب-ر:IV': 'tell',
+  'ب-ل-غ:IV': 'tell',
+  'ن-ش-أ:IV': 'create',
+  'أ-س-س:IV': 'create',
+  'ر-س-ل:IV': 'send',
+  'ب-ص-ر:IV': 'perceive',
+  // Form V (تفعّل)
+  'و-ف-ي:V': 'die',
+  'م-ل-ك:V': 'own',
+  // Form VI (تفاعَلَ)
+  'ع-ف-ي:VI': 'recover',
+  'ع-ف-و:VI': 'recover',
+  // Form VII (انفعل — ONLY motion_out `انصرف`; anticausatives `انفتح`/`انكسر` stay in morph_action!)
+  'ص-ر-ف:VII': 'motion_out',
+  // Form VIII (افتعل)
+  'ن-ق-ل:VIII': 'motion_to',
+  'ش-ر-ي:VIII': 'acquire',
+  'ل-ق-ط:VIII': 'acquire',
+  'س-ل-م:VIII': 'acquire',
+  'ب-ل-ع:VIII': 'consume',
+  'م-ل-ك:VIII': 'own',
+  'ب-ك-ر:VIII': 'create',
+  // Form X (استفعل — ONLY `استيقظ`; conatives `استفتح`/`استعلم` stay in Form X attempt guards!)
+  'ي-ق-ظ:X': 'wake',
+  // Explicit Form I vs Form II disambiguation (`عَلِمَ` = know vs `عَلَّمَ` = teach/morph_action)
+  'ع-ل-م:I': 'know',
 };
+
+const ROOT_TO_VERB_FRAME_BASE: Readonly<Record<string, VerbFrameClass>> = {
+  // motion_in
+  'د-خ-ل': 'motion_in',
+  'و-ل-ج': 'motion_in',
+  // motion_out
+  'خ-ر-ج': 'motion_out',
+  'ر-ح-ل': 'motion_out',
+  // motion_to
+  'ذ-ه-ب': 'motion_to',
+  'و-ص-ل': 'motion_to',
+  'ر-ج-ع': 'motion_to',
+  'ع-و-د': 'motion_to',
+  'أ-ت-ي': 'motion_to',
+  'ج-ي-أ': 'motion_to',
+  // stay
+  'ب-ق-ي': 'stay',
+  'م-ك-ث': 'stay',
+  'ظ-ل-ل': 'stay',
+  'ل-ب-ث': 'stay',
+  // acquire
+  'أ-خ-ذ': 'acquire',
+  'ن-ي-ل': 'acquire',
+  'ن-و-ل': 'acquire',
+  'ح-م-ل': 'acquire',
+  // transfer
+  'ع-ط-و': 'transfer',
+  'ع-ط-ي': 'transfer',
+  'و-ه-ب': 'transfer',
+  'م-ن-ح': 'transfer',
+  'ه-د-ي': 'transfer',
+  'س-ل-م': 'transfer',
+  // sell
+  'ب-ي-ع': 'sell',
+  // put / drop / leave object
+  'و-ض-ع': 'put',
+  'ت-ر-ك': 'put',
+  'ل-ق-ي': 'put',
+  'خ-ب-أ': 'put',
+  'خ-ب-و': 'put',
+  'ح-ف-ظ': 'put',
+  // lose
+  'ف-ق-د': 'lose',
+  'ض-ي-ع': 'lose',
+  // consume
+  'أ-ك-ل': 'consume',
+  'ش-ر-ب': 'consume',
+  // destroy
+  'ك-س-ر': 'destroy',
+  'ح-ط-م': 'destroy',
+  'ت-ل-ف': 'destroy',
+  'ح-ر-ق': 'destroy',
+  // open / close
+  'ف-ت-ح': 'open',
+  'غ-ل-ق': 'close',
+  'ق-ف-ل': 'close',
+  // ignite / extinguish
+  'ش-ع-ل': 'ignite',
+  'ض-و-ء': 'ignite',
+  'ط-ف-أ': 'extinguish',
+  'ط-ف-ي': 'extinguish',
+  // die / kill
+  'م-و-ت': 'die',
+  'و-ف-ي': 'die',
+  'ه-ل-ك': 'die',
+  'ق-ت-ل': 'kill',
+  'ذ-ب-ح': 'kill',
+  // sleep / wake
+  'ن-و-م': 'sleep',
+  'ص-ح-و': 'wake',
+  // sit / stand
+  'ج-ل-س': 'sit',
+  'ق-ع-د': 'sit',
+  'و-ق-ف': 'stand',
+  // health
+  'م-ر-ض': 'fall_ill',
+  'ش-ف-ي': 'recover',
+  // epistemic
+  'خ-ب-ر': 'tell',
+  'ب-ل-غ': 'tell',
+  'ع-ر-ف': 'know',
+  'ن-س-ي': 'forget',
+  // own
+  'م-ل-ك': 'own',
+  // create
+  'ن-ش-أ': 'create',
+  'ب-ن-ي': 'create',
+  'ص-ن-ع': 'create',
+  'خ-ل-ق': 'create',
+  'أ-س-س': 'create',
+  'ش-ي-د': 'create',
+  // send
+  'ر-س-ل': 'send',
+  'ب-ع-ث': 'send',
+  // perceive
+  'ر-أ-ي': 'perceive',
+  'س-م-ع': 'perceive',
+  'ب-ص-ر': 'perceive',
+  'ل-م-ح': 'perceive',
+};
+
+function canonicalizeRootWeakFinal(root: string): string {
+  return root.replace(/-ى$/, '-ي');
+}
+
+/**
+ * Pure algebraic Arabic verb frame classifier backed by `decomposeArabicVerb`:
+ * peels verbal person/number suffixes (dual `ا`, plural `وا`/`ون`/`ان`/`ين`, `نا`/`تم`),
+ * restores omitted orthographic hamza on Form IV / Mahmuz stems when needed, and maps
+ * `(root, wazn)` directly into `VerbFrameClass` — zero hardcoded conjugation tables.
+ */
+export function resolveArabicVerbFrame(
+  rawToken: string,
+  jussiveContext?: boolean
+): VerbFrameClass | undefined {
+  const cleaned = rawToken.trim().replace(/^[.,;:?!؟«»"'()[\]]+|[.,;:?!؟«»"'()[\]]+$/g, '');
+  if (!cleaned || !/[\u0600-\u06FF]/.test(cleaned)) return undefined;
+  const bare = cleaned.replace(/[\u064B-\u065F\u0670]/g, '');
+  if (bare.length < 2) return undefined;
+
+  // Build pure morphological stem hypotheses (raw first to preserve explicit shadda/hamza)
+  const stemCandidates: string[] = [cleaned];
+  if (bare !== cleaned) stemCandidates.push(bare);
+
+  // Peel verbal subject-agreement suffixes algebraically:
+  //   - Past 3mp `وا` (`دخلوا`->`دخل`, `أغلقوا`->`أغلق`, `اشتروا`->`اشترى`)
+  //   - Past 2p/1p `تما`/`تم`/`تن`/`نا` (`دخلنا`->`دخل`, `أغلقتم`->`أغلق`)
+  //   - Imperfect dual/plural `ون`/`ان`/`ين` (`يدخلون`->`يدخل`, `يغادران`->`يغادر`)
+  //   - Past dual `ا` on 4+ char verbs (`دخلا`->`دخل`, `فتحا`->`فتح`, `أغلقا`->`أغلق`)
+  const addPeeled = (s: string) => {
+    if (s.length >= 2 && !stemCandidates.includes(s)) stemCandidates.push(s);
+  };
+  if (bare.length >= 5 && bare.endsWith('وا')) {
+    const base = bare.slice(0, -2);
+    addPeeled(base);
+    if (base.length >= 3) addPeeled(`${base}ى`);
+  }
+  if (bare.length >= 5 && (bare.endsWith('تم') || bare.endsWith('تن') || bare.endsWith('نا'))) {
+    addPeeled(bare.slice(0, -2));
+  }
+  if (bare.length >= 6 && bare.endsWith('تما')) {
+    addPeeled(bare.slice(0, -3));
+  }
+  if (
+    bare.length >= 5 &&
+    (bare.startsWith('ي') || bare.startsWith('ت')) &&
+    (bare.endsWith('ون') || bare.endsWith('ان') || bare.endsWith('ين'))
+  ) {
+    addPeeled(bare.slice(0, -2));
+  }
+  if (
+    bare.length >= 4 &&
+    bare.endsWith('ا') &&
+    !bare.startsWith('ا') &&
+    !bare.startsWith('أ')
+  ) {
+    addPeeled(bare.slice(0, -1));
+  }
+  // Past 3fs `ت` on 4+ char verbs (including defective Form IV/VIII `أعطت`->`أعطى`, `اشترت`->`اشترى`, `باعت`->`باع`)
+  if (bare.length >= 4 && bare.endsWith('ت')) {
+    const base = bare.slice(0, -1);
+    addPeeled(base);
+    if (base.length >= 3) addPeeled(`${base}ى`);
+  }
+
+  // Pure orthographic hamza restoration hypotheses for unhamzated casual Arabic input
+  // (e.g. `اغلق`->`أغلق`, `اطفا`->`أطفأ`, `اكل`->`أكل`, `ياكل`->`يأكل`, `راى`->`رأى`)
+  const expandedCandidates: string[] = [];
+  const pushUnique = (s: string) => {
+    if (s && !expandedCandidates.includes(s)) expandedCandidates.push(s);
+  };
+  for (const cand of stemCandidates) {
+    const b = cand.replace(/[\u064B-\u065F\u0670]/g, '');
+    pushUnique(cand);
+    if (b.startsWith('ا') && (b.length === 3 || b.length === 4 || (b.length === 5 && b.endsWith('ت')))) {
+      const withHamza = `أ${b.slice(1)}`;
+      pushUnique(withHamza);
+      if (withHamza.endsWith('ا')) pushUnique(`${withHamza.slice(0, -1)}أ`);
+      if (withHamza.endsWith('ات')) pushUnique(`${withHamza.slice(0, -2)}أت`);
+    }
+    if ((b.startsWith('يا') || b.startsWith('تا')) && b.length === 4) {
+      pushUnique(`${b[0]}أ${b.slice(2)}`);
+    }
+    if ((b.length === 3 && b[1] === 'ا' && (b[2] === 'ى' || b[2] === 'ي')) || (b.length === 3 && b[1] === 'ا' && b[2] === 'ت')) {
+      pushUnique(`${b[0]}أ${b[2] === 'ي' ? 'ى' : b[2]}`);
+    }
+    if (b.length === 2 && !b.startsWith('ي') && !b.startsWith('ت')) {
+      pushUnique(`${b}\u0651`);
+    }
+  }
+
+  for (const cand of expandedCandidates) {
+    const b = cand.replace(/[\u064B-\u065F\u0670]/g, '');
+
+    // Form VIII with ل-initial root (`التقط` / `التقطت` -> `ل-ق-ط:VIII`)
+    if (b.startsWith('الت') && (b.length === 5 || (b.length === 6 && b.endsWith('ت')))) {
+      const root8 = `${b[1]}-${b[3]}-${b[4]}`;
+      const f8 = ROOT_FORM_TO_VERB_FRAME[`${root8}:VIII`];
+      if (f8) return f8;
+    }
+
+    // 2-char geminate past (`ظل` -> `ظ-ل-ل:I`)
+    if (b.length === 2 && !b.startsWith('ي') && !b.startsWith('ت')) {
+      const gemRoot = `${b[0]}-${b[1]}-${b[1]}`;
+      const gemFrame = ROOT_TO_VERB_FRAME_BASE[gemRoot];
+      if (gemFrame) return gemFrame;
+    }
+
+    // Defective 3fs past elision (`بنت` -> `ب-ن-ي:I`, `اتت` -> `أ-ت-ي:I`, `رات` -> `ر-أ-ي:I`)
+    if (b.length === 3 && b.endsWith('ت') && b[1] !== 'ا') {
+      const defY = `${b[0]}-${b[1]}-ي`;
+      const defW = `${b[0]}-${b[1]}-و`;
+      if (ROOT_TO_VERB_FRAME_BASE[defY]) return ROOT_TO_VERB_FRAME_BASE[defY];
+      if (ROOT_TO_VERB_FRAME_BASE[defW]) return ROOT_TO_VERB_FRAME_BASE[defW];
+    }
+
+    const dec = decomposeArabicVerb(cand, { jussiveContext });
+    if (!dec) continue;
+    const root = canonicalizeRootWeakFinal(dec.root);
+
+    // 1. Exact (root, wazn) lookup takes priority
+    const exact = ROOT_FORM_TO_VERB_FRAME[`${root}:${dec.form}`];
+    if (exact) return exact;
+
+    // 2. Base agentive lookup ONLY for Forms I / II (Form IV verbs must be explicitly registered
+    //    in ROOT_FORM_TO_VERB_FRAME so Form IV causatives like `أجلس`/`أخرج`/`أدخل` flow to M1 morph_action!)
+    if (dec.form === 'I' || dec.form === 'II') {
+      const base = ROOT_TO_VERB_FRAME_BASE[root];
+      if (base) return base;
+    }
+
+    // Never strip explicit shadda/derivational morphology from a valid derived verb (`علّم` II, `انكسر` VII, `استفتح` X),
+    // EXCEPT when checking defective 3fs past `-ت` elision (`اشترت` -> `اشترى`, `أعطت` -> `أعطى`).
+    if (cand === cleaned && dec.explicitDerived && !bare.endsWith('ت')) {
+      return undefined;
+    }
+  }
+
+  return undefined;
+}
 
 // ============================================================================
 // 2. WORLD-STATE DATA MODEL (SERIALIZABLE, IMMUTABLE UPDATES)
@@ -584,6 +764,85 @@ export interface GoalSeekFact {
   proofHash: string;
 }
 
+export interface ConceptualRelationFact {
+  id: string;
+  subjectKey: string;
+  subjectAr: string;
+  subjectEn: string;
+  subjectRoot: string;
+  relationKey: string;
+  relationKind: 'IS_A' | 'ROLE_OF' | 'PREDICATE_FOR' | 'ACTION' | 'IN_STATE';
+  relationAr: string;
+  relationEn: string;
+  relationRoot: string;
+  objectKey: string;
+  objectAr: string;
+  objectEn: string;
+  objectRoot: string;
+  polarity: 'POSITIVE' | 'NEGATIVE';
+  clauseAr: string;
+  clauseEn: string;
+  source: 'USER_ASSERTION' | 'WEB_SOT_GROUNDING' | 'DICTIONARY_SEED';
+  step: number;
+  premise: string;
+  proofHash: string;
+}
+
+export interface UniversalPredicatePattern {
+  subjectKind: 'VAR_X' | 'CONST';
+  subjectKey?: string;
+  subjectAr?: string;
+  subjectEn?: string;
+  subjectRoot?: string;
+  relationKey: string;
+  relationKind: 'IS_A' | 'ROLE_OF' | 'PREDICATE_FOR' | 'ACTION' | 'IN_STATE';
+  relationAr: string;
+  relationEn: string;
+  relationRoot: string;
+  preposition?: string;
+  objectKind: 'NONE' | 'CONST' | 'VAR_X';
+  objectKey: string;
+  objectAr: string;
+  objectEn: string;
+  objectRoot: string;
+  polarity: 'POSITIVE' | 'NEGATIVE';
+}
+
+export interface UniversalConceptualRule {
+  id: string;
+  ruleKind: 'UNIVERSAL_ALL' | 'UNIVERSAL_NO' | 'CONDITIONAL_IF_THEN';
+  antecedent: UniversalPredicatePattern;
+  consequent: UniversalPredicatePattern;
+  clauseAr: string;
+  clauseEn: string;
+  roots: string[];
+  step: number;
+  premise: string;
+  proofHash: string;
+}
+
+export interface DisjunctiveConstraintFact {
+  id: string;
+  branches: UniversalPredicatePattern[];
+  clauseAr: string;
+  clauseEn: string;
+  roots: string[];
+  step: number;
+  premise: string;
+  proofHash: string;
+}
+
+export interface UnitRateFact {
+  containerKey: string;
+  containerDisplay: string;
+  itemKey: string;
+  itemDisplay: string;
+  perUnit: string; // serialized exact BigInt
+  step: number;
+  premise: string;
+  proofHash: string;
+}
+
 export interface SituationWorldState {
   stepCounter: number;
   entityDisplays: Record<string, string>;
@@ -597,8 +856,16 @@ export interface SituationWorldState {
   comparatives: Record<string, ComparativeEdge[]>;
   partitionCounts: Record<string, Record<string, PartitionCountFact>>;
   inventories: Record<string, Record<string, InventoryLedger>>;
+  /** Multiplicative unit-capacity & rate algebra (`Each box has 6 pens`, `في كل صندوق 6 أقلام`) */
+  unitRates?: UnitRateFact[];
   verbEvents: Record<string, Record<string, VerbEventFact>>;
   morphFacts: Record<string, Record<string, MorphFactRecord>>;
+  /** Unified Arabic-Core Conceptual & Relational Propositions (shared across user assertions & grounded web/dictionary concepts) */
+  conceptualRelations?: Record<string, ConceptualRelationFact>;
+  /** First-order universal syllogistic & causal rules (`All X ...`, `No X ...`, `If P then Q`, `كل X ...`) */
+  universalRules?: UniversalConceptualRule[];
+  /** Disjunctive constraints (`Either A or B`, `إما A أو B`) for disjunctive syllogism elimination */
+  disjunctions?: DisjunctiveConstraintFact[];
   eventLog: Array<{
     step: number;
     kind: string;
@@ -621,15 +888,26 @@ export function createEmptySituationState(): SituationWorldState {
     comparatives: {},
     partitionCounts: {},
     inventories: {},
+    unitRates: [],
     verbEvents: {},
     morphFacts: {},
+    conceptualRelations: {},
+    universalRules: [],
+    disjunctions: [],
     eventLog: [],
   };
 }
 
 export function hasSituationKnowledge(state?: SituationWorldState | null): boolean {
   if (!state) return false;
-  return state.stepCounter > 0 || state.eventLog.length > 0;
+  return (
+    state.stepCounter > 0 ||
+    state.eventLog.length > 0 ||
+    Object.keys(state.conceptualRelations ?? {}).length > 0 ||
+    (state.universalRules?.length ?? 0) > 0 ||
+    (state.disjunctions?.length ?? 0) > 0 ||
+    (state.unitRates?.length ?? 0) > 0
+  );
 }
 
 // ============================================================================
@@ -794,9 +1072,43 @@ function normalizeCountedNoun(raw: string): { key: string; display: string; dual
   if (itemAliases[norm]) {
     return { key: itemAliases[norm], display: cleaned, dualImplied };
   }
-  // English regular plural strip
+  // Pure morphological English plural normalization (`boxes`->`box`, `candies`->`candy`, `pens`->`pen`)
+  if (/^[a-z]{4,}ies$/.test(norm)) {
+    return { key: `${norm.slice(0, -3)}y`, display: cleaned, dualImplied: false };
+  }
+  if (/^[a-z]{2,}(?:ch|sh|x|z|s)es$/.test(norm)) {
+    return { key: norm.slice(0, -2), display: cleaned, dualImplied: false };
+  }
   if (/^[a-z]{3,}s$/.test(norm) && !norm.endsWith('ss')) {
     return { key: norm.slice(0, -1), display: cleaned, dualImplied: false };
+  }
+  // Pure Classical Arabic Awzan plural & tanwin-alif normalization (zero hardcoded item lists):
+  if (/[\u0600-\u06FF]/.test(norm)) {
+    // Strip unvoweled indefinite accusative alif (`قلما`->`قلم`, `دينارا`->`دينار`, `صندوقا`->`صندوق`)
+    const noTanwin = norm.length >= 4 && norm.endsWith('ا') ? norm.slice(0, -1) : norm;
+    if (itemAliases[noTanwin]) {
+      return { key: itemAliases[noTanwin], display: cleaned, dualImplied };
+    }
+    // Quadriliteral broken plural `فعاليـل` (`صناديق`, `عصافير`, `براميل`) <-> singular `فعلول`/`فعيل`/`فعول` (`صندوق`, `عصفور`, `برميل`)
+    const mQuadPl = noTanwin.match(/^([\u0621-\u064A])([\u0621-\u064A])ا([\u0621-\u064A])ي([\u0621-\u064A])$/);
+    if (mQuadPl) {
+      return { key: `q4:${mQuadPl[1]}${mQuadPl[2]}${mQuadPl[3]}${mQuadPl[4]}`, display: cleaned, dualImplied: false };
+    }
+    const mQuadSg = noTanwin.match(/^([\u0621-\u064A])([\u0621-\u064A])([\u0621-\u064A])[وي]([\u0621-\u064A])$/);
+    if (mQuadSg) {
+      return { key: `q4:${mQuadSg[1]}${mQuadSg[2]}${mQuadSg[3]}${mQuadSg[4]}`, display: cleaned, dualImplied: false };
+    }
+    // Broken plural `أفعال` (`أكياس`->`كيس`, `أطباق`->`طبق`, `أقلام`->`قلم`)
+    const mAfal = noTanwin.match(/^ا([\u0621-\u064A]{2})ا([\u0621-\u064A])$/);
+    if (mAfal) {
+      const sg = `${mAfal[1]}${mAfal[2]}`;
+      return { key: itemAliases[sg] ?? sg, display: cleaned, dualImplied: false };
+    }
+    // Sound feminine plural `-ات` (`زجاجات`->`زجاجه`, `حافلات`->`حافله`)
+    if (noTanwin.length >= 5 && noTanwin.endsWith('ات')) {
+      return { key: `${noTanwin.slice(0, -2)}ه`, display: cleaned, dualImplied: false };
+    }
+    return { key: noTanwin, display: cleaned, dualImplied };
   }
   return { key: norm, display: cleaned, dualImplied };
 }
@@ -947,6 +1259,7 @@ function cloneState(state: SituationWorldState): SituationWorldState {
         ),
       ])
     ),
+    unitRates: (state.unitRates ?? []).map((u) => ({ ...u })),
     verbEvents: Object.fromEntries(
       Object.entries(state.verbEvents ?? {}).map(([k, v]) => [
         k,
@@ -963,6 +1276,20 @@ function cloneState(state: SituationWorldState): SituationWorldState {
         ),
       ])
     ),
+    conceptualRelations: Object.fromEntries(
+      Object.entries(state.conceptualRelations ?? {}).map(([k, v]) => [k, { ...v }])
+    ),
+    universalRules: (state.universalRules ?? []).map((r) => ({
+      ...r,
+      antecedent: { ...r.antecedent },
+      consequent: { ...r.consequent },
+      roots: [...r.roots],
+    })),
+    disjunctions: (state.disjunctions ?? []).map((d) => ({
+      ...d,
+      branches: d.branches.map((b) => ({ ...b })),
+      roots: [...d.roots],
+    })),
     eventLog: [...state.eventLog],
   };
 }
@@ -1046,6 +1373,20 @@ export type ParsedSituationStatement =
       count: bigint;
     }
   | {
+      kind: 'UNIT_RATE_INIT';
+      containerRaw: string;
+      itemRaw: string;
+      perUnit: bigint;
+    }
+  | {
+      kind: 'INVENTORY_COMPARATIVE_INIT';
+      owner: string;
+      refOwner: string;
+      itemRaw: string;
+      op: 'ADD' | 'SUB' | 'MUL';
+      amount: bigint;
+    }
+  | {
       kind: 'INVENTORY_DELTA';
       verbClass: 'acquire' | 'transfer' | 'sell' | 'lose' | 'consume';
       actor: string;
@@ -1093,6 +1434,7 @@ export type ParsedSituationQuery =
   | { kind: 'SUPERLATIVE'; dimension: string; direction: 'HIGH' | 'LOW'; arLabel: string; enLabel: string }
   | { kind: 'HOW_MANY_PARTITION'; scope: string; classRaw: string }
   | { kind: 'HOW_MANY_INVENTORY'; owner: string; itemRaw: string }
+  | { kind: 'HOW_MANY_INVENTORY_TOTAL'; owners: string[] | 'ALL'; itemRaw: string }
   | { kind: 'YES_NO_KNOWS'; agent: string; topic: string }
   | { kind: 'YES_NO_VERB_EVENT'; entity: string; patient?: string; predId: string; labelAr: string; labelEn: string }
   | { kind: 'YES_NO_HYPONYM'; subRaw: string; superRaw: string }
@@ -1200,8 +1542,26 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
     }
   }
 
-  // 5. ARABIC INVENTORY INIT: "مع <owner> <num> <item>" or "لدى <owner> <num> <item>" or "يملك <owner> <num> <item>"
+  // 5. ARABIC INVENTORY INIT & COMPARATIVE INIT
   {
+    // Comparative Arabic: "لدى علي 5 تفاحات أكثر من سارة" / "مع علي 3 كتب أقل من خالد"
+    const mArComp = input.match(
+      /^(?:مع|لدى|عند|يملك|تملك)\s+([^\s]+)\s+([^\s]+)\s+([^\s]+)\s+(أكثر|اكثر|أقل|اقل)\s+من\s+([^\s]+)$/
+    );
+    if (mArComp) {
+      const num = parseArabicOrEnglishNumber(mArComp[2]);
+      if (num !== null) {
+        const isMore = mArComp[4] === 'أكثر' || mArComp[4] === 'اكثر';
+        return {
+          kind: 'INVENTORY_COMPARATIVE_INIT',
+          owner: cleanDisplay(mArComp[1]),
+          refOwner: cleanDisplay(mArComp[5]),
+          itemRaw: cleanDisplay(mArComp[3]),
+          op: isMore ? 'ADD' : 'SUB',
+          amount: num,
+        };
+      }
+    }
     const m1 = input.match(/^(?:مع|لدى|عند|يملك|تملك|يمتلك)\s+([^\s]+)\s+([^\s]+)\s+([^\s]+)$/);
     if (m1) {
       const num = parseArabicOrEnglishNumber(m1[2]);
@@ -1219,9 +1579,114 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
     }
   }
 
-  // 6. ENGLISH INVENTORY INIT: "<owner> has <num> <item>"
+  // 5B. ARABIC & ENGLISH MULTIPLICATIVE UNIT-RATE / CONTAINER CAPACITY:
+  //     "Each box has 6 pens" / "Every bag holds 5 apples" / "There are 6 pens in each box"
+  //     "Each book costs 15 dollars" / "في كل صندوق 6 أقلام" / "كل صندوق يحتوي على 6 أقلام"
   {
-    const m = input.match(/^([A-Za-z][A-Za-z0-9 _'-]{0,30}?)\s+(?:has|owns|holds)\s+([A-Za-z0-9]+)\s+([A-Za-z]+)$/i);
+    const mArRate1 = input.match(
+      /^(?:في|داخل|بداخل|لكل)\s+(?:كل\s+)?([^\s]+)\s+([^\s]+)\s+([^\s]+)$/
+    );
+    if (mArRate1 && (/^في\s+كل\s+|^داخل\s+كل\s+|^بداخل\s+كل\s+|^لكل\s+/.test(input))) {
+      const num = parseArabicOrEnglishNumber(mArRate1[2]);
+      if (num !== null && num >= 0n) {
+        return {
+          kind: 'UNIT_RATE_INIT',
+          containerRaw: cleanDisplay(mArRate1[1]),
+          itemRaw: cleanDisplay(mArRate1[3]),
+          perUnit: num,
+        };
+      }
+    }
+    const mArRate2 = input.match(
+      /^(?:كل|لكل)\s+([^\s]+)\s+(?:يحتوي\s+على|تحتوي\s+على|فيه|فيها|يضم|تضم|يشمل|يكلف|تكلف|يساوي|تساوي|بـ)\s+([^\s]+)\s+([^\s]+)$/
+    );
+    if (mArRate2) {
+      const num = parseArabicOrEnglishNumber(mArRate2[2]);
+      if (num !== null && num >= 0n) {
+        return {
+          kind: 'UNIT_RATE_INIT',
+          containerRaw: cleanDisplay(mArRate2[1]),
+          itemRaw: cleanDisplay(mArRate2[3]),
+          perUnit: num,
+        };
+      }
+    }
+    const mEnRate1 = input.match(
+      /^(?:each|every|a|an|one)\s+([A-Za-z][A-Za-z-]{1,24})\s+(?:has|holds|contains|includes|packs|carries|costs|equals)\s+([A-Za-z0-9]+)\s+([A-Za-z][A-Za-z-]{1,24})$/i
+    );
+    if (mEnRate1) {
+      const num = parseArabicOrEnglishNumber(mEnRate1[2]);
+      if (num !== null && num >= 0n) {
+        return {
+          kind: 'UNIT_RATE_INIT',
+          containerRaw: cleanDisplay(mEnRate1[1]),
+          itemRaw: cleanDisplay(mEnRate1[3]),
+          perUnit: num,
+        };
+      }
+    }
+    const mEnRate2 = input.match(
+      /^there\s+(?:are|is)\s+([A-Za-z0-9]+)\s+([A-Za-z][A-Za-z-]{1,24})\s+(?:in|per)\s+(?:each|every|a|an|one)\s+([A-Za-z][A-Za-z-]{1,24})$/i
+    );
+    if (mEnRate2) {
+      const num = parseArabicOrEnglishNumber(mEnRate2[1]);
+      if (num !== null && num >= 0n) {
+        return {
+          kind: 'UNIT_RATE_INIT',
+          containerRaw: cleanDisplay(mEnRate2[3]),
+          itemRaw: cleanDisplay(mEnRate2[2]),
+          perUnit: num,
+        };
+      }
+    }
+  }
+
+  // 6. ENGLISH INVENTORY INIT & COMPARATIVE INIT:
+  //    "Sara has 12 apples" / "Ali has 5 more apples than Sara" / "Ali has twice as many apples as Sara"
+  {
+    const mCompAddSub = input.match(
+      /^([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+(?:has|had|owns|holds)\s+([A-Za-z0-9]+)\s+(more|fewer|less)\s+([A-Za-z]+)\s+than\s+([A-Za-z][A-Za-z0-9 _'-]{0,25})$/i
+    );
+    if (mCompAddSub) {
+      const num = parseArabicOrEnglishNumber(mCompAddSub[2]);
+      if (num !== null) {
+        return {
+          kind: 'INVENTORY_COMPARATIVE_INIT',
+          owner: cleanDisplay(mCompAddSub[1]),
+          refOwner: cleanDisplay(mCompAddSub[5]),
+          itemRaw: cleanDisplay(mCompAddSub[4]),
+          op: mCompAddSub[3].toLowerCase() === 'more' ? 'ADD' : 'SUB',
+          amount: num,
+        };
+      }
+    }
+    const mCompMul = input.match(
+      /^([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+(?:has|had|owns|holds)\s+(twice|double|triple|([A-Za-z0-9]+)\s+times)\s+as\s+many\s+([A-Za-z]+)\s+as\s+([A-Za-z][A-Za-z0-9 _'-]{0,25})$/i
+    );
+    if (mCompMul) {
+      const factorWord = mCompMul[2].toLowerCase();
+      const mult =
+        factorWord === 'twice' || factorWord === 'double'
+          ? 2n
+          : factorWord === 'triple'
+            ? 3n
+            : mCompMul[3]
+              ? parseArabicOrEnglishNumber(mCompMul[3])
+              : null;
+      if (mult !== null) {
+        return {
+          kind: 'INVENTORY_COMPARATIVE_INIT',
+          owner: cleanDisplay(mCompMul[1]),
+          refOwner: cleanDisplay(mCompMul[5]),
+          itemRaw: cleanDisplay(mCompMul[4]),
+          op: 'MUL',
+          amount: mult,
+        };
+      }
+    }
+    const m = input.match(
+      /^([A-Za-z][A-Za-z0-9 _'-]{0,30}?)\s+(?:has|had|owns|owned|holds|held|starts\s+with|started\s+with)\s+([A-Za-z0-9]+)\s+([A-Za-z]+)$/i
+    );
     if (m) {
       const num = parseArabicOrEnglishNumber(m[2]);
       if (num !== null) {
@@ -1231,12 +1696,12 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
   }
 
   // 7. ARABIC / ENGLISH INVENTORY DELTA:
-  //    "أعطى خالد علياً كتابين" / "أعطى خالد 2 كتب لعلي" / "اشترى خالد 3 كتب" / "فقد خالد كتاباً"
+  //    "أعطى خالد علياً كتابين" / "أعطى خالد 2 كتب لعلي" / "أعطت سارة 4 لعلي" / "اشترت سارة 7"
+  //    "Sara gives 4 to Ali" / "Sara buys 7 more" / "Khalid gave 2 books to Ali"
   {
-    // "أعطى <actor> <recipient> <num> <item>" or "أعطى <actor> <recipient> <dual/singular item>"
     const tokens = input.split(/\s+/);
     if (tokens.length >= 3) {
-      const v0 = ARABIC_VERB_FRAME_MAP[normalizeVerbToken(tokens[0])];
+      const v0 = resolveArabicVerbFrame(tokens[0]);
       if (v0 === 'transfer' || v0 === 'sell') {
         // Pattern A: "أعطى خالد علياً 2 كتب" (5 tokens)
         if (tokens.length === 5) {
@@ -1251,8 +1716,25 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
             return { kind: 'INVENTORY_DELTA', verbClass: v0, actor: cleanDisplay(tokens[1]), recipient: rec, itemRaw: cleanDisplay(tokens[3]), delta: n2 };
           }
         }
-        // Pattern C: "أعطى خالد علياً كتابين" (4 tokens with dual)
+        // Pattern B2: "أعطى خالد 2 كتب إلى علي" (6 tokens)
+        if (tokens.length === 6 && /^(?:إلى|الى)$/.test(tokens[4])) {
+          const n2 = parseArabicOrEnglishNumber(tokens[2]);
+          if (n2 !== null) {
+            return { kind: 'INVENTORY_DELTA', verbClass: v0, actor: cleanDisplay(tokens[1]), recipient: cleanDisplay(tokens[5]), itemRaw: cleanDisplay(tokens[3]), delta: n2 };
+          }
+        }
+        // Pattern C & Elliptical D: 4 tokens
         if (tokens.length === 4) {
+          // Elliptical omitted item: "أعطت سارة 4 لعلي"
+          const n2 = parseArabicOrEnglishNumber(tokens[2]);
+          if (n2 !== null && /^(?:ل|إلى|الى)/.test(tokens[3])) {
+            return { kind: 'INVENTORY_DELTA', verbClass: v0, actor: cleanDisplay(tokens[1]), recipient: stripPrepL(tokens[3]), itemRaw: '__IMPLICIT__', delta: n2 };
+          }
+          // Elliptical double-object: "أعطت سارة علياً 4"
+          const n3 = parseArabicOrEnglishNumber(tokens[3]);
+          if (n3 !== null) {
+            return { kind: 'INVENTORY_DELTA', verbClass: v0, actor: cleanDisplay(tokens[1]), recipient: cleanDisplay(tokens[2]), itemRaw: '__IMPLICIT__', delta: n3 };
+          }
           const info = normalizeCountedNoun(tokens[3]);
           if (info.dualImplied) {
             return { kind: 'INVENTORY_DELTA', verbClass: v0, actor: cleanDisplay(tokens[1]), recipient: cleanDisplay(tokens[2]), itemRaw: cleanDisplay(tokens[3]), delta: 2n };
@@ -1262,17 +1744,30 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
             return { kind: 'INVENTORY_DELTA', verbClass: v0, actor: cleanDisplay(tokens[1]), recipient: stripPrepL(tokens[3]), itemRaw: cleanDisplay(tokens[2]), delta: 2n };
           }
         }
+        // Elliptical 5 tokens: "أعطت سارة 4 إلى علي"
+        if (tokens.length === 5 && /^(?:إلى|الى)$/.test(tokens[3])) {
+          const n2 = parseArabicOrEnglishNumber(tokens[2]);
+          if (n2 !== null) {
+            return { kind: 'INVENTORY_DELTA', verbClass: v0, actor: cleanDisplay(tokens[1]), recipient: cleanDisplay(tokens[4]), itemRaw: '__IMPLICIT__', delta: n2 };
+          }
+        }
       }
       if (v0 === 'acquire' || v0 === 'lose' || v0 === 'consume') {
-        // "اشترى خالد 3 كتب" (4 tokens)
+        // "اشترى خالد 3 كتب" (4 tokens) or "اشترت سارة 7 أخرى/إضافية"
         if (tokens.length === 4) {
           const n2 = parseArabicOrEnglishNumber(tokens[2]);
           if (n2 !== null) {
-            return { kind: 'INVENTORY_DELTA', verbClass: v0, actor: cleanDisplay(tokens[1]), itemRaw: cleanDisplay(tokens[3]), delta: n2 };
+            const t3Norm = stripArabicDiacritics(tokens[3]);
+            const isExtraWord = /^(?:اخرى|أخرى|اضافية|إضافية|أضافية|المزيد|زيادة|غيرها)$/.test(t3Norm);
+            return { kind: 'INVENTORY_DELTA', verbClass: v0, actor: cleanDisplay(tokens[1]), itemRaw: isExtraWord ? '__IMPLICIT__' : cleanDisplay(tokens[3]), delta: n2 };
           }
         }
-        // "اشترى خالد كتابين" (3 tokens, dual) or "فقد خالد كتاباً" (3 tokens, tanwin singular)
+        // "اشترت سارة 7" (3 tokens, elliptical omitted item) or "اشترى خالد كتابين" (dual) or "فقد خالد كتاباً" (tanwin singular)
         if (tokens.length === 3) {
+          const n2 = parseArabicOrEnglishNumber(tokens[2]);
+          if (n2 !== null) {
+            return { kind: 'INVENTORY_DELTA', verbClass: v0, actor: cleanDisplay(tokens[1]), itemRaw: '__IMPLICIT__', delta: n2 };
+          }
           const info = normalizeCountedNoun(tokens[2]);
           if (info.dualImplied) {
             return { kind: 'INVENTORY_DELTA', verbClass: v0, actor: cleanDisplay(tokens[1]), itemRaw: cleanDisplay(tokens[2]), delta: 2n };
@@ -1284,33 +1779,77 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
       }
     }
 
-    // English inventory deltas
-    const mEnGive = input.match(/^([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+(gave|sold|handed)\s+([A-Za-z0-9]+)\s+([A-Za-z]+)\s+to\s+([A-Za-z][A-Za-z0-9 _'-]{0,25})$/i);
+    // English inventory deltas (present + past tense + optional `more` + elliptical omitted item)
+    const EN_TRANSFER_VERBS = '(?:give|gives|gave|sell|sells|sold|hand|hands|handed|pass|passes|passed|send|sends|sent|lend|lends|lent)';
+    const mEnGive = input.match(
+      new RegExp(
+        `^([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\\s+${EN_TRANSFER_VERBS.replace('(?:', '(')}\\s+([A-Za-z0-9]+)(?:\\s+(?:more\\s+)?([A-Za-z]+))?\\s+to\\s+([A-Za-z][A-Za-z0-9 _'-]{0,25})$`,
+        'i'
+      )
+    );
     if (mEnGive) {
       const n = parseArabicOrEnglishNumber(mEnGive[3]);
       if (n !== null) {
+        const rawItem = mEnGive[4] && !/^(?:more|extra|additional|away|back)$/i.test(mEnGive[4]) ? cleanDisplay(mEnGive[4]) : '__IMPLICIT__';
+        const vLow = mEnGive[2].toLowerCase();
         return {
           kind: 'INVENTORY_DELTA',
-          verbClass: mEnGive[2].toLowerCase() === 'sold' ? 'sell' : 'transfer',
+          verbClass: vLow.startsWith('sell') || vLow === 'sold' ? 'sell' : 'transfer',
           actor: cleanDisplay(mEnGive[1]),
           recipient: cleanDisplay(mEnGive[5]),
-          itemRaw: cleanDisplay(mEnGive[4]),
+          itemRaw: rawItem,
           delta: n,
         };
       }
     }
-    const mEnAct = input.match(/^([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+(bought|took|acquired|found|lost|ate|consumed)\s+([A-Za-z0-9]+)\s+([A-Za-z]+)$/i);
+    // English double-object transfer: "Sara gives Ali 4 apples" / "Sara gives Ali 4"
+    const mEnGiveDative = input.match(
+      new RegExp(
+        `^([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\\s+${EN_TRANSFER_VERBS.replace('(?:', '(')}\\s+([A-Za-z][A-Za-z0-9'-]{0,22})\\s+([A-Za-z0-9]+)(?:\\s+(?:more\\s+)?([A-Za-z]+))?$`,
+        'i'
+      )
+    );
+    if (mEnGiveDative) {
+      const n = parseArabicOrEnglishNumber(mEnGiveDative[4]);
+      const recCand = mEnGiveDative[3];
+      if (n !== null && parseArabicOrEnglishNumber(recCand) === null && !/^(?:away|back|out)$/i.test(recCand)) {
+        const rawItem = mEnGiveDative[5] && !/^(?:more|extra|additional)$/i.test(mEnGiveDative[5]) ? cleanDisplay(mEnGiveDative[5]) : '__IMPLICIT__';
+        const vLow = mEnGiveDative[2].toLowerCase();
+        return {
+          kind: 'INVENTORY_DELTA',
+          verbClass: vLow.startsWith('sell') || vLow === 'sold' ? 'sell' : 'transfer',
+          actor: cleanDisplay(mEnGiveDative[1]),
+          recipient: cleanDisplay(recCand),
+          itemRaw: rawItem,
+          delta: n,
+        };
+      }
+    }
+    // English acquire / lose / consume (present + past + optional `more` + elliptical omitted item)
+    const EN_ACT_VERBS =
+      '(buy|buys|bought|get|gets|got|receive|receives|received|gain|gains|gained|earn|earns|earned|take|takes|took|acquire|acquires|acquired|find|finds|found|collect|collects|collected|pick|picks|picked|add|adds|added|lose|loses|lost|drop|drops|dropped|remove|removes|removed|eat|eats|ate|consume|consumes|consumed|spend|spends|spent|use|uses|used)';
+    const mEnAct = input.match(
+      new RegExp(
+        `^([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\\s+${EN_ACT_VERBS}\\s+([A-Za-z0-9]+)(?:\\s+(more|extra|additional))?(?:\\s+([A-Za-z]+))?$`,
+        'i'
+      )
+    );
     if (mEnAct) {
       const n = parseArabicOrEnglishNumber(mEnAct[3]);
       if (n !== null) {
         const vWord = mEnAct[2].toLowerCase();
         const vc: 'acquire' | 'lose' | 'consume' =
-          vWord === 'lost' ? 'lose' : vWord === 'ate' || vWord === 'consumed' ? 'consume' : 'acquire';
+          /^(?:lose|loses|lost|drop|drops|dropped|remove|removes|removed)$/.test(vWord)
+            ? 'lose'
+            : /^(?:eat|eats|ate|consume|consumes|consumed|spend|spends|spent|use|uses|used)$/.test(vWord)
+              ? 'consume'
+              : 'acquire';
+        const itemToken = mEnAct[5] && !/^(?:more|extra|additional)$/i.test(mEnAct[5]) ? cleanDisplay(mEnAct[5]) : '__IMPLICIT__';
         return {
           kind: 'INVENTORY_DELTA',
           verbClass: vc,
           actor: cleanDisplay(mEnAct[1]),
-          itemRaw: cleanDisplay(mEnAct[4]),
+          itemRaw: itemToken,
           delta: n,
         };
       }
@@ -1394,7 +1933,7 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
     const mPos = input.match(/^([^\s]+)\s+([^\s]+)$/);
     if (mPos) {
       // Make sure first word is NOT a verb (e.g., "مات زيد" is a verb event!)
-      const v0 = ARABIC_VERB_FRAME_MAP[normalizeVerbToken(mPos[1])];
+      const v0 = resolveArabicVerbFrame(mPos[1]);
       const st = lookupStateAdjective(mPos[2]);
       if (!v0 && st) {
         return {
@@ -1472,11 +2011,12 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
       }
 
       const decomp0Early = decomposeArabicVerb(tokens[0], { jussiveContext: negated });
+      const resolvedFrame0 = resolveArabicVerbFrame(tokens[0], negated);
       const isExplicitFormIIOverride =
         decomp0Early?.form === 'II' &&
         decomp0Early.explicitDerived &&
-        ARABIC_VERB_FRAME_MAP[v0Norm] === 'know';
-      const verbClass = isExplicitFormIIOverride ? undefined : ARABIC_VERB_FRAME_MAP[v0Norm];
+        resolvedFrame0 === 'know';
+      const verbClass = isExplicitFormIIOverride ? undefined : resolvedFrame0;
       const pred0 = isExplicitFormIIOverride ? null : lookupArabicPredicate(v0Norm);
       if (verbClass) {
         const parsed = parseArabicFrameArgs(verbClass, negated, tokens.slice(1), tokens[0], pred0?.predId);
@@ -1490,7 +2030,7 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
         const t1Norm = normalizeVerbToken(tokens[1]);
         if ((t1Norm === 'لم' || t1Norm === 'لا' || t1Norm === 'ما') && tokens.length >= 3) {
           const v2Norm = normalizeVerbToken(tokens[2]);
-          const vc = ARABIC_VERB_FRAME_MAP[v2Norm];
+          const vc = resolveArabicVerbFrame(tokens[2], true);
           const pred2 = lookupArabicPredicate(v2Norm);
           if (vc) {
             const parsed = parseArabicFrameArgs(vc, true, [tokens[0], ...tokens.slice(3)], v2Norm, pred2?.predId);
@@ -1500,7 +2040,7 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
             if (parsed) return parsed;
           }
         } else {
-          const vc = ARABIC_VERB_FRAME_MAP[t1Norm];
+          const vc = resolveArabicVerbFrame(tokens[1], false);
           const pred1 = lookupArabicPredicate(t1Norm);
           if (vc && tokens.length >= 3) {
             const parsed = parseArabicFrameArgs(vc, false, [tokens[0], ...tokens.slice(2)], t1Norm, pred1?.predId);
@@ -1967,9 +2507,27 @@ export function parseSituationQuery(rawInput: string): ParsedSituationQuery | nu
   }
 
   // 3. HOW MANY PARTITION OR INVENTORY QUERY
-  //    "كم طفلاً في الحديقة؟" / "كم بنتاً في الحديقة؟" / "كم كتاباً مع خالد؟"
+  //    "كم طفلاً في الحديقة؟" / "كم كتاباً مع خالد؟" / "كم تفاحة لدى سارة الآن؟" / "How many apples do they have altogether?"
   {
-    const mArInv = input.match(/^كم\s+([^\s]+)\s+(?:مع|لدى|عند|يملك|تملك|يمتلك)\s+([^\s]+)$/);
+    const mArInvTotal = input.match(
+      /^كم\s+([^\s]+)\s+(?:معهما|لديهم|معهم|عندهم|مع\s+الجميع|لدى\s+الجميع)(?:\s+(?:معاً|معا|جميعاً|جميعا|إجمالاً|اجمالا))?$/
+    );
+    if (mArInvTotal) {
+      return { kind: 'HOW_MANY_INVENTORY_TOTAL', owners: 'ALL', itemRaw: cleanDisplay(mArInvTotal[1]) };
+    }
+    const mArInvPair = input.match(
+      /^كم\s+([^\s]+)\s+(?:مع|لدى|عند)\s+([^\s]+)\s+و([^\s]+)(?:\s+(?:معاً|معا|جميعاً|جميعا))?$/
+    );
+    if (mArInvPair) {
+      return {
+        kind: 'HOW_MANY_INVENTORY_TOTAL',
+        owners: [cleanDisplay(mArInvPair[2]), cleanDisplay(mArInvPair[3])],
+        itemRaw: cleanDisplay(mArInvPair[1]),
+      };
+    }
+    const mArInv = input.match(
+      /^كم\s+([^\s]+)\s+(?:بقي(?:ت)?\s+)?(?:مع|لدى|عند|يملك|تملك|يمتلك)\s+([^\s]+)(?:\s+(?:الآن|الان|متبقية|متبقي))?$/
+    );
     if (mArInv) {
       return { kind: 'HOW_MANY_INVENTORY', itemRaw: cleanDisplay(mArInv[1]), owner: cleanDisplay(mArInv[2]) };
     }
@@ -1977,7 +2535,25 @@ export function parseSituationQuery(rawInput: string): ParsedSituationQuery | nu
     if (mArPart) {
       return { kind: 'HOW_MANY_PARTITION', classRaw: cleanDisplay(mArPart[1]), scope: cleanDisplay(mArPart[2]) };
     }
-    const mEnInv = input.match(/^how\s+many\s+([A-Za-z]+)\s+(?:does|do)\s+([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+(?:have|own|hold)$/i);
+    const mEnInvTotalAll = input.match(
+      /^how\s+many\s+([A-Za-z]+)\s+(?:do\s+they\s+(?:have|own|hold)|are\s+there)\s*(?:altogether|together|in\s+total|total)(?:\s+now)?$/i
+    );
+    if (mEnInvTotalAll) {
+      return { kind: 'HOW_MANY_INVENTORY_TOTAL', owners: 'ALL', itemRaw: cleanDisplay(mEnInvTotalAll[1]) };
+    }
+    const mEnInvTotalPair = input.match(
+      /^how\s+many\s+([A-Za-z]+)\s+do\s+([A-Za-z][A-Za-z0-9'-]{0,20})\s+and\s+([A-Za-z][A-Za-z0-9'-]{0,20})\s+(?:have|own|hold)(?:\s+(?:altogether|together|in\s+total|total|now))?$/i
+    );
+    if (mEnInvTotalPair) {
+      return {
+        kind: 'HOW_MANY_INVENTORY_TOTAL',
+        owners: [cleanDisplay(mEnInvTotalPair[2]), cleanDisplay(mEnInvTotalPair[3])],
+        itemRaw: cleanDisplay(mEnInvTotalPair[1]),
+      };
+    }
+    const mEnInv = input.match(
+      /^how\s+many\s+([A-Za-z]+)\s+(?:does|do)\s+([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\s+(?:have|own|hold)(?:\s+(?:now|left|remaining|in\s+the\s+end|at\s+the\s+end))?$/i
+    );
     if (mEnInv) {
       return { kind: 'HOW_MANY_INVENTORY', itemRaw: cleanDisplay(mEnInv[1]), owner: cleanDisplay(mEnInv[2]) };
     }
@@ -2705,6 +3281,138 @@ export async function applySituationStatement(
     };
   }
 
+  if (parsed.kind === 'UNIT_RATE_INIT') {
+    const containerInfo = normalizeCountedNoun(parsed.containerRaw);
+    const itemInfo = normalizeCountedNoun(parsed.itemRaw);
+    const rates = next.unitRates ?? [];
+    const existing = rates.find(
+      (r) => r.containerKey === containerInfo.key && r.itemKey === itemInfo.key
+    );
+    if (existing && existing.perUnit !== parsed.perUnit.toString()) {
+      const h = await seal({
+        halt: 'UNIT_RATE_CONTRADICTION',
+        containerKey: containerInfo.key,
+        itemKey: itemInfo.key,
+        existing: existing.perUnit,
+        incoming: parsed.perUnit.toString(),
+      });
+      return {
+        status: 'CONTRADICTION_HALT',
+        nextState: prevState,
+        explanation: `CONTRADICTION HALT: Conflicting unit rate — each ${containerInfo.display} was already recorded as holding ${existing.perUnit} ${existing.itemDisplay} (step #${existing.step}), not ${parsed.perUnit.toString()}.`,
+        arabicSummary: `توقّف تناقض عددي: كل «${containerInfo.display}» مسجّل مسبقاً بأنه يحتوي على ${existing.perUnit} ${existing.itemDisplay}، وليس ${parsed.perUnit.toString()}.`,
+        proofSteps: [
+          `Existing rate (step #${existing.step}): 1 ${existing.containerDisplay} = ${existing.perUnit} ${existing.itemDisplay}`,
+          `Conflicting claim: 1 ${containerInfo.display} = ${parsed.perUnit.toString()} ${itemInfo.display}`,
+        ],
+        proofHash: h,
+        contradictionWitness: `${existing.perUnit} ≠ ${parsed.perUnit.toString()}`,
+      };
+    }
+
+    const proofHash = await seal({
+      kind: 'UNIT_RATE_INIT',
+      containerKey: containerInfo.key,
+      itemKey: itemInfo.key,
+      perUnit: parsed.perUnit.toString(),
+    });
+    if (!existing) {
+      next.unitRates = [
+        ...rates,
+        {
+          containerKey: containerInfo.key,
+          containerDisplay: containerInfo.display,
+          itemKey: itemInfo.key,
+          itemDisplay: itemInfo.display,
+          perUnit: parsed.perUnit.toString(),
+          step,
+          premise,
+          proofHash,
+        },
+      ];
+    }
+    next.eventLog.push({
+      step,
+      kind: 'UNIT_RATE_INIT',
+      premise,
+      summary: `Rate: 1 ${containerInfo.display} = ${parsed.perUnit.toString()} ${itemInfo.display}`,
+      proofHash,
+    });
+    return {
+      status: 'VERIFIED',
+      nextState: next,
+      explanation: `Recorded exact multiplicative rate: each ${containerInfo.display} contains ${parsed.perUnit.toString()} ${itemInfo.display}.`,
+      arabicSummary: `تمّ تسجيل المعدّل العددي بدقّة: كل «${containerInfo.display}» يحتوي على ${parsed.perUnit.toString()} ${itemInfo.display}.`,
+      proofSteps: [`UnitRate(1 ${containerInfo.key} = ${parsed.perUnit.toString()} ${itemInfo.key})`],
+      proofHash,
+    };
+  }
+
+  if (parsed.kind === 'INVENTORY_COMPARATIVE_INIT') {
+    const ownerKey = resolveKnownEntityKey(parsed.owner, next);
+    const refKey = resolveKnownEntityKey(parsed.refOwner, next);
+    const itemInfo = normalizeCountedNoun(parsed.itemRaw);
+    const refLedger = next.inventories[refKey]?.[itemInfo.key];
+    if (!refLedger) {
+      return {
+        status: 'IGNORED',
+        nextState: prevState,
+        explanation: `Cannot compute comparative inventory for "${parsed.owner}": no verified "${itemInfo.display}" ledger for "${parsed.refOwner}".`,
+        arabicSummary: `لا يمكن حساب الرصيد المقارن لـ«${parsed.owner}» دون رصيد مُثبت لـ«${parsed.refOwner}».`,
+        proofSteps: [],
+        proofHash: await seal({ kind: 'INVENTORY_COMPARATIVE_MISSING_REF', ownerKey, refKey, itemKey: itemInfo.key }),
+      };
+    }
+    recordDisplay(next, ownerKey, parsed.owner);
+    const refVal = BigInt(refLedger.count);
+    const computed =
+      parsed.op === 'ADD'
+        ? refVal + parsed.amount
+        : parsed.op === 'SUB'
+          ? refVal - parsed.amount
+          : refVal * parsed.amount;
+    if (computed < 0n) {
+      const h = await seal({ halt: 'INVENTORY_COMPARATIVE_UNDERFLOW', ownerKey, refKey, refVal: refVal.toString(), amount: parsed.amount.toString() });
+      return {
+        status: 'CONTRADICTION_HALT',
+        nextState: prevState,
+        explanation: `CONTRADICTION HALT: Comparative inventory underflow — ${refVal.toString()} - ${parsed.amount.toString()} = ${computed.toString()} < 0.`,
+        arabicSummary: `توقّف تناقض في الرصيد المقارن: ${refVal.toString()} − ${parsed.amount.toString()} = ${computed.toString()} < 0.`,
+        proofSteps: [`${refLedger.ownerDisplay} holds ${refVal.toString()}`, `Computed ${parsed.owner} = ${computed.toString()} < 0`],
+        proofHash: h,
+        contradictionWitness: `${refVal.toString()} - ${parsed.amount.toString()} < 0`,
+      };
+    }
+    const opSym = parsed.op === 'ADD' ? '+' : parsed.op === 'SUB' ? '-' : '×';
+    const eq = `${refLedger.ownerDisplay} (${refVal.toString()}) ${opSym} ${parsed.amount.toString()} = ${computed.toString()}`;
+    const proofHash = await seal({ kind: 'INVENTORY_COMPARATIVE_INIT', ownerKey, refKey, itemKey: itemInfo.key, count: computed.toString() });
+    if (!next.inventories[ownerKey]) next.inventories[ownerKey] = {};
+    next.inventories[ownerKey][itemInfo.key] = {
+      ownerKey,
+      ownerDisplay: getDisplay(next, ownerKey),
+      itemKey: itemInfo.key,
+      itemDisplay: refLedger.itemDisplay || itemInfo.display,
+      count: computed.toString(),
+      history: [{ step, delta: `+${computed.toString()}`, balance: computed.toString(), premise }],
+      proofHash,
+    };
+    next.eventLog.push({
+      step,
+      kind: 'INVENTORY_COMPARATIVE_INIT',
+      premise,
+      summary: `${getDisplay(next, ownerKey)} = ${eq} (${itemInfo.key})`,
+      proofHash,
+    });
+    return {
+      status: 'VERIFIED',
+      nextState: next,
+      explanation: `Computed exact comparative inventory: ${getDisplay(next, ownerKey)} has ${computed.toString()} ${refLedger.itemDisplay || itemInfo.display} (${eq}).`,
+      arabicSummary: `تمّ حساب الرصيد المقارن بدقّة: مع «${getDisplay(next, ownerKey)}» ${computed.toString()} ${refLedger.itemDisplay || itemInfo.display} (${eq}).`,
+      proofSteps: [`Comparative BigInt algebra: ${getDisplay(next, ownerKey)} := ${eq}`],
+      proofHash,
+    };
+  }
+
   if (parsed.kind === 'INVENTORY_DELTA') {
     const actorKey = resolveKnownEntityKey(parsed.actor, next);
     const deadCheck = checkAgentAlive(next, actorKey, premise);
@@ -2722,7 +3430,50 @@ export async function applySituationStatement(
     }
 
     recordDisplay(next, actorKey, parsed.actor);
-    const itemInfo = normalizeCountedNoun(parsed.itemRaw);
+
+    // Resolve elliptical omitted item (`__IMPLICIT__`) strictly from the actor's (or world's) active inventory ledger
+    let itemInfo: { key: string; display: string; dualImplied: boolean };
+    if (parsed.itemRaw === '__IMPLICIT__') {
+      const pickLatestLedger = (map?: Record<string, InventoryLedger>): InventoryLedger | null => {
+        if (!map) return null;
+        let best: InventoryLedger | null = null;
+        let bestStep = -1;
+        for (const ledger of Object.values(map)) {
+          const lastStep = ledger.history[ledger.history.length - 1]?.step ?? 0;
+          if (lastStep > bestStep) {
+            bestStep = lastStep;
+            best = ledger;
+          }
+        }
+        return best;
+      };
+      let inferred = pickLatestLedger(next.inventories[actorKey]);
+      if (!inferred) {
+        let bestStep = -1;
+        for (const ownerMap of Object.values(next.inventories)) {
+          const cand = pickLatestLedger(ownerMap);
+          const candStep = cand?.history[cand.history.length - 1]?.step ?? -1;
+          if (cand && candStep > bestStep) {
+            bestStep = candStep;
+            inferred = cand;
+          }
+        }
+      }
+      if (!inferred) {
+        return {
+          status: 'IGNORED',
+          nextState: prevState,
+          explanation: `No active inventory item to bind elliptical delta "${premise}".`,
+          arabicSummary: `لا يوجد صنف نشط لربط التغيّر العددي «${premise}».`,
+          proofSteps: [],
+          proofHash: await seal({ kind: 'INVENTORY_IMPLICIT_UNBOUND', premise }),
+        };
+      }
+      itemInfo = { key: inferred.itemKey, display: inferred.itemDisplay, dualImplied: false };
+    } else {
+      itemInfo = normalizeCountedNoun(parsed.itemRaw);
+    }
+
     const isOutflow = parsed.verbClass === 'transfer' || parsed.verbClass === 'sell' || parsed.verbClass === 'lose' || parsed.verbClass === 'consume';
     const signedDelta = isOutflow ? -parsed.delta : parsed.delta;
 
@@ -4225,19 +4976,113 @@ export async function querySituationState(
     };
   }
 
-  // 9. HOW MANY INVENTORY QUERY
+  // Helper: Exact BigInt recursive inventory evaluation combining direct ledgers + multiplicative unitRates
+  // e.g. `Each pallet has 10 boxes. Each box has 6 pens. Sara has 2 pallets.` => 2 * 10 * 6 = 120 pens
+  const computeOwnerItemBalance = (
+    ownerKey: string,
+    targetItemKey: string,
+    visited: Set<string> = new Set(),
+    depth = 0
+  ): { found: boolean; total: bigint; displayItem?: string; steps: string[] } => {
+    if (depth > 4 || visited.has(targetItemKey)) {
+      return { found: false, total: 0n, steps: [] };
+    }
+    const nextVisited = new Set(visited);
+    nextVisited.add(targetItemKey);
+
+    let total = 0n;
+    let found = false;
+    let displayItem: string | undefined;
+    const steps: string[] = [];
+
+    const direct = state.inventories[ownerKey]?.[targetItemKey];
+    if (direct) {
+      found = true;
+      total += BigInt(direct.count);
+      displayItem = direct.itemDisplay;
+      steps.push(
+        ...direct.history.map((h) => `Step #${h.step}: ${h.delta} → balance ${h.balance} ("${h.premise}")`)
+      );
+    }
+
+    for (const rate of state.unitRates ?? []) {
+      if (rate.itemKey !== targetItemKey) continue;
+      const containerEval = computeOwnerItemBalance(ownerKey, rate.containerKey, nextVisited, depth + 1);
+      if (containerEval.found) {
+        const per = BigInt(rate.perUnit);
+        const derivedQty = containerEval.total * per;
+        found = true;
+        total += derivedQty;
+        if (!displayItem) displayItem = rate.itemDisplay;
+        steps.push(
+          ...containerEval.steps,
+          `Multiplicative rate (step #${rate.step}): ${containerEval.total.toString()} ${rate.containerDisplay} × ${per.toString()} ${rate.itemDisplay}/${rate.containerDisplay} = ${derivedQty.toString()} ${rate.itemDisplay}`
+        );
+      }
+    }
+
+    return { found, total, displayItem, steps };
+  };
+
+  // 9. HOW MANY INVENTORY QUERY & AGGREGATE TOTAL QUERY
+  if (parsed.kind === 'HOW_MANY_INVENTORY_TOTAL') {
+    const itemInfo = normalizeCountedNoun(parsed.itemRaw);
+    const ownerKeys =
+      parsed.owners === 'ALL'
+        ? Object.keys(state.inventories)
+        : parsed.owners.map((rawOwner) => resolveKnownEntityKey(rawOwner, state));
+
+    const entries: Array<{ ownerDisp: string; qty: bigint; itemDisp: string; steps: string[] }> = [];
+    for (const oKey of ownerKeys) {
+      const bal = computeOwnerItemBalance(oKey, itemInfo.key);
+      if (bal.found) {
+        entries.push({
+          ownerDisp: getDisplay(state, oKey, oKey),
+          qty: bal.total,
+          itemDisp: bal.displayItem || itemInfo.display,
+          steps: bal.steps,
+        });
+      }
+    }
+    if (entries.length > 0) {
+      const total = entries.reduce((acc, e) => acc + e.qty, 0n);
+      const breakdown = entries.map((e) => `${e.ownerDisp} (${e.qty.toString()})`).join(' + ');
+      const itemDisp = entries[0].itemDisp || itemInfo.display;
+      return {
+        status: 'PROVEN_VALUE',
+        value: total.toString(),
+        answer: `Altogether they have exactly ${total.toString()} ${itemDisp} (${breakdown} = ${total.toString()}).`,
+        arabicAnswer: `المجموع الدقيق هو ${total.toString()} ${itemDisp} (${breakdown} = ${total.toString()}).`,
+        proofSteps: [
+          ...entries.flatMap((e) => [`${e.ownerDisp}: ${e.qty.toString()} ${e.itemDisp}`, ...e.steps]),
+          `Exact BigInt total: ${breakdown} = ${total.toString()}`,
+        ],
+        proofHash: await seal({ status: 'PROVEN_VALUE', mode: 'INVENTORY_TOTAL', itemKey: itemInfo.key, total: total.toString() }),
+      };
+    }
+    return {
+      status: 'INSUFFICIENT_EVIDENCE',
+      answer: `No verified inventory ledgers found to total "${parsed.itemRaw}".`,
+      arabicAnswer: `لا توجد أرصدة مُثبتة لحساب مجموع «${parsed.itemRaw}».`,
+      proofSteps: ['No matching inventory ledgers recorded.'],
+      proofHash: await seal({ status: 'INSUFFICIENT_EVIDENCE', mode: 'INVENTORY_TOTAL', itemKey: itemInfo.key }),
+    };
+  }
+
   if (parsed.kind === 'HOW_MANY_INVENTORY') {
     const ownerKey = resolveKnownEntityKey(parsed.owner, state);
     const itemInfo = normalizeCountedNoun(parsed.itemRaw);
-    const ledger = state.inventories[ownerKey]?.[itemInfo.key];
-    if (ledger) {
+    const evalBal = computeOwnerItemBalance(ownerKey, itemInfo.key);
+    if (evalBal.found) {
+      const ownerDisp = getDisplay(state, ownerKey, parsed.owner);
+      const itemDisp = evalBal.displayItem || itemInfo.display;
       return {
         status: 'PROVEN_VALUE',
-        value: ledger.count,
-        answer: `${ledger.ownerDisplay} has exactly ${ledger.count} ${ledger.itemDisplay}.`,
-        arabicAnswer: `مع ${ledger.ownerDisplay} ${ledger.count} ${ledger.itemDisplay} بالضبط.`,
-        proofSteps: ledger.history.map((h) => `Step #${h.step}: ${h.delta} → balance ${h.balance} ("${h.premise}")`),
-        proofHash: await seal({ status: 'PROVEN_VALUE', ownerKey, itemKey: itemInfo.key, count: ledger.count }),
+        value: evalBal.total.toString(),
+        answer: `${ownerDisp} has exactly ${evalBal.total.toString()} ${itemDisp}.`,
+        arabicAnswer: `مع ${ownerDisp} ${evalBal.total.toString()} ${itemDisp} بالضبط.`,
+        proofSteps: evalBal.steps,
+        proofHash: await seal({ status: 'PROVEN_VALUE', ownerKey, itemKey: itemInfo.key, count: evalBal.total.toString() }),
       };
     }
     return {
@@ -5268,3 +6113,195 @@ export function splitCoordinatedSituationClauses(clause: string): string[] {
   );
   return allValid ? rawParts : [trimmed];
 }
+
+/**
+ * Pure algebraic compound quantitative clause expander for multi-step EN & AR word problems:
+ *   - "She gives 4 to Ali and buys 7 more" -> ["Sara gives 4 to Ali", "Sara buys 7 more"]
+ *   - "Sara gives 4 apples to Ali, eats 2, and buys 7 more" -> 3 atomic clauses
+ *   - "أعطت 4 لعلي واشترت 7" -> ["أعطت سارة 4 لعلي", "اشترت سارة 7"]
+ * Resolves leading subject pronouns (`She`/`He`/`هو`/`هي`) or Arabic null-subject inventory
+ * verbs strictly from the live inventory ledger & salience register (zero guessing on ties).
+ * Returns `null` when the clause is NOT a quantitative inventory compound/pronoun clause.
+ */
+export function expandCompoundQuantitativeClause(
+  rawClause: string,
+  state?: SituationWorldState,
+  salienceEntities?: Array<{ key: string; display: string; gender: 'M' | 'F'; animacy: 'animate' | 'inanimate'; lastMentionStep: number; role: string }>
+): { clauses: string[]; notes: string[] } | null {
+  const trimmed = normalizeArabicDigits(rawClause).trim().replace(/[.۔;!]+$/, '').trim();
+  if (!trimmed || trimmed.startsWith('/') || /[?؟]$/.test(trimmed)) return null;
+
+  const isInventoryStmt = (s: string): boolean => {
+    const p = parseSituationStatement(s);
+    return (
+      p !== null &&
+      (p.kind === 'INVENTORY_INIT' ||
+        p.kind === 'INVENTORY_COMPARATIVE_INIT' ||
+        p.kind === 'INVENTORY_DELTA')
+    );
+  };
+
+  // Helper: find most salient active inventory owner (or animate salience entity)
+  const resolveQuantActor = (hintGender?: 'M' | 'F'): string | null => {
+    // 1. Check active inventory owners ranked by most recent ledger step
+    const ownerScores: Array<{ key: string; display: string; step: number; gender: 'M' | 'F' }> = [];
+    if (state) {
+      for (const [ownerKey, itemMap] of Object.entries(state.inventories)) {
+        let maxStep = 0;
+        let disp = state.entityDisplays[ownerKey] ?? ownerKey;
+        for (const l of Object.values(itemMap)) {
+          const st = l.history[l.history.length - 1]?.step ?? 0;
+          if (st > maxStep) {
+            maxStep = st;
+            disp = l.ownerDisplay || disp;
+          }
+        }
+        const sal = salienceEntities?.find((e) => e.key === ownerKey);
+        const bareDisp = stripArabicDiacritics(disp).trim();
+        const gender: 'M' | 'F' = sal?.gender ?? (/(?:ة|اء|ى)$/.test(bareDisp) ? 'F' : 'M');
+        ownerScores.push({ key: ownerKey, display: disp, step: maxStep, gender });
+      }
+    }
+    ownerScores.sort((a, b) => b.step - a.step);
+
+    if (hintGender) {
+      const genderMatched = ownerScores.filter((o) => o.gender === hintGender);
+      if (genderMatched.length > 0) return genderMatched[0].display;
+    }
+    // Check salience register for gender-matched animate entity
+    const animateSal = (salienceEntities ?? [])
+      .filter((e) => e.animacy === 'animate')
+      .sort((a, b) => {
+        if (b.lastMentionStep !== a.lastMentionStep) return b.lastMentionStep - a.lastMentionStep;
+        return (b.role === 'subject' ? 2 : 1) - (a.role === 'subject' ? 2 : 1);
+      });
+    if (hintGender) {
+      const salGender = animateSal.filter((e) => e.gender === hintGender);
+      if (salGender.length > 0) return salGender[0].display;
+    }
+    // Graceful fallback when English proper noun wasn't in gender lexicon (e.g. "Sara" defaulted to 'M'):
+    // bind to the unique most-recent inventory owner (e.g. Sara from "Sara has 12 apples")!
+    if (ownerScores.length > 0) {
+      if (ownerScores.length === 1 || ownerScores[0].step > ownerScores[1].step) {
+        return ownerScores[0].display;
+      }
+    }
+    if (animateSal.length > 0) {
+      if (animateSal.length === 1 || animateSal[0].lastMentionStep > animateSal[1].lastMentionStep) {
+        return animateSal[0].display;
+      }
+    }
+    return null;
+  };
+
+  const isAr = /[\u0600-\u06FF]/.test(trimmed);
+
+  if (!isAr) {
+    // Split English compound clauses on `, and ` / ` and then ` / ` and ` / `, then ` / ` then `
+    const rawParts = trimmed
+      .split(/(?:,\s*and\s+then\s+|,\s*and\s+|\s+and\s+then\s+|\s+and\s+|,\s*then\s+|\s+then\s+|,\s+)/i)
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    // Check leading actor on part 0
+    const EN_VERB_START_RE =
+      /^(?:give|gives|gave|sell|sells|sold|hand|hands|handed|pass|passes|passed|send|sends|sent|lend|lends|lent|buy|buys|bought|get|gets|got|receive|receives|received|gain|gains|gained|earn|earns|earned|take|takes|took|acquire|acquires|acquired|find|finds|found|collect|collects|collected|pick|picks|picked|add|adds|added|lose|loses|lost|drop|drops|dropped|remove|removes|removed|eat|eats|ate|consume|consumes|consumed|spend|spends|spent|use|uses|used|has|had|owns|holds)\b/i;
+
+    const first = rawParts[0];
+    const mFirst = first.match(/^([A-Za-z][A-Za-z0-9'-]{0,24})\s+(.+)$/);
+    if (!mFirst) return null;
+
+    const firstWord = mFirst[1];
+    const firstWordLow = firstWord.toLowerCase();
+    const isPron = firstWordLow === 'she' || firstWordLow === 'he';
+    const notes: string[] = [];
+    let activeActor = firstWord;
+
+    if (isPron) {
+      const bound = resolveQuantActor(firstWordLow === 'she' ? 'F' : 'M');
+      if (!bound) return null;
+      activeActor = bound;
+      notes.push(`Resolved "${firstWord}" → "${bound}" from active inventory & salience register.`);
+    }
+
+    // If only 1 part AND it wasn't a pronoun, let standard single-statement path handle it
+    if (rawParts.length === 1 && !isPron) return null;
+
+    const expanded: string[] = [];
+    for (let i = 0; i < rawParts.length; i++) {
+      let part = rawParts[i];
+      if (i === 0) {
+        if (isPron) {
+          part = `${activeActor} ${mFirst[2]}`;
+        }
+      } else {
+        // Subsequent clause: might start with a pronoun ("she buys 7"), a bare verb ("buys 7 more"), or a new actor ("Ali buys 3")
+        const mSubPron = part.match(/^(she|he)\s+(.+)$/i);
+        if (mSubPron) {
+          const bound = resolveQuantActor(mSubPron[1].toLowerCase() === 'she' ? 'F' : 'M') ?? activeActor;
+          part = `${bound} ${mSubPron[2]}`;
+        } else if (EN_VERB_START_RE.test(part)) {
+          part = `${activeActor} ${part}`;
+        }
+      }
+      if (!isInventoryStmt(part)) return null;
+      expanded.push(part);
+    }
+
+    if (expanded.length === 0) return null;
+    if (expanded.length >= 2) {
+      notes.push(`Decomposed compound quantitative clause into ${expanded.length} atomic inventory transitions.`);
+    }
+    return { clauses: expanded, notes };
+  }
+
+  // ARABIC compound & null-subject quantitative inventory expansion:
+  // e.g. "أعطت 4 لعلي واشترت 7" / "أعطت سارة 4 لعلي واشترت 7" / "ثم اشترت 7"
+  const arParts = trimmed
+    .split(/\s+(?:و(?=\S)|ثم\s+|ف(?=\S))/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const notes: string[] = [];
+  let activeActor: string | null = null;
+  const expandedAr: string[] = [];
+
+  for (let i = 0; i < arParts.length; i++) {
+    let part = arParts[i].replace(/^(?:ثم|وبعد\s+ذلك|بعد\s+ذلك)\s+/, '').trim();
+    const toks = part.split(/\s+/);
+    if (toks.length >= 2) {
+      let verbTok = toks[0];
+      let vFrame = resolveArabicVerbFrame(verbTok);
+      if (!vFrame && /^(?:و|ف).{3,}$/.test(verbTok)) {
+        const strippedVerb = verbTok.slice(1);
+        const strippedFrame = resolveArabicVerbFrame(strippedVerb);
+        if (strippedFrame) {
+          verbTok = strippedVerb;
+          vFrame = strippedFrame;
+          part = `${verbTok} ${toks.slice(1).join(' ')}`;
+        }
+      }
+      if (vFrame === 'transfer' || vFrame === 'sell' || vFrame === 'acquire' || vFrame === 'lose' || vFrame === 'consume') {
+        // Check if toks[1] is a number (meaning null subject: "أعطت 4 لعلي" or "اشترت 7")!
+        const isTok1Num = parseArabicOrEnglishNumber(toks[1]) !== null;
+        if (isTok1Num) {
+          const isFemVerb = stripArabicDiacritics(verbTok).endsWith('ت');
+          const bound: string | null = activeActor ?? resolveQuantActor(isFemVerb ? 'F' : 'M');
+          if (!bound) return null;
+          activeActor = bound;
+          part = `${verbTok} ${bound} ${toks.slice(1).join(' ')}`;
+          notes.push(`تم ربط الفاعل المستتر في «${verbTok}» بـ«${bound}».`);
+        } else {
+          activeActor = cleanDisplay(toks[1]);
+        }
+      }
+    }
+    if (!isInventoryStmt(part)) return null;
+    expandedAr.push(part);
+  }
+
+  if (expandedAr.length === 0) return null;
+  if (expandedAr.length === 1 && notes.length === 0) return null;
+  return { clauses: expandedAr, notes };
+}
+

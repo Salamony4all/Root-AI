@@ -1337,11 +1337,17 @@ export function decomposeArabicVerb(
       }
     }
     // Form X Doubled Past: است[C1][C2](ت?) (5 chars, e.g. استمدّ، استعدّ، استمرّ)
+    // Guard: 5-char `استلم` / `استمع` / `استند` are Form VIII of س-initial roots (`س-ل-م`, `س-م-ع`, `س-ن-د`),
+    // NOT Form X doubled (`ل-م-م`), unless shadda is explicit or the doubled root is attested.
     const { stem: s5, gender: g5 } = stripFemPast(bareNoDiac, 5);
     if ((s5.startsWith('است') || s5.startsWith('إست')) && s5.length === 5) {
       const [c1, c2] = [s5[3], s5[4]];
       const cand = formatRoot(c1, c2, c2);
-      const v = verifyVerbCandidateViaFst(s5, cand, 'X', 'past_active_3ms', 'M');
+      const isAttestedDoubledX =
+        hasShaddaOnIndex(trimmed, 4) ||
+        MATRIX_KNOWN_ROOTS.has(cand) ||
+        FORM_IV_DOUBLED_BASES.has(`${c1}${c2}`);
+      const v = isAttestedDoubledX ? verifyVerbCandidateViaFst(s5, cand, 'X', 'past_active_3ms', 'M') : null;
       if (v) {
         return {
           root: cand,
@@ -1408,16 +1414,18 @@ export function decomposeArabicVerb(
 
   // =========================================================================
   // 4. FORM VII (SOUND + DEFECTIVE): ان[C1][C2][C3](ت?) / [يت]ن[C1][C2][C3]
+  //    Classical Arabic law: `انْتَعَلَ` / `يَنْتَعِلُ` (stem[2] === 'ت') is Form VIII
+  //    of an ن-initial root (`ن-ق-ل`, `ن-ص-ر`, `ن-ظ-ر`), never Form VII of `ت-...`!
   // =========================================================================
   {
     const { stem, gender } = stripFemPast(bareNoDiac, 5);
-    if ((stem.startsWith('ان') || stem.startsWith('إن')) && stem.length === 5) {
+    if ((stem.startsWith('ان') || stem.startsWith('إن')) && stem.length === 5 && stem[2] !== 'ت') {
       const [c1, c2, c3] = [stem[2], stem[3], stem[4]];
       const root = c3 === 'ى' ? formatRoot(c1, c2, 'ي') : formatRoot(c1, c2, c3);
       return { root, form: 'VII', gender, tense: 'past', explicitDerived: true };
     }
   }
-  if ((bareNoDiac.startsWith('ين') || bareNoDiac.startsWith('تن')) && bareNoDiac.length === 5) {
+  if ((bareNoDiac.startsWith('ين') || bareNoDiac.startsWith('تن')) && bareNoDiac.length === 5 && bareNoDiac[2] !== 'ت') {
     // Guard: 5-char `تن...ت` can be Form V past feminine of an ن-initial root (`تنظّفت` / `تنظفت` -> ن-ظ-ف|V|past|F)
     // rather than present Form VII (`تَنْ[C1][C2]ت`). Defer to Section 7 (Form V) when shadda on C2 or known Form II/V root!
     const potentialFormVRoot = formatRoot(bareNoDiac[1], bareNoDiac[2], bareNoDiac[3]);
@@ -1977,10 +1985,18 @@ export function decomposeArabicVerb(
     }
 
     // 12E. Unseen Doubled Present (`يمد`, `يشد`, `يحل`, `يرد`, `يقص`, `يلف`, `يشق`, `يصب`, `يدق`)
+    //      Guard: 3-char `ت`-initial sound past verbs (`ترك`, `تبع`, `تعب`, `تلف`) must flow to Section 13
+    //      unless the doubled root (`a-b-b`) is attested or shadda/jussive is present.
     {
       const cand = formatRoot(a, b, b);
+      const allowDoubledPres =
+        bareNoDiac.startsWith('ي') ||
+        hasEndShadda ||
+        jussiveContext ||
+        MATRIX_KNOWN_ROOTS.has(cand) ||
+        FORM_IV_DOUBLED_BASES.has(base2);
       const slot: MorphSlot = gender === 'F' ? 'present_active_3fs' : 'present_active_3ms';
-      const v = verifyVerbCandidateViaFst(bareNoDiac, cand, 'I', slot, gender);
+      const v = allowDoubledPres ? verifyVerbCandidateViaFst(bareNoDiac, cand, 'I', slot, gender) : null;
       if (v) {
         return {
           root: cand,

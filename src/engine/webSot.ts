@@ -20,6 +20,8 @@ export interface WebSotDocument {
   crossLangTitle?: string;
   description: string;
   extract: string;
+  sectionTitle?: string;
+  aspectMatched?: string;
   httpStatus: number;
   fetchedAt: string;
   sourceSha256: string;
@@ -597,7 +599,7 @@ const UNIVERSAL_CATEGORY_AR: ReadonlyArray<{
   { enPattern: /\bemotion\b|\bfeeling\b|\baffection\b|\bsentiment\b|\bmental\s+state\b/i, enLabel: 'emotion', arSurface: 'شُعُور', root: 'ش-ع-ر' },
   { enPattern: /\b(?:structured\s+|physical\s+|communication\s+)?system\b|\bnetwork\b/i, enLabel: 'system', arSurface: 'نِظَام', root: 'ن-ظ-م' },
   { enPattern: /\b(?:mechanical\s+)?device\b|\bmachine\b|\bapparatus\b|\binstrument\b|\btool\b/i, enLabel: 'device', arSurface: 'آلَة', root: 'أ-و-ل' },
-  { enPattern: /\bprocess\b|\breaction\b|\bbreaking\s+(?:down|a\s+complex)\b|\bprocedure\b|\bexamination\b/i, enLabel: 'process', arSurface: 'عَمَلِيَّة', root: 'ع-م-ل' },
+  { enPattern: /\bbiological\s+process(?:es)?\b|\bprocess(?:es)?\b|\breaction\b|\bbreaking\s+(?:down|a\s+complex)\b|\bprocedure\b|\bexamination\b/i, enLabel: 'process', arSurface: 'عَمَلِيَّة', root: 'ع-م-ل' },
   { enPattern: /\balgorithm\b|\bmethod\b|\bmethodology\b|\btechnique\b/i, enLabel: 'method', arSurface: 'مَنْهَج', root: 'ن-ه-ج' },
   { enPattern: /\b(?:fundamental\s+)?force\b|\bfundamental\s+interaction\b/i, enLabel: 'force', arSurface: 'قُوَّة', root: 'ق-و-ي' },
   { enPattern: /\benergy\b/i, enLabel: 'energy', arSurface: 'طَاقَة', root: 'ط-و-ق' },
@@ -821,10 +823,14 @@ export function extractOpenWorldClaimsFromWebDoc(
  */
 export async function fetchWebSotLookup(
   topic: string,
-  lang: 'en' | 'ar' = 'en'
+  lang: 'en' | 'ar' = 'en',
+  aspect?: string
 ): Promise<WebSotFetchResponse> {
   try {
     const params = new URLSearchParams({ q: topic.trim(), lang });
+    if (aspect && aspect.trim()) {
+      params.set('aspect', aspect.trim());
+    }
     const res = await fetch(`/api/web-sot/lookup?${params.toString()}`);
     const data = (await res.json()) as WebSotFetchResponse;
     return data;

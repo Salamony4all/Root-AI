@@ -60,6 +60,7 @@ import {
   createEmptySalienceRegister,
   EntitySalienceRegister,
   linearizePragmaticQueryArabic,
+  registerDiscourseMentions,
   resolveNarrativeClauseCoreference,
   splitNarrativeParagraph,
   synthesizeNarrativePragmaticSummary,
@@ -67,6 +68,7 @@ import {
 } from './pragmatics';
 import {
   lookupBilingualVerbByRoot,
+  toArabicEntitySurface,
   toEnglishEntitySurface,
 } from './canonicalEntity';
 export type { ArabicCoreThinkingTrace, TokenUnzipTraceItem, TreeOfWordsGenerationResult, AbductiveHypothesis, CommunicativeIntent, EntitySalienceRegister };
@@ -99,8 +101,8 @@ import {
   ToolName,
 } from './tools';
 import { stripDiacritics } from './unzipper';
+import { lookupUnifiedRootEntryByEnglish } from './rootLexiconRegistry';
 import {
-  BILINGUAL_ENTITIES,
   runUxBridgePipeline,
   translateArabicEntityToEnglish,
   translateArabicTripleToEnglish,
@@ -145,12 +147,15 @@ import {
   tryRefineCorrespondenceDraft,
 } from './correspondence';
 import {
+  ActiveDiscourseTopic,
   addRelationalBridgeToSeedStore,
   createInitialSeedKnowledgeStore,
   deriveTriliteralRootFromArabicSurface,
   extractGeneralizedOpenSeeds,
   GrownSeedNodeSummary,
   growSeedFromWebDocument,
+  isAspectDocumentAnchoredToTopic,
+  parseEllipticalTopicFollowUp,
   parseIterativeGrowthQuery,
   parseOpenSeedQuery,
   parsePromptOrInstructionRequest,
@@ -161,6 +166,7 @@ import {
   synthesizeGrownConceptFromSeeds,
   synthesizePromptOrInstructionsFromSeeds,
   synthesizeRelationalBridgeFromSeeds,
+  synthesizeTopicAspectFollowUp,
 } from './seedGenerator';
 import {
   FluencySourceContext,
@@ -256,6 +262,7 @@ import {
 import {
   applySituationStatement,
   createEmptySituationState,
+  expandCompoundQuantitativeClause,
   hasSituationKnowledge,
   isSituationQuery,
   isSituationStatement,
@@ -277,6 +284,18 @@ import {
   specAssertionToEnglishClause,
   UnmappedSpanEntry,
 } from './losslessFrontend';
+import {
+  applyDisjunctiveAssertion,
+  applyUnifiedConceptualAssertion,
+  applyUniversalConceptualRule,
+  deriveUnifiedClosure,
+  parseDisjunctiveAssertion,
+  parseUnifiedConceptualAssertion,
+  parseUnifiedConceptualQuery,
+  parseUniversalConceptualRule,
+  queryUnifiedConceptualState,
+  syncGroundedConceptToUnifiedState,
+} from './unifiedBrain';
 export type { AgenticExecutionResult, ConnectedGithubContext, CorrespondenceDraft, CraftArtifact, CraftGoalExecutionSummary, CraftWorkspaceState, CrossVerificationReport, DialectNormalizationResult, DiscourseTurnRecord, FluencyBenchmarkReport, FluencySourceContext, GithubFollowUpAction, InstalledMarkdownSkill, LosslessFrontendSummary, RootGraphNeuralTrace, SeedKnowledgeStore, SelfDevelopLoopTrace, SerializedRootGraphSnapshot, SituationBenchmarkReport, SituationWorldState, SkillComplianceAudit, StructuredArtifactOutput, SynthesizedToolContract, UnmappedSpanEntry };
 export { runSituationBenchmarkSuite, splitCoordinatedSituationClauses };
 
@@ -755,12 +774,12 @@ function extractClarificationEntityFromQuery(
   const enWhere = query.replace(/[?.!]+$/g, '').match(/^where\s+is\s+(.+)$/i);
   if (enWhere) {
     const enEnt = enWhere[1].trim();
-    const match = BILINGUAL_ENTITIES.find((e) => e.englishAliases.includes(enEnt.toLowerCase()));
-    if (match && match.properSurface) {
+    const match = lookupUnifiedRootEntryByEnglish(enEnt);
+    if (match && match.arabicSurface) {
       return {
         missingRelation: 'IN',
-        targetEntityAr: match.properSurface,
-        targetEntityEn: match.egressLabel,
+        targetEntityAr: match.arabicSurface,
+        targetEntityEn: match.englishCanonical,
         targetGender: match.gender,
       };
     }
@@ -868,6 +887,11 @@ export interface ProcessDialogueParams {
   onMultiClauseMemoryUpdated?: (nextMemory: MultiClauseMemory) => void;
   onCodeArtifactSynthesized?: (artifact: SynthesizedCodeArtifact) => void;
   webSotFetcher?: (queryOrUrl: string) => Promise<WebSotFetchResponse>;
+  webSotAspectFetcher?: (
+    topic: string,
+    aspect: string,
+    lang: 'en' | 'ar'
+  ) => Promise<WebSotFetchResponse>;
   githubConnectFetcher?: (target: string) => Promise<GithubConnectApiResponse>;
   githubFileFetcher?: (params: {
     owner: string;
@@ -5107,9 +5131,34 @@ async function processDialogueTurnCore(
     };
     const bridgeFluency = await runSealedFluencyLoop(bridgeFluencyCtx);
 
+    // Unified Brain Sync: mirror grounded multi-seed concepts into the ONE live
+    // SituationWorldState + EntitySalienceRegister so follow-up queries & pronouns share memory.
+    let syncedSitMulti = nextState.situationState ?? createEmptySituationState();
+    let syncedSalMulti = nextState.salienceRegister ?? createEmptySalienceRegister();
+    for (const gNode of [resolvedA.node, resolvedB.node]) {
+      const syncOut = await syncGroundedConceptToUnifiedState(
+        {
+          term: gNode.term,
+          arabicSurface: gNode.arabicSurface,
+          root: gNode.root,
+          categories: gNode.categories,
+          premise: verifiedArabicClauses[0]?.clause ?? originalRawInput,
+          source: gNode.sourceHost ? 'WEB_SOT_GROUNDING' : 'DICTIONARY_SEED',
+        },
+        syncedSitMulti,
+        syncedSalMulti,
+        workingCorpus,
+        activeOntology
+      );
+      syncedSitMulti = syncOut.nextState;
+      syncedSalMulti = syncOut.nextSalience;
+    }
+
     nextState = {
       ...nextState,
       seedStore: workingSeedStore,
+      situationState: syncedSitMulti,
+      salienceRegister: syncedSalMulti,
       lastFluencyContext: {
         ...bridgeFluencyCtx,
         rawDraft: bridgeFluency.finalText,
@@ -5211,9 +5260,68 @@ async function processDialogueTurnCore(
     (corefPreviewEarly!.status === 'AMBIGUOUS_TIE' ||
       corefPreviewEarly!.resolvedClauses.some((c) => isSituationQuery(c)));
   const splitEarly = splitArabicParagraph(originalRawInput);
+  const isCompoundQuantEarly = Boolean(
+    expandCompoundQuantitativeClause(
+      originalRawInput,
+      activeSituationStateEarly,
+      activeSalienceEarly.entities
+    )
+  );
+  const parsedUniversalRuleEarly =
+    (params._isParagraphChild || splitEarly.length <= 1) &&
+    !originalRawInput.trim().startsWith('/') &&
+    !shouldYieldVocalizedToHornEarly
+      ? parseUniversalConceptualRule(
+          originalRawInput,
+          enrichedCorpus,
+          activeOntology,
+          activeSituationStateEarly
+        )
+      : null;
+  const parsedDisjEarly =
+    (params._isParagraphChild || splitEarly.length <= 1) &&
+    !originalRawInput.trim().startsWith('/') &&
+    !shouldYieldVocalizedToHornEarly
+      ? parseDisjunctiveAssertion(
+          originalRawInput,
+          enrichedCorpus,
+          activeOntology,
+          activeSituationStateEarly
+        )
+      : null;
+  const parsedUnifiedQueryEarly =
+    params._isParagraphChild || splitEarly.length <= 1
+      ? parseUnifiedConceptualQuery(
+          originalRawInput,
+          activeSituationStateEarly,
+          activeSalienceEarly
+        )
+      : null;
+  const isUnifiedRuleOrCausalQueryEarly =
+    Boolean(parsedUniversalRuleEarly) ||
+    Boolean(parsedDisjEarly) ||
+    parsedUnifiedQueryEarly?.kind === 'WHAT_IF_CONCEPT' ||
+    parsedUnifiedQueryEarly?.kind === 'WHY_CONCEPT';
   const enMultiQueryEarly =
     splitEarly.length >= 2 &&
-    splitEarly.every((s) => isSituationStatement(s) || isSituationQuery(s));
+    (splitEarly.every((s) => isSituationStatement(s) || isSituationQuery(s)) ||
+      isSituationStatement(splitEarly[0]) ||
+      Boolean(
+        parseUniversalConceptualRule(
+          splitEarly[0],
+          enrichedCorpus,
+          activeOntology,
+          activeSituationStateEarly
+        )
+      ) ||
+      Boolean(
+        parseDisjunctiveAssertion(
+          splitEarly[0],
+          enrichedCorpus,
+          activeOntology,
+          activeSituationStateEarly
+        )
+      ));
   const isNarrativeParagraphEarly =
     (hasSitKnowledgeEarly && splitNarrativeParagraph(originalRawInput).length >= 2) ||
     enMultiQueryEarly;
@@ -5223,12 +5331,18 @@ async function processDialogueTurnCore(
   const isActiveSituationTurnEarly =
     isPendingAbductiveConfirmationEarly ||
     isCoordinatedSituationEarly ||
+    isCompoundQuantEarly ||
     isNarrativeParagraphEarly ||
     isPureCausalEmptyStateEarly ||
     (hasSitKnowledgeEarly && (isSituationQuery(originalRawInput) || resolvedSitQueryEarly)) ||
-    (!shouldYieldVocalizedToHornEarly && isSituationStatement(originalRawInput));
+    (!parsedUniversalRuleEarly && !parsedDisjEarly && !shouldYieldVocalizedToHornEarly && isSituationStatement(originalRawInput));
 
-  if (!params._isParagraphChild && params.state.mode !== 'AWAITING_FACT' && !isActiveSituationTurnEarly) {
+  if (
+    !params._isParagraphChild &&
+    params.state.mode !== 'AWAITING_FACT' &&
+    !isActiveSituationTurnEarly &&
+    !isUnifiedRuleOrCausalQueryEarly
+  ) {
     const ctxResolution = await resolveChatContextAndKbQuery({
       rawInput: originalRawInput,
       state: nextState,
@@ -5296,7 +5410,12 @@ async function processDialogueTurnCore(
   // ==========================================================================
   // 0F-ITER. ITERATIVE MULTI-SEED RELATIONAL & EXPANSION GROWTH
   // ==========================================================================
-  if (!params._isParagraphChild && params.state.mode !== 'AWAITING_FACT') {
+  if (
+    !params._isParagraphChild &&
+    params.state.mode !== 'AWAITING_FACT' &&
+    !isActiveSituationTurnEarly &&
+    !isUnifiedRuleOrCausalQueryEarly
+  ) {
     const iterReq = parseIterativeGrowthQuery(originalRawInput, activeSeedStore);
     if (iterReq) {
       return executeMultiSeedGrowthTurn({
@@ -5305,6 +5424,455 @@ async function processDialogueTurnCore(
         conceptB: iterReq.conceptB,
         language: iterReq.language,
       });
+    }
+  }
+
+  // ==========================================================================
+  // 0F-UNIFIED-RULE. UNIVERSAL FIRST-ORDER SYLLOGISTIC & CAUSAL RULE COMPILER
+  //     Compiles EN & AR universal rules ("All metals conduct electricity",
+  //     "No reptiles fly", "If a circuit is open, current stops",
+  //     "كل المعادن توصل الكهرباء", "لا زاحف يطير", "إذا كانت الدائرة مفتوحة فإن التيار يتوقف")
+  //     into canonical Arabic-root rules with strict CONTRADICTION_HALT.
+  // ==========================================================================
+  if (
+    parsedUniversalRuleEarly &&
+    params.state.mode !== 'AWAITING_FACT' &&
+    !isActiveSituationTurnEarly
+  ) {
+    const ruleRes = await applyUniversalConceptualRule(
+      parsedUniversalRuleEarly,
+      activeSituationStateEarly,
+      activeSalienceEarly
+    );
+    const isHalted = ruleRes.status !== 'VERIFIED';
+    const rIsAr = /[\u0600-\u06FF]/.test(originalRawInput);
+    if (!isHalted) {
+      nextState = {
+        ...nextState,
+        situationState: ruleRes.nextState,
+        salienceRegister: ruleRes.nextSalience,
+      };
+    }
+    const ms = elapsedMs();
+    const trace = buildQueryThinkingTrace({
+      durationMs: ms,
+      rawInput: originalRawInput,
+      arabicIR: ruleRes.arabicText,
+      language: rIsAr ? 'AR' : 'EN',
+      halted: isHalted,
+      corpus: enrichedCorpus,
+      guardSummary: isHalted
+        ? ruleRes.contradictionReasonEn ?? ruleRes.englishText
+        : `Universal Arabic-Core Rule compiled (${ruleRes.rule?.id ?? 'UR'}) · ${parsedUniversalRuleEarly.ruleKind} · Roots ${ruleRes.roots.map((r) => `(${r})`).join(' ')}.`,
+      violations: isHalted
+        ? [
+            rIsAr
+              ? ruleRes.contradictionReasonAr ?? ruleRes.arabicText
+              : ruleRes.contradictionReasonEn ?? ruleRes.englishText,
+          ]
+        : undefined,
+      datalogSteps: ruleRes.proofSteps,
+      action: isHalted ? 'HALT_AND_REPORT' : 'EMIT_TEXT',
+      parentHashes: parentFactHashes,
+      outputHash: ruleRes.proofHash,
+    });
+
+    return {
+      userMessage,
+      assistantMessage: {
+        id: `A-${turnNum}-${now}`,
+        role: 'assistant',
+        text: rIsAr ? ruleRes.arabicText : ruleRes.englishText,
+        arabicText: ruleRes.arabicText,
+        speechAct: 'ASSERT',
+        communicativeIntent: isHalted ? 'CHALLENGE_CONTRADICTION' : 'FACT_CHECK',
+        arabicIR: ruleRes.arabicText,
+        proofHash: ruleRes.proofHash,
+        parentFactHashes,
+        status: isHalted ? 'HALTED' : 'VERIFIED',
+        details: ruleRes.proofSteps,
+        thinkingTrace: trace,
+        durationMs: ms,
+        timestamp: Date.now(),
+      },
+      nextState,
+    };
+  }
+
+  // ==========================================================================
+  // 0F-UNIFIED-DISJ. DISJUNCTIVE SYLLOGISM CONSTRAINT COMPILER (A ∨ B)
+  //     Compiles EN & AR disjunctions ("Either Ali is in the kitchen or Ali is
+  //     in the garden", "إما علي في المطبخ أو علي في الحديقة") into canonical
+  //     Arabic-root constraints with closure consistency checking.
+  // ==========================================================================
+  if (
+    parsedDisjEarly &&
+    params.state.mode !== 'AWAITING_FACT' &&
+    !isActiveSituationTurnEarly
+  ) {
+    const disjRes = await applyDisjunctiveAssertion(
+      parsedDisjEarly,
+      activeSituationStateEarly,
+      activeSalienceEarly,
+      enrichedCorpus,
+      activeOntology
+    );
+    const isHalted = disjRes.status !== 'VERIFIED';
+    const dIsAr = /[\u0600-\u06FF]/.test(originalRawInput);
+    if (!isHalted) {
+      nextState = {
+        ...nextState,
+        situationState: disjRes.nextState,
+        salienceRegister: disjRes.nextSalience,
+      };
+    }
+    const ms = elapsedMs();
+    const trace = buildQueryThinkingTrace({
+      durationMs: ms,
+      rawInput: originalRawInput,
+      arabicIR: disjRes.arabicText,
+      language: dIsAr ? 'AR' : 'EN',
+      halted: isHalted,
+      corpus: enrichedCorpus,
+      guardSummary: isHalted
+        ? disjRes.contradictionReasonEn ?? disjRes.englishText
+        : `Disjunctive Arabic-Core Constraint compiled (${disjRes.disjunction?.id ?? 'DJ'}) · ${parsedDisjEarly.branches.length} branches · Roots ${disjRes.roots.map((r) => `(${r})`).join(' ')}.`,
+      violations: isHalted
+        ? [
+            dIsAr
+              ? disjRes.contradictionReasonAr ?? disjRes.arabicText
+              : disjRes.contradictionReasonEn ?? disjRes.englishText,
+          ]
+        : undefined,
+      datalogSteps: disjRes.proofSteps,
+      action: isHalted ? 'HALT_AND_REPORT' : 'EMIT_TEXT',
+      parentHashes: parentFactHashes,
+      outputHash: disjRes.proofHash,
+    });
+
+    return {
+      userMessage,
+      assistantMessage: {
+        id: `A-${turnNum}-${now}`,
+        role: 'assistant',
+        text: dIsAr ? disjRes.arabicText : disjRes.englishText,
+        arabicText: disjRes.arabicText,
+        speechAct: 'ASSERT',
+        communicativeIntent: isHalted ? 'CHALLENGE_CONTRADICTION' : 'FACT_CHECK',
+        arabicIR: disjRes.arabicText,
+        proofHash: disjRes.proofHash,
+        parentFactHashes,
+        status: isHalted ? 'HALTED' : 'VERIFIED',
+        details: disjRes.proofSteps,
+        thinkingTrace: trace,
+        durationMs: ms,
+        timestamp: Date.now(),
+      },
+      nextState,
+    };
+  }
+
+  // ==========================================================================
+  // 0F-UNIFIED. UNIFIED ARABIC-CORE CONCEPTUAL QUERY GATE
+  //     Answers conceptual, syllogistic, why-proof, and non-mutating what-if
+  //     queries strictly from the ONE unified world state + salience register
+  //     BEFORE open-world Web SOT lookup runs.
+  // ==========================================================================
+  if (
+    (params._isParagraphChild || splitEarly.length <= 1) &&
+    params.state.mode !== 'AWAITING_FACT' &&
+    !isActiveSituationTurnEarly
+  ) {
+    const unifiedQ = await queryUnifiedConceptualState(
+      originalRawInput,
+      activeSituationStateEarly,
+      activeSalienceEarly,
+      enrichedCorpus,
+      activeOntology
+    );
+    if (unifiedQ && unifiedQ.matched) {
+      const isHalted =
+        unifiedQ.status === 'INSUFFICIENT_EVIDENCE' || unifiedQ.status === 'AMBIGUOUS_TIE';
+      const qIsAr = /[\u0600-\u06FF]/.test(originalRawInput);
+      const ms = elapsedMs();
+      const trace = buildQueryThinkingTrace({
+        durationMs: ms,
+        rawInput: originalRawInput,
+        arabicIR: unifiedQ.arabicText,
+        language: qIsAr ? 'AR' : 'EN',
+        halted: isHalted,
+        corpus: enrichedCorpus,
+        guardSummary: isHalted
+          ? `Unified Arabic-Core Gatekeeper (${unifiedQ.status}): refusing to guess without verified premise.`
+          : `Unified Arabic-Core Deduction (${unifiedQ.status})${unifiedQ.roots.length > 0 ? ` · Roots ${unifiedQ.roots.map((r) => `(${r})`).join(' ')}` : ''}.`,
+        violations: isHalted ? [unifiedQ.englishText] : undefined,
+        datalogSteps: unifiedQ.proofSteps,
+        action: isHalted ? 'HALT_AND_REPORT' : 'EMIT_TEXT',
+        parentHashes: parentFactHashes,
+        outputHash: unifiedQ.proofHash,
+      });
+
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: qIsAr ? unifiedQ.arabicText : unifiedQ.englishText,
+          arabicText: unifiedQ.arabicText,
+          speechAct: 'QUERY',
+          communicativeIntent: 'FACT_CHECK',
+          arabicIR: unifiedQ.arabicText,
+          proofHash: unifiedQ.proofHash,
+          parentFactHashes,
+          status: isHalted ? 'HALTED' : 'DEDUCED',
+          details: unifiedQ.proofSteps,
+          thinkingTrace: trace,
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+  }
+
+  // ==========================================================================
+  // 0F-FOLLOWUP. ACTIVE-TURN ELLIPTICAL & PRONOMINAL TOPIC FOLLOW-UP GATE
+  //     Keeps multi-turn conversations anchored to the active session topic
+  //     (e.g. Turn 1: "mushroom" -> Turn 2: "What is the benefit", "What are
+  //     its risks?", "How is it used?", "ما الفائدة؟", "ما أضراره؟") so
+  //     follow-up turns query the active topic's own verified encyclopedic
+  //     section instead of hijacking to unrelated standalone lookups.
+  // ==========================================================================
+  if (!params._isParagraphChild && params.state.mode !== 'AWAITING_FACT' && !isActiveSituationTurnEarly) {
+    const resolveActiveDiscourseTopic = (): ActiveDiscourseTopic | null => {
+      const latestGrown =
+        activeSeedStore.grownConcepts.length > 0
+          ? activeSeedStore.grownConcepts[activeSeedStore.grownConcepts.length - 1]
+          : undefined;
+      const latestSalient =
+        activeSalienceEarly.entities.length > 0
+          ? [...activeSalienceEarly.entities].sort((a, b) => b.lastMentionStep - a.lastMentionStep)[0]
+          : undefined;
+
+      // Prefer a grown concept that matches the most recent salient entity, else latest grown concept
+      if (latestSalient && activeSeedStore.grownConcepts.length > 0) {
+        const salKey = stripDiacritics(latestSalient.display).replace(/^ال/, '').toLowerCase();
+        const salEn = toEnglishEntitySurface(latestSalient.display).replace(/^(?:the|a|an)\s+/i, '').toLowerCase();
+        const matchedGrown = [...activeSeedStore.grownConcepts]
+          .reverse()
+          .find((c) => {
+            const ct = c.term.toLowerCase();
+            const ca = stripDiacritics(c.arabicSurface).replace(/^ال/, '').toLowerCase();
+            return ct === salEn || ca === salKey || ct === salKey;
+          });
+        if (matchedGrown) {
+          return {
+            term: matchedGrown.term,
+            arabicSurface: matchedGrown.arabicSurface,
+            root: matchedGrown.root,
+            extractSnippet: matchedGrown.extractSnippet,
+            summaryTerms: matchedGrown.summaryTerms,
+            categories: matchedGrown.relations
+              .filter((r) => r.relation === 'IS_A')
+              .map((r) => ({ en: r.target, ar: r.targetArabic })),
+            sourceUrl: matchedGrown.sourceUrl,
+            sourceHost: matchedGrown.sourceHost,
+          };
+        }
+      }
+
+      if (latestGrown) {
+        return {
+          term: latestGrown.term,
+          arabicSurface: latestGrown.arabicSurface,
+          root: latestGrown.root,
+          extractSnippet: latestGrown.extractSnippet,
+          summaryTerms: latestGrown.summaryTerms,
+          categories: latestGrown.relations
+            .filter((r) => r.relation === 'IS_A')
+            .map((r) => ({ en: r.target, ar: r.targetArabic })),
+          sourceUrl: latestGrown.sourceUrl,
+          sourceHost: latestGrown.sourceHost,
+        };
+      }
+
+      if (latestSalient) {
+        const arSurface = toArabicEntitySurface(
+          latestSalient.display,
+          activeSituationStateEarly?.entityDisplays
+        );
+        const enSurface = toEnglishEntitySurface(latestSalient.display).replace(/^(?:the|a|an)\s+/i, '');
+        const root = deriveTriliteralRootFromArabicSurface(
+          /[\u0600-\u06FF]/.test(arSurface) ? arSurface : enSurface,
+          enrichedCorpus
+        ).root;
+        return {
+          term: enSurface || latestSalient.display,
+          arabicSurface: arSurface || latestSalient.display,
+          root,
+          summaryTerms: [],
+          categories: [],
+        };
+      }
+
+      return null;
+    };
+
+    const activeTopic = resolveActiveDiscourseTopic();
+    const ellipticalFollowUp = parseEllipticalTopicFollowUp(
+      originalRawInput,
+      activeTopic,
+      enrichedCorpus
+    );
+
+    if (activeTopic && ellipticalFollowUp) {
+      const lookupLang: 'en' | 'ar' =
+        ellipticalFollowUp.language === 'AR' && /[\u0600-\u06FF]/.test(activeTopic.arabicSurface)
+          ? 'ar'
+          : 'en';
+      const lookupTopic = lookupLang === 'ar' ? activeTopic.arabicSurface : activeTopic.term;
+
+      let aspectDoc: WebSotFetchResponse | null = null;
+      try {
+        if (params.webSotAspectFetcher) {
+          aspectDoc = await params.webSotAspectFetcher(
+            lookupTopic,
+            ellipticalFollowUp.aspectRaw,
+            lookupLang
+          );
+        } else if (params.webSotFetcher) {
+          aspectDoc = await params.webSotFetcher(
+            `${lookupTopic} ${ellipticalFollowUp.aspectRaw}`
+          );
+        } else if (typeof fetch === 'function' && typeof window !== 'undefined') {
+          aspectDoc = await fetchWebSotLookup(
+            lookupTopic,
+            lookupLang,
+            ellipticalFollowUp.aspectRaw
+          );
+          // Cross-lingual fallback: if AR Wikipedia had no matching section, also check EN topic section
+          if (
+            lookupLang === 'ar' &&
+            (!aspectDoc || !aspectDoc.ok || !aspectDoc.sectionTitle) &&
+            activeTopic.term &&
+            !/[\u0600-\u06FF]/.test(activeTopic.term)
+          ) {
+            const enFallback = await fetchWebSotLookup(
+              activeTopic.term,
+              'en',
+              ellipticalFollowUp.aspectCanonical
+            );
+            if (enFallback.ok && enFallback.sectionTitle) {
+              aspectDoc = enFallback;
+            }
+          }
+        }
+      } catch {
+        aspectDoc = null;
+      }
+
+      // Strict epistemic anchor guard: reject any off-topic article (e.g. "Benefit corporation" for "mushroom")
+      const anchoredDoc =
+        aspectDoc && aspectDoc.ok && isAspectDocumentAnchoredToTopic(aspectDoc, activeTopic)
+          ? aspectDoc
+          : null;
+
+      const aspectMatchedInSource = Boolean(
+        anchoredDoc &&
+          (anchoredDoc.sectionTitle ||
+            anchoredDoc.aspectMatched ||
+            (anchoredDoc.extract && anchoredDoc.extract !== activeTopic.extractSnippet))
+      );
+
+      const groundedExtract = anchoredDoc?.extract ?? activeTopic.extractSnippet;
+      const sectionTitle = anchoredDoc?.sectionTitle;
+      const sourceHost = anchoredDoc?.sourceHost ?? activeTopic.sourceHost;
+      const sourceUrl = anchoredDoc?.sourceUrl ?? activeTopic.sourceUrl;
+      const sourceSha256 = anchoredDoc?.sourceSha256;
+
+      const artifact = synthesizeTopicAspectFollowUp({
+        followUp: ellipticalFollowUp,
+        activeTopic,
+        groundedExtract,
+        sectionTitle,
+        sourceHost,
+        sourceUrl,
+        sourceSha256,
+        aspectMatchedInSource,
+        corpus: enrichedCorpus,
+        ontology: activeOntology,
+        rules: params.rules,
+        seedStore: activeSeedStore,
+      });
+
+      // Keep activeTopic alive as the primary discourse focus so Turn 3, Turn 4, etc. stay anchored!
+      nextState = {
+        ...nextState,
+        seedStore: activeSeedStore,
+        salienceRegister: registerDiscourseMentions(
+          nextState.salienceRegister ?? activeSalienceEarly,
+          [
+            {
+              surface: /[\u0600-\u06FF]/.test(activeTopic.arabicSurface)
+                ? activeTopic.arabicSurface
+                : activeTopic.term,
+              role: 'subject',
+            },
+          ]
+        ),
+      };
+
+      const proofHash = await sealDialogueTurn({
+        mode: 'ACTIVE_TOPIC_ASPECT_FOLLOWUP',
+        topic: activeTopic.term,
+        topicRoot: activeTopic.root,
+        aspect: ellipticalFollowUp.aspectCanonical,
+        aspectRoot: ellipticalFollowUp.aspectRoot,
+        sectionTitle: sectionTitle ?? null,
+        aspectMatchedInSource,
+        sourceSha256: sourceSha256 ?? null,
+      });
+      const ms = elapsedMs();
+      const trace = buildQueryThinkingTrace({
+        durationMs: ms,
+        rawInput: originalRawInput,
+        resolvedInput: `${activeTopic.term} · ${ellipticalFollowUp.aspectRaw} (${activeTopic.arabicSurface})`,
+        arabicIR: artifact.titleAr,
+        language: ellipticalFollowUp.language,
+        halted: !aspectMatchedInSource && !groundedExtract,
+        corpus: enrichedCorpus,
+        guardSummary: aspectMatchedInSource
+          ? `Active-Turn Topic Follow-Up: bound "${originalRawInput}" → ${activeTopic.term} (${activeTopic.root}) · ${sectionTitle ?? ellipticalFollowUp.aspectRaw} (${ellipticalFollowUp.aspectRoot}).`
+          : `Active-Turn Topic Follow-Up: bound "${originalRawInput}" → ${activeTopic.term} (${activeTopic.root}); refused off-topic drift.`,
+        extraRoles: artifact.seedTrace.expandedRoots.map(
+          (r) => `(${r.root}) [Form ${r.form}] → ${r.derivedArabic.slice(0, 3).join(' · ')}`
+        ),
+        datalogSteps: artifact.diagnostics,
+        action: anchoredDoc ? 'CALL_TOOL(web_sot) + EMIT_TEXT' : 'EMIT_TEXT',
+        parentHashes: parentFactHashes,
+        outputHash: proofHash,
+      });
+
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: artifact.contentText,
+          arabicText: artifact.titleAr,
+          speechAct: 'QUERY',
+          arabicIR: artifact.titleAr,
+          proofHash,
+          parentFactHashes,
+          status: aspectMatchedInSource ? 'VERIFIED' : 'HALTED',
+          structuredArtifact: artifact,
+          details: artifact.diagnostics,
+          thinkingTrace: trace,
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
     }
   }
 
@@ -5737,9 +6305,28 @@ async function processDialogueTurnCore(
       };
       const conceptFluency = await runSealedFluencyLoop(conceptFluencyCtx);
 
+      // Unified Brain Sync: register newly grounded concept + verified IS_A categories
+      // into the ONE live SituationWorldState + EntitySalienceRegister!
+      const syncedSingle = await syncGroundedConceptToUnifiedState(
+        {
+          term: openSeed.term,
+          arabicSurface,
+          root: derivedRoot,
+          categories: isACategories,
+          premise: verifiedArabicClause ?? originalRawInput,
+          source: sourceHost ? 'WEB_SOT_GROUNDING' : 'DICTIONARY_SEED',
+        },
+        nextState.situationState ?? createEmptySituationState(),
+        nextState.salienceRegister ?? createEmptySalienceRegister(),
+        workingCorpus,
+        activeOntology
+      );
+
       nextState = {
         ...nextState,
         seedStore: workingSeedStore,
+        situationState: syncedSingle.nextState,
+        salienceRegister: syncedSingle.nextSalience,
         lastFluencyContext: {
           ...conceptFluencyCtx,
           rawDraft: conceptFluency.finalText,
@@ -7177,6 +7764,120 @@ async function processDialogueTurnCore(
     activeSalience.entities.length > 0
   ) {
     const rawIsAr = isArabicText(rawInput);
+
+    // Compound & elliptical quantitative word-problem expansion:
+    // e.g. "She gives 4 to Ali and buys 7 more" / "أعطت 4 لعلي واشترت 7"
+    const compoundQuant = expandCompoundQuantitativeClause(
+      rawInput,
+      activeSituationState,
+      activeSalience.entities
+    );
+    if (compoundQuant && compoundQuant.clauses.length > 0) {
+      let curSit = activeSituationState;
+      let curSal = activeSalience;
+      const qProofSteps: string[] = [...compoundQuant.notes];
+      const qSummariesAr: string[] = [];
+      const qSummariesEn: string[] = [];
+      const qHashes: string[] = [];
+      for (const subClause of compoundQuant.clauses) {
+        const subUpd = await applySituationStatement(subClause, curSit);
+        if (subUpd.status === 'CONTRADICTION_HALT') {
+          const ms = elapsedMs();
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: rawIsAr ? subUpd.arabicSummary : subUpd.explanation,
+              arabicText: subUpd.arabicSummary,
+              communicativeIntent: 'CHALLENGE_CONTRADICTION',
+              speechAct: 'ASSERT',
+              arabicIR: subUpd.arabicSummary,
+              proofHash: subUpd.proofHash,
+              parentFactHashes,
+              status: 'HALTED',
+              details: [...qProofSteps, ...subUpd.proofSteps],
+              thinkingTrace: buildQueryThinkingTrace({
+                durationMs: ms,
+                rawInput,
+                resolvedInput: subClause,
+                arabicIR: subUpd.arabicSummary,
+                language: rawIsAr ? 'AR' : 'EN',
+                halted: true,
+                corpus: params.corpus,
+                guardSummary: `Quantitative Word-Problem CONTRADICTION HALT: ${subUpd.explanation}`,
+                violations: [subUpd.explanation],
+                datalogSteps: [...qProofSteps, ...subUpd.proofSteps],
+                action: 'HALT_AND_REPORT',
+                parentHashes: parentFactHashes,
+                outputHash: subUpd.proofHash,
+              }),
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState,
+          };
+        }
+        if (subUpd.status === 'VERIFIED') {
+          curSit = subUpd.nextState;
+          curSal = updateSalienceFromClause(curSal, subClause);
+          qProofSteps.push(...subUpd.proofSteps);
+          qSummariesAr.push(subUpd.arabicSummary);
+          qSummariesEn.push(subUpd.explanation);
+          qHashes.push(subUpd.proofHash);
+        }
+      }
+      if (qHashes.length > 0) {
+        const mergedHash = await sealDialogueTurn({
+          mode: 'COMPOUND_QUANTITATIVE_TRANSITIONS',
+          rawInput,
+          clauses: compoundQuant.clauses,
+          subHashes: qHashes,
+          parentFactHashes,
+        });
+        nextState = {
+          ...nextState,
+          situationState: curSit,
+          salienceRegister: curSal,
+        };
+        const ms = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: rawIsAr ? qSummariesAr.join(' · ') : qSummariesEn.join(' '),
+            arabicText: qSummariesAr.join(' · '),
+            communicativeIntent: 'ASSERT_NARRATIVE',
+            speechAct: 'ASSERT',
+            resolvedInput: compoundQuant.clauses.join('; '),
+            arabicIR: qSummariesAr.join(' · '),
+            proofHash: mergedHash,
+            parentFactHashes,
+            status: 'VERIFIED',
+            details: qProofSteps,
+            thinkingTrace: buildQueryThinkingTrace({
+              durationMs: ms,
+              rawInput,
+              resolvedInput: compoundQuant.clauses.join('; '),
+              arabicIR: qSummariesAr.join(' · '),
+              language: rawIsAr ? 'AR' : 'EN',
+              halted: false,
+              corpus: params.corpus,
+              guardSummary: `Compound Quantitative Ledger executed ${qHashes.length} verified step(s).`,
+              datalogSteps: qProofSteps,
+              action: 'EMIT_TEXT',
+              parentHashes: parentFactHashes,
+              outputHash: mergedHash,
+            }),
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+    }
+
     const corefOut = resolveNarrativeClauseCoreference(rawInput, activeSalience, activeSituationState);
     if (corefOut.status === 'AMBIGUOUS_TIE') {
       const tiedArNames = (corefOut.tiedEntities ?? []).map((e) => e.display);
@@ -7523,14 +8224,80 @@ async function processDialogueTurnCore(
   // 4.6 SITUATION CALCULUS, COMPARATIVE ORDER DAG & PARTITION CONSERVATION
   //     Grounded in reviewed v7 frames.json & commonsense.json (zero LLM).
   // ==========================================================================
-  const parsedSitPreviewQ = speechAct === 'QUERY' ? parseSituationQuery(resolvedInput) : null;
+  const sitQueryCandidate = parseSituationQuery(resolvedInput) ? resolvedInput : rawInput;
+  const parsedSitPreviewQ = speechAct === 'QUERY' ? parseSituationQuery(sitQueryCandidate) : null;
   if (
     speechAct === 'QUERY' &&
     parsedSitPreviewQ &&
     (hasSituationKnowledge(activeSituationState) || isPureCausalSituationQuery(parsedSitPreviewQ))
   ) {
     const parsedSitQ = parsedSitPreviewQ;
-    const sitRes = await querySituationState(resolvedInput, activeSituationState);
+    const sitRes = await querySituationState(sitQueryCandidate, activeSituationState);
+
+    // Unified deductive fallback: when direct physical facts lack an answer,
+    // check Modus Tollens / Camestres / Disjunctive Syllogism closure before halting.
+    if (
+      sitRes.status === 'INSUFFICIENT_EVIDENCE' &&
+      ((activeSituationState.universalRules?.length ?? 0) > 0 ||
+        (activeSituationState.disjunctions?.length ?? 0) > 0)
+    ) {
+      const unifiedFallback = await queryUnifiedConceptualState(
+        sitQueryCandidate,
+        activeSituationState,
+        activeSalience,
+        enrichedCorpus,
+        activeOntology
+      );
+      if (
+        unifiedFallback &&
+        unifiedFallback.matched &&
+        (unifiedFallback.status === 'PROVEN_YES' ||
+          unifiedFallback.status === 'PROVEN_NO' ||
+          unifiedFallback.status === 'PROVEN_VALUE' ||
+          unifiedFallback.status === 'AMBIGUOUS_TIE')
+      ) {
+        const isTie = unifiedFallback.status === 'AMBIGUOUS_TIE';
+        const ms = elapsedMs();
+        const displayText = inputIsArabic
+          ? unifiedFallback.arabicText
+          : unifiedFallback.englishText;
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: displayText,
+            arabicText: unifiedFallback.arabicText,
+            communicativeIntent: isTie ? 'DISAMBIGUATE' : 'FACT_CHECK',
+            speechAct: 'QUERY',
+            arabicIR: unifiedFallback.arabicText,
+            proofHash: unifiedFallback.proofHash,
+            parentFactHashes,
+            status: isTie ? 'HALTED' : 'DEDUCED',
+            details: [...pronounRes.notes, ...unifiedFallback.proofSteps],
+            thinkingTrace: buildQueryThinkingTrace({
+              durationMs: ms,
+              rawInput,
+              resolvedInput: pronounRes.notes.length > 0 ? resolvedInput : undefined,
+              arabicIR: unifiedFallback.arabicText,
+              language: inputIsArabic ? 'AR' : 'EN',
+              halted: isTie,
+              corpus: params.corpus,
+              guardSummary: `Unified Arabic-Core Deduction [${unifiedFallback.status}] · Roots ${unifiedFallback.roots.map((r) => `(${r})`).join(' ')}`,
+              violations: isTie ? [displayText] : undefined,
+              datalogSteps: [...pronounRes.notes, ...unifiedFallback.proofSteps],
+              action: isTie ? 'HALT_AND_REPORT' : 'EMIT_TEXT',
+              parentHashes: parentFactHashes,
+              outputHash: unifiedFallback.proofHash,
+            }),
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+    }
+
     const shouldYieldToClassicFacts =
       sitRes.status === 'INSUFFICIENT_EVIDENCE' &&
       parsedSitQ?.kind === 'WHERE' &&
@@ -7673,7 +8440,45 @@ async function processDialogueTurnCore(
     );
     if (sitUpd.status !== 'IGNORED') {
       const ms = elapsedMs();
-      const isHalted = sitUpd.status === 'CONTRADICTION_HALT';
+      let isHalted = sitUpd.status === 'CONTRADICTION_HALT';
+      let haltExplanationEn = sitUpd.explanation;
+      let haltExplanationAr = sitUpd.arabicSummary;
+      let proofStepsOut = [...pronounRes.notes, ...sitUpd.proofSteps];
+      let proofHashOut = sitUpd.proofHash;
+
+      // Cross-check logical closure consistency (Disjunctive Syllogism & Modus Tollens)
+      // before committing any physical/location/negation update.
+      if (
+        !isHalted &&
+        ((sitUpd.nextState.disjunctions?.length ?? 0) > 0 ||
+          (sitUpd.nextState.universalRules?.length ?? 0) > 0)
+      ) {
+        const postClosure = deriveUnifiedClosure(
+          sitUpd.nextState,
+          enrichedCorpus,
+          activeOntology
+        );
+        if (postClosure.contradictions.length > 0) {
+          const c = postClosure.contradictions[0];
+          isHalted = true;
+          haltExplanationEn = `CONTRADICTION_HALT — "${resolvedInput}" contradicts established logical closure (${c.existing.fact.clauseEn} vs ${c.conflicting.fact.clauseEn}). Live world state was NOT mutated.`;
+          haltExplanationAr = `توقّف بسبب التناقض المنطقي (CONTRADICTION_HALT): العبارة «${resolvedInput}» تناقض الإغلاق المنطقي المُثبت (${c.existing.fact.clauseAr} مقابل ${c.conflicting.fact.clauseAr}). لم تُعدَّل الحالة الحالية.`;
+          proofStepsOut = [
+            ...proofStepsOut,
+            ...c.existing.provenanceSteps,
+            ...c.conflicting.provenanceSteps,
+            'CONTRADICTION_HALT: zero-mutation rollback enforced.',
+          ];
+          proofHashOut = await sha256Hex(
+            canonicalStringify({
+              status: 'CONTRADICTION_HALT',
+              input: resolvedInput,
+              factKey: c.factKey,
+            })
+          );
+        }
+      }
+
       if (!isHalted) {
         nextState = {
           ...nextState,
@@ -7681,38 +8486,38 @@ async function processDialogueTurnCore(
           salienceRegister: updateSalienceFromClause(activeSalience, resolvedInput),
         };
       }
-      const displayText = inputIsArabic ? sitUpd.arabicSummary : sitUpd.explanation;
+      const displayText = inputIsArabic ? haltExplanationAr : haltExplanationEn;
       return {
         userMessage,
         assistantMessage: {
           id: `A-${turnNum}-${now}`,
           role: 'assistant',
           text: displayText,
-          arabicText: sitUpd.arabicSummary,
+          arabicText: haltExplanationAr,
           communicativeIntent: isHalted ? 'CHALLENGE_CONTRADICTION' : 'ASSERT_NARRATIVE',
           speechAct: 'ASSERT',
           resolvedInput: pronounRes.notes.length > 0 ? resolvedInput : undefined,
-          arabicIR: sitUpd.arabicSummary,
-          proofHash: sitUpd.proofHash,
+          arabicIR: haltExplanationAr,
+          proofHash: proofHashOut,
           parentFactHashes,
           status: isHalted ? 'HALTED' : 'VERIFIED',
-          details: [...pronounRes.notes, ...sitUpd.proofSteps],
+          details: proofStepsOut,
           thinkingTrace: buildQueryThinkingTrace({
             durationMs: ms,
             rawInput,
             resolvedInput: pronounRes.notes.length > 0 ? resolvedInput : undefined,
-            arabicIR: sitUpd.arabicSummary || resolvedInput,
+            arabicIR: haltExplanationAr || resolvedInput,
             language: inputIsArabic ? 'AR' : 'EN',
             halted: isHalted,
             corpus: params.corpus,
             guardSummary: isHalted
-              ? `Situation Engine CONTRADICTION HALT: ${sitUpd.explanation}`
-              : `Situation Engine VERIFIED: ${sitUpd.explanation}`,
-            violations: isHalted ? [sitUpd.explanation] : undefined,
-            datalogSteps: [...pronounRes.notes, ...sitUpd.proofSteps],
+              ? `Situation Engine CONTRADICTION HALT: ${haltExplanationEn}`
+              : `Situation Engine VERIFIED: ${haltExplanationEn}`,
+            violations: isHalted ? [haltExplanationEn] : undefined,
+            datalogSteps: proofStepsOut,
             action: isHalted ? 'HALT_AND_REPORT' : 'EMIT_TEXT',
             parentHashes: parentFactHashes,
-            outputHash: sitUpd.proofHash,
+            outputHash: proofHashOut,
           }),
           durationMs: ms,
           timestamp: Date.now(),
@@ -8152,6 +8957,79 @@ async function processDialogueTurnCore(
         },
         nextState,
       };
+    }
+
+    // ========================================================================
+    // 5B2. UNIFIED ARABIC-CORE CONCEPTUAL PROPOSITION GATE
+    //      Handles unvoweled Arabic conceptual assertions ("الماء مصدر الحياة",
+    //      "الماء ليس مصدر الحياة", "الماء ضروري للحياة", "الماء ليس مركبا")
+    //      directly in the ONE unified world model with strict CONTRADICTION_HALT.
+    // ========================================================================
+    if (!/[\u064E-\u0650]/.test(resolvedInput)) {
+      const arUnifiedParsed = parseUnifiedConceptualAssertion(
+        resolvedInput,
+        enrichedCorpus,
+        activeOntology,
+        nextState.situationState,
+        nextState.salienceRegister
+      );
+      if (arUnifiedParsed) {
+        const arUnifiedRes = await applyUnifiedConceptualAssertion(
+          arUnifiedParsed,
+          nextState.situationState,
+          nextState.salienceRegister ?? createEmptySalienceRegister(),
+          enrichedCorpus,
+          activeOntology
+        );
+        const isHalted = arUnifiedRes.status !== 'VERIFIED';
+        if (!isHalted) {
+          nextState = {
+            ...nextState,
+            situationState: arUnifiedRes.nextState,
+            salienceRegister: arUnifiedRes.nextSalience,
+          };
+        }
+        const ms = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: isHalted
+              ? arUnifiedRes.arabicText
+              : `${arUnifiedRes.arabicText} (${arUnifiedRes.englishText})`,
+            arabicText: arUnifiedRes.arabicText,
+            speechAct: 'ASSERT',
+            communicativeIntent: isHalted ? 'CHALLENGE_CONTRADICTION' : 'FACT_CHECK',
+            arabicIR: arUnifiedRes.arabicText,
+            proofHash: arUnifiedRes.proofHash,
+            parentFactHashes,
+            status: isHalted ? 'HALTED' : 'VERIFIED',
+            details: arUnifiedRes.proofSteps,
+            thinkingTrace: buildQueryThinkingTrace({
+              durationMs: ms,
+              rawInput: originalRawInput,
+              arabicIR: arUnifiedRes.arabicText,
+              language: 'AR',
+              halted: isHalted,
+              corpus: enrichedCorpus,
+              guardSummary: isHalted
+                ? arUnifiedRes.contradictionReasonAr ?? arUnifiedRes.arabicText
+                : `Unified Arabic-Core Assertion committed (${arUnifiedRes.fact?.id ?? 'CF'}) · Roots ${arUnifiedRes.roots.map((r) => `(${r})`).join(' ')}.`,
+              violations: isHalted
+                ? [arUnifiedRes.contradictionReasonEn ?? arUnifiedRes.englishText]
+                : undefined,
+              datalogSteps: arUnifiedRes.proofSteps,
+              action: isHalted ? 'HALT_AND_REPORT' : 'EMIT_TEXT',
+              parentHashes: parentFactHashes,
+              outputHash: arUnifiedRes.proofHash,
+            }),
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
     }
 
     // ========================================================================
@@ -9252,6 +10130,78 @@ async function processDialogueTurnCore(
   // unlock and grow ALL extracted concept seeds through the Arabic Core Processor!
   // First verify this isn't a closed-world/context follow-up whose pronoun/entity resolved at Step 4.
   const enOppConflict = enOppBox.conflict;
+  const isClassicLexicalOovHalt =
+    bridge.egress.status === 'HALTED' && /Lexical OOV halt/i.test(bridge.egress.englishAnswer);
+
+  // UNIFIED SINGLE-BRAIN DECLARATIVE ASSERTION GATE:
+  // Runs for BOTH standalone turns AND paragraph children whenever uxBridge did not compile
+  // OR hit a classical closed-lexicon OOV halt ("Copper is a metal", "Socrates is a philosopher",
+  // "Water is the source of life", "A snake flies") — committing directly into the ONE unified
+  // Arabic-core world state with strict CONTRADICTION_HALT!
+  if ((!bridge.ingress.ok || isClassicLexicalOovHalt) && !enOppConflict) {
+    const enUnifiedParsed = parseUnifiedConceptualAssertion(
+      originalRawInput,
+      enrichedCorpus,
+      activeOntology,
+      nextState.situationState,
+      nextState.salienceRegister
+    );
+    if (enUnifiedParsed) {
+      const enUnifiedRes = await applyUnifiedConceptualAssertion(
+        enUnifiedParsed,
+        nextState.situationState,
+        nextState.salienceRegister ?? createEmptySalienceRegister(),
+        enrichedCorpus,
+        activeOntology
+      );
+      const isHalted = enUnifiedRes.status !== 'VERIFIED';
+      if (!isHalted) {
+        nextState = {
+          ...nextState,
+          situationState: enUnifiedRes.nextState,
+          salienceRegister: enUnifiedRes.nextSalience,
+        };
+      }
+      const ms = elapsedMs();
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: enUnifiedRes.englishText,
+          arabicText: enUnifiedRes.arabicText,
+          speechAct: 'ASSERT',
+          communicativeIntent: isHalted ? 'CHALLENGE_CONTRADICTION' : 'FACT_CHECK',
+          resolvedInput: enUnifiedParsed.resolvedPronounNote ? enUnifiedRes.fact?.clauseEn : undefined,
+          arabicIR: enUnifiedRes.arabicText,
+          proofHash: enUnifiedRes.proofHash,
+          parentFactHashes,
+          status: isHalted ? 'HALTED' : 'VERIFIED',
+          details: enUnifiedRes.proofSteps,
+          thinkingTrace: buildQueryThinkingTrace({
+            durationMs: ms,
+            rawInput: originalRawInput,
+            arabicIR: enUnifiedRes.arabicText,
+            language: 'EN',
+            halted: isHalted,
+            corpus: enrichedCorpus,
+            guardSummary: isHalted
+              ? enUnifiedRes.contradictionReasonEn ?? enUnifiedRes.englishText
+              : `Unified Arabic-Core Assertion committed (${enUnifiedRes.fact?.id ?? 'CF'}) · Roots ${enUnifiedRes.roots.map((r) => `(${r})`).join(' ')}.`,
+            violations: isHalted ? [enUnifiedRes.contradictionReasonEn ?? enUnifiedRes.englishText] : undefined,
+            datalogSteps: enUnifiedRes.proofSteps,
+            action: isHalted ? 'HALT_AND_REPORT' : 'EMIT_TEXT',
+            parentHashes: parentFactHashes,
+            outputHash: enUnifiedRes.proofHash,
+          }),
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+  }
+
   if (!bridge.ingress.ok && !enOppConflict && !params._isParagraphChild) {
     const resolvedCtxFallback = await resolveChatContextAndKbQuery({
       rawInput: resolvedInput,
@@ -9300,7 +10250,15 @@ async function processDialogueTurnCore(
       };
     }
 
-    const openPlan = extractGeneralizedOpenSeeds(originalRawInput, activeSeedStore);
+    // Only allow open-world exploratory Web growth for explicit exploratory questions
+    // ("How man loves woman", "Why do birds fly south?"). Declarative or ungrounded inputs
+    // must NOT silently trigger random Wikipedia fetches!
+    const isExploratoryQuestion = /^(?:how|why|what|who|explain|describe)\b/i.test(
+      originalRawInput.trim()
+    );
+    const openPlan = isExploratoryQuestion
+      ? extractGeneralizedOpenSeeds(originalRawInput, activeSeedStore)
+      : null;
     if (openPlan) {
       return executeMultiSeedGrowthTurn({
         kind: 'OPEN_LANGUAGE_GROWTH',
@@ -9311,6 +10269,50 @@ async function processDialogueTurnCore(
         language: openPlan.language,
       });
     }
+
+    // Honest Abstention on ungrounded non-exploratory English inputs (never pollutes seed memory)
+    const abstHash = await sealDialogueTurn({
+      mode: 'HONEST_ABSTENTION_UNGROUNDED',
+      rawInput: originalRawInput,
+      parentFactHashes,
+    });
+    const ms = elapsedMs();
+    return {
+      userMessage,
+      assistantMessage: {
+        id: `A-${turnNum}-${now}`,
+        role: 'assistant',
+        text: `Honest Abstention (Insufficient Grounding): "${originalRawInput}" could not be verified against the Arabic-core grammar or conceptual world model. Refusing to fabricate or guess.`,
+        speechAct,
+        arabicIR: originalRawInput,
+        proofHash: abstHash,
+        parentFactHashes,
+        status: 'HALTED',
+        unmappedSpans:
+          losslessFrontendPreview && losslessFrontendPreview.unmappedSpans.length > 0
+            ? losslessFrontendPreview.unmappedSpans
+            : undefined,
+        losslessSummary: losslessSummaryPreview,
+        details: [...pronounRes.notes, ...bridge.egress.diagnostics],
+        thinkingTrace: buildQueryThinkingTrace({
+          durationMs: ms,
+          rawInput: originalRawInput,
+          arabicIR: originalRawInput,
+          language: 'EN',
+          halted: true,
+          corpus: enrichedCorpus,
+          guardSummary: 'Honest Abstention (Insufficient Grounding): refusing to fabricate unverified claims.',
+          violations: [bridge.egress.englishAnswer],
+          datalogSteps: [],
+          action: 'HALT_AND_REPORT',
+          parentHashes: parentFactHashes,
+          outputHash: abstHash,
+        }),
+        durationMs: ms,
+        timestamp: Date.now(),
+      },
+      nextState,
+    };
   }
 
   // HALTED (true logical contradiction halt, grammar halt, or ontology OPPOSES halt)

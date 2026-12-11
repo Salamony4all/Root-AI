@@ -13,8 +13,11 @@ import { computeInferenceClosure, DerivedFact, HornRule, normalizeEntityKey } fr
 import { Gender, LexiconCorpus, stripDiacritics } from './lexicon';
 import { canonicalStringify, sha256Hex } from './proof';
 import { QuantTemporalStore } from './quantTemporal';
-import { BILINGUAL_ENTITIES, translateArabicEntityToEnglish, translateArabicTripleToEnglish } from './uxBridge';
-import { EXPANDED_BILINGUAL_ENTITIES } from './dictionary';
+import {
+  getAllUnifiedBilingualEntities,
+  lookupUnifiedBilingualEntityByEnglish,
+} from './rootLexiconRegistry';
+import { translateArabicEntityToEnglish, translateArabicTripleToEnglish } from './uxBridge';
 
 export interface DiscourseTurnRecord {
   turn: number;
@@ -90,7 +93,7 @@ export function extractEntitiesFromTurnText(
 ): string[] {
   const out = new Set<string>();
   const cleanEn = text.toLowerCase().replace(/[^a-z\s-]/g, ' ');
-  for (const e of [...BILINGUAL_ENTITIES, ...EXPANDED_BILINGUAL_ENTITIES]) {
+  for (const e of getAllUnifiedBilingualEntities()) {
     for (const alias of e.englishAliases) {
       const bare = alias.replace(/^(?:the|a|an)\s+/i, '').trim().toLowerCase();
       if (bare.length >= 2 && new RegExp(`\\b${bare.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(cleanEn)) {
@@ -234,32 +237,19 @@ function resolveQueryEntity(
   let preferredGender: Gender | undefined;
   let englishLabel = cleaned;
 
-  for (const e of [...BILINGUAL_ENTITIES, ...EXPANDED_BILINGUAL_ENTITIES]) {
-    const aliasMatch = e.englishAliases.some((a) => {
-      const al = a.toLowerCase();
-      return al === lower || al.replace(/^(?:the|a|an)\s+/i, '') === bareEn;
-    });
-    if (aliasMatch) {
-      englishLabel = e.egressLabel;
-      preferredGender = e.gender;
-      if (e.properSurface) {
-        preferredArabic = e.properSurface;
-        keys.add(normalizeEntityKey(e.properSurface));
-        keys.add(stripLeadingAl(normalizeBareAr(e.properSurface)));
-      }
-      if (e.root === 'ط-ل-ب' && e.pattern === 'فَاعِل') {
-        keys.add('طالب');
-        preferredArabic = preferredArabic ?? 'الطَّالِبُ';
-      } else if (e.root === 'د-ر-س' && e.pattern === 'فَعْل') {
-        keys.add('درس');
-        preferredArabic = preferredArabic ?? 'الدَّرْسُ';
-      } else if (e.root === 'ك-ت-ب' && e.pattern === 'فَاعِل') {
-        keys.add('كاتب');
-        preferredArabic = preferredArabic ?? 'الْكَاتِبُ';
-      } else if (e.root === 'ع-ل-م' && e.pattern === 'فَاعِل') {
-        keys.add('عالم');
-        preferredArabic = preferredArabic ?? 'الْعَالِمُ';
-      }
+  const regHit =
+    lookupUnifiedBilingualEntityByEnglish(lower) ??
+    lookupUnifiedBilingualEntityByEnglish(bareEn);
+  if (regHit) {
+    englishLabel = regHit.egressLabel;
+    preferredGender = regHit.gender;
+    if (regHit.properSurface) {
+      const isCommon = Boolean(regHit.isCommon || regHit.definite);
+      const stripped = stripDiacritics(regHit.properSurface).trim();
+      preferredArabic =
+        isCommon && !stripped.startsWith('ال') ? `ال${regHit.properSurface}` : regHit.properSurface;
+      keys.add(normalizeEntityKey(regHit.properSurface));
+      keys.add(stripLeadingAl(normalizeBareAr(regHit.properSurface)));
     }
   }
 
