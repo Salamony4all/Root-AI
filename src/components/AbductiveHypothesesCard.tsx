@@ -72,6 +72,31 @@ export function AbductiveHypothesesCard({
                 {isolateLatinInRtl(hyp.proposedPremiseAr)}
               </div>
 
+              {hyp.source === 'INVARIANT_PATCH' && hyp.proposedPremiseEn && (
+                <div className="font-mono text-[11px] font-medium text-slate-800 dark:text-slate-200">
+                  {hyp.proposedPremiseEn}
+                </div>
+              )}
+
+              {hyp.unifiedDiff && (
+                <pre className="overflow-x-auto rounded-lg border border-slate-200/90 bg-slate-950 p-2.5 font-mono text-[11px] leading-relaxed text-slate-200 dark:border-slate-800">
+                  {hyp.unifiedDiff.split('\n').map((diffLine, dIdx) => (
+                    <div
+                      key={dIdx}
+                      className={
+                        diffLine.startsWith('+ ')
+                          ? 'text-emerald-400'
+                          : diffLine.startsWith('- ')
+                            ? 'text-rose-400'
+                            : 'text-slate-400'
+                      }
+                    >
+                      {diffLine}
+                    </div>
+                  ))}
+                </pre>
+              )}
+
               <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
                 {hyp.rationale}
               </p>

@@ -651,21 +651,37 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
     }
 
     // Standard Maqsur / Proper Nouns (cannot take الـ)
-    if (!definite && unitsCompatible(rawUnits, targetUnits)) {
+    if (!definite) {
       const pnIsMaqsur = pn.surface.endsWith('ى');
-      for (const implicitCase of pn.implicit_cases) {
+      if (!pnIsMaqsur && peeledNoun.grammaticalCase !== 'None' && unitsCompatible(peeledNoun.stemUnits, targetUnits)) {
         registerCandidate({
           surface: cleanSurface,
           root: pn.root ?? 'NON-DERIVED',
-          pattern: pnIsMaqsur ? 'MAQSUR' : 'PROPER_NOUN',
+          pattern: 'PROPER_NOUN',
           pos: 'N',
           gender: pn.gender,
-          case: implicitCase,
-          case_type: 'taqdiri',
+          case: peeledNoun.grammaticalCase,
+          case_type: peeledNoun.caseType,
           definite: true,
-          role: 'proper_noun',
+          role: pn.category === 'location' ? 'location' : 'proper_noun',
           gloss: pn.gloss ?? pn.surface,
+          hasTanwin: peeledNoun.hasTanwin,
         });
+      } else if (unitsCompatible(rawUnits, targetUnits)) {
+        for (const implicitCase of pn.implicit_cases) {
+          registerCandidate({
+            surface: cleanSurface,
+            root: pn.root ?? 'NON-DERIVED',
+            pattern: pnIsMaqsur ? 'MAQSUR' : 'PROPER_NOUN',
+            pos: 'N',
+            gender: pn.gender,
+            case: implicitCase,
+            case_type: 'taqdiri',
+            definite: true,
+            role: 'proper_noun',
+            gloss: pn.gloss ?? pn.surface,
+          });
+        }
       }
     }
   }

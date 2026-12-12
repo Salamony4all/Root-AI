@@ -41,12 +41,14 @@ export interface RolloutResult {
  * a correct refusal, not a missing word. Only a hard halt on the seed (after
  * checking unvoweled beam when input is unvoweled) justifies loading the v6 ROM.
  */
+export const BULK_ROM_MIN_ROOTS = 500;
+
 export async function selectTurnCorpus(
   text: string,
   seed: LexiconCorpus,
   loadRom: () => Promise<LexiconCorpus | null> = () => loadV6RomCorpus(seed),
 ): Promise<RolloutResult> {
-  if (seed.roots.length > DEFAULT_LEXICON.roots.length) {
+  if (seed.roots.length >= BULK_ROM_MIN_ROOTS) {
     return { corpus: seed, escalated: false, reason: 'already-extended' };
   }
 

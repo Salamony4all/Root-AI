@@ -39,6 +39,12 @@ export interface HornRule {
   source?: HornRuleSource;
   /** Original Arabic إِذَا conditional expression if compiled via Arabic Conditional Parser */
   arabicRule?: string;
+  /** Phase 9: Non-monotonic rule version counter (incremented on update/retract/restore) */
+  version?: number;
+  /** Phase 9: When true, the rule is retracted and invalidated from Ω_t closure */
+  retracted?: boolean;
+  /** Phase 9: Optional predecessor rule ID superseded by this rule version */
+  supersedesRuleId?: string;
 }
 
 export interface DerivedFact {

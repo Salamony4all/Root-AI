@@ -33,6 +33,8 @@ import {
   toArabicEntitySurface,
   toEnglishEntitySurface,
 } from './canonicalEntity';
+import type { ExtractedRouteSpec } from './losslessFrontend';
+import type { UnifiedPropertyAssertion } from './worldClosure';
 
 /**
  * Deterministic Situation Calculus, Comparative Order DAG & Partition Conservation Engine
@@ -659,6 +661,12 @@ export interface EntityStateFact {
   step: number;
   premise: string;
   proofHash: string;
+  /** Phase 9: Optional UnifiedHornLaw ID that derived this state (cleared on belief revision) */
+  derivedFromRuleId?: string;
+  /** Phase 9: Rule version when derived */
+  derivedRuleVersion?: number;
+  /** Phase 9: Source span provenance from messy input */
+  sourceSpan?: { start: number; end: number; line: number; rawText: string };
 }
 
 export interface ComparativeEdge {
@@ -744,6 +752,10 @@ export interface MorphFactRecord {
   step: number;
   premise: string;
   proofHash: string;
+  /** Phase 9: Optional UnifiedHornLaw ID that derived this morphological fact */
+  derivedFromRuleId?: string;
+  /** Phase 9: Source span provenance from messy input */
+  sourceSpan?: { start: number; end: number; line: number; rawText: string };
 }
 
 export interface GoalSeekFact {
@@ -843,6 +855,39 @@ export interface UnitRateFact {
   proofHash: string;
 }
 
+export interface HornLiteral {
+  predicate: string;
+  args: string[];
+  negated?: boolean;
+}
+
+export interface UnifiedHornLaw {
+  id: string;
+  version: number;
+  retracted: boolean;
+  enabled: boolean;
+  name: string;
+  formalNotation: string;
+  arabicRule?: string;
+  englishRule?: string;
+  source:
+    | 'SEED_KB'
+    | 'SECURITY_INVARIANT'
+    | 'NL_ARABIC'
+    | 'NL_ENGLISH'
+    | 'VERIFIED_HORN'
+    | 'SPEC_RULE'
+    | 'PROMOTED_RESIDUE';
+  body: HornLiteral[];
+  head: HornLiteral;
+  headArabicRoot?: string;
+  headArabicLabel?: string;
+  headEnglishLabel?: string;
+  headDimension?: string;
+  isViolationLaw?: boolean;
+  sourceSpan?: { start: number; end: number; line: number; rawText: string };
+}
+
 export interface SituationWorldState {
   stepCounter: number;
   entityDisplays: Record<string, string>;
@@ -866,6 +911,14 @@ export interface SituationWorldState {
   universalRules?: UniversalConceptualRule[];
   /** Disjunctive constraints (`Either A or B`, `إما A أو B`) for disjunctive syllogism elimination */
   disjunctions?: DisjunctiveConstraintFact[];
+  /** Phase 9: Unified Semantic–Episodic Horn laws (𝒦 ∪ ℛ) */
+  unifiedLaws?: UnifiedHornLaw[];
+  /** Phase 9: Canonical property assertions (`الزجاج قابل للكسر`, `cup is brittle`) */
+  unifiedProperties?: UnifiedPropertyAssertion[];
+  /** Phase 9: Persisted lossless route specifications (`POST /orders`, etc.) */
+  routeSpecs?: ExtractedRouteSpec[];
+  /** Phase 9: Dependency graph (`ruleId -> derived atom/state keys`) for belief revision */
+  ruleDependencyGraph?: Record<string, string[]>;
   eventLog: Array<{
     step: number;
     kind: string;
@@ -894,6 +947,10 @@ export function createEmptySituationState(): SituationWorldState {
     conceptualRelations: {},
     universalRules: [],
     disjunctions: [],
+    unifiedLaws: [],
+    unifiedProperties: [],
+    routeSpecs: [],
+    ruleDependencyGraph: {},
     eventLog: [],
   };
 }
@@ -906,7 +963,10 @@ export function hasSituationKnowledge(state?: SituationWorldState | null): boole
     Object.keys(state.conceptualRelations ?? {}).length > 0 ||
     (state.universalRules?.length ?? 0) > 0 ||
     (state.disjunctions?.length ?? 0) > 0 ||
-    (state.unitRates?.length ?? 0) > 0
+    (state.unitRates?.length ?? 0) > 0 ||
+    (state.unifiedLaws?.length ?? 0) > 0 ||
+    (state.unifiedProperties?.length ?? 0) > 0 ||
+    (state.routeSpecs?.length ?? 0) > 0
   );
 }
 
@@ -1209,6 +1269,11 @@ const SPEC_STATE_ADJECTIVE_PAIRS: Readonly<
   جاهز: { dimension: 'readiness', value: true, labelAr: 'جاهز', labelEn: 'ready' },
   created: { dimension: 'lifecycle', value: true, labelAr: 'مُنشأ', labelEn: 'created' },
   deleted: { dimension: 'lifecycle', value: false, labelAr: 'محذوف', labelEn: 'deleted' },
+  burned: { dimension: 'burned', value: true, labelAr: 'محروق', labelEn: 'burned' },
+  burnt: { dimension: 'burned', value: true, labelAr: 'محروق', labelEn: 'burned' },
+  ignited: { dimension: 'ignited', value: true, labelAr: 'مشتعل', labelEn: 'ignited' },
+  melted: { dimension: 'melted', value: true, labelAr: 'ذائب', labelEn: 'melted' },
+  dissolved: { dimension: 'dissolved', value: true, labelAr: 'ذائب', labelEn: 'dissolved' },
 };
 
 // ============================================================================
@@ -1290,6 +1355,20 @@ function cloneState(state: SituationWorldState): SituationWorldState {
       branches: d.branches.map((b) => ({ ...b })),
       roots: [...d.roots],
     })),
+    unifiedLaws: (state.unifiedLaws ?? []).map((l) => ({
+      ...l,
+      body: l.body.map((b) => ({ ...b, args: [...b.args] })),
+      head: { ...l.head, args: [...l.head.args] },
+    })),
+    unifiedProperties: (state.unifiedProperties ?? []).map((p) => ({ ...p })),
+    routeSpecs: (state.routeSpecs ?? []).map((r) => ({
+      ...r,
+      ...(r.attributes ? { attributes: { ...r.attributes } } : {}),
+      assertions: r.assertions.map((a) => ({ ...a })),
+    })),
+    ruleDependencyGraph: Object.fromEntries(
+      Object.entries(state.ruleDependencyGraph ?? {}).map(([k, v]) => [k, [...v]])
+    ),
     eventLog: [...state.eventLog],
   };
 }
@@ -2432,6 +2511,57 @@ function parseEnglishFrameEvent(input: string): ParsedSituationStatement | null 
           patient: pat,
           rawVerbToken: vWord.toLowerCase(),
           v7PredId: pred.predId,
+        };
+      }
+    }
+    const pat = g(m, 3) ? cleanDisplay(g(m, 3)) : undefined;
+    const vLower = vWord.toLowerCase();
+    const NON_ACTION_VERBS = new Set([
+      'is', 'are', 'was', 'were', 'has', 'have', 'had', 'owns', 'holds',
+      'can', 'must', 'should', 'will', 'would', 'may', 'might', 'does', 'did',
+      'wants', 'wanted', 'seeks', 'sought', 'tries', 'tried', 'likes', 'liked',
+    ]);
+    if (pat && !NON_ACTION_VERBS.has(vLower) && !/^(?:in|on|at|to|from)\s+/i.test(pat)) {
+      const EN_CAUSAL_MORPH_ROOTS: Record<string, { root: string; form: VerbFormId }> = {
+        drop: { root: 'س-ق-ط', form: 'IV' },
+        drops: { root: 'س-ق-ط', form: 'IV' },
+        dropped: { root: 'س-ق-ط', form: 'IV' },
+        heat: { root: 'س-خ-ن', form: 'II' },
+        heats: { root: 'س-خ-ن', form: 'II' },
+        heated: { root: 'س-خ-ن', form: 'II' },
+        ignite: { root: 'ش-ع-ل', form: 'IV' },
+        ignites: { root: 'ش-ع-ل', form: 'IV' },
+        ignited: { root: 'ش-ع-ل', form: 'IV' },
+        melt: { root: 'ذ-و-ب', form: 'IV' },
+        melts: { root: 'ذ-و-ب', form: 'IV' },
+        melted: { root: 'ذ-و-ب', form: 'IV' },
+        dissolve: { root: 'ذ-و-ب', form: 'IV' },
+        dissolves: { root: 'ذ-و-ب', form: 'IV' },
+        dissolved: { root: 'ذ-و-ب', form: 'IV' },
+        submerge: { root: 'غ-م-ر', form: 'I' },
+        submerges: { root: 'غ-م-ر', form: 'I' },
+        submerged: { root: 'غ-م-ر', form: 'I' },
+        fold: { root: 'ط-و-ي', form: 'I' },
+        folds: { root: 'ط-و-ي', form: 'I' },
+        folded: { root: 'ط-و-ي', form: 'I' },
+        bend: { root: 'ث-ن-ي', form: 'I' },
+        bends: { root: 'ث-ن-ي', form: 'I' },
+        bent: { root: 'ث-ن-ي', form: 'I' },
+        expand: { root: 'م-د-د', form: 'II' },
+        expands: { root: 'م-د-د', form: 'II' },
+        expanded: { root: 'م-د-د', form: 'II' },
+      };
+      const biv = EN_CAUSAL_MORPH_ROOTS[vLower];
+      if (biv) {
+        return {
+          kind: 'FRAME_EVENT',
+          verbClass: 'morph_action',
+          negated,
+          agent: actorOf(m),
+          patient: pat,
+          rawVerbToken: vLower,
+          morphRoot: biv.root,
+          morphForm: 'form' in biv ? (biv.form as VerbFormId) : 'I',
         };
       }
     }

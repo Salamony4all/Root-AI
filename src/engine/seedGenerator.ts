@@ -404,7 +404,7 @@ const SUN_LETTERS = new Set(['ت', 'ث', 'د', 'ذ', 'ر', 'ز', 'س', 'ش', 'ص
 // ============================================================================
 
 function attachDefiniteAl(noun: string): string {
-  const clean = noun.trim().replace(/[ًٌٍ]$/, '');
+  const clean = noun.trim().replace(/[ًٌٍَُِ]+(ّ?)$/, '$1');
   if (!clean) return clean;
   if (clean.startsWith('ال') || clean.startsWith('الْ')) return clean;
   // Classical Arabic Nahw rule: in an idafa construct (e.g. "عيش الغراب"), the mudaf (first noun)
@@ -426,7 +426,7 @@ function attachDefiniteAl(noun: string): string {
 }
 
 function applyCaseEnding(word: string, gramCase: 'Nom' | 'Acc' | 'Gen', definite: boolean): string {
-  const base = word.trim().replace(/[ًٌٍَُِ]$/, '');
+  const base = word.trim().replace(/[ًٌٍَُِ]+(ّ?)$/, '$1');
   if (!base) return base;
   // Classical Arabic idafa construct (mudaf + definite mudaf ilayhi, e.g. "عيش الغراب"):
   // inflect mudaf by grammatical case and mudaf ilayhi in Genitive (كسرة).
@@ -2123,6 +2123,75 @@ export function parseIterativeGrowthQuery(
   }
 
   // 2. ENGLISH MULTI-SEED RELATIONAL QUERIES:
+  //    - Compound definition + relation: "What is love and how it relates to human?",
+  //      "What is gravity and how does it affect planets?", "What is X and its relation to Y?"
+  const enDefRelate = trimmed.match(
+    /^(?:what\s+(?:is|are)|what's|explain|describe|tell\s+me\s+about)\s+(?:a\s+|an\s+|the\s+)?([^?؟.!]+?)\s*(?:,|and)\s+(?:how|why)\s+(?:(?:does|do|is|are|can|will)\s+)?([A-Za-z][A-Za-z\s'-]{0,28}?)\s+(relate|relates|related|connect|connects|connected|link|links|linked|compare|compares|affect|affects|impact|impacts|interact|interacts|help|helps|support|supports|benefit|benefits|work|works|pertain|pertains|apply|applies)\s+(?:to|with|on|for|in|and)?\s*([^?؟.!]+?)[?؟.!]*$/i
+  );
+  if (enDefRelate && enDefRelate[1] && enDefRelate[2] && enDefRelate[4]) {
+    const conceptA = cleanConceptPhrase(enDefRelate[1]);
+    const subj2 = cleanConceptPhrase(enDefRelate[2]);
+    const conceptB = cleanConceptPhrase(enDefRelate[4]);
+    const subj2MatchesA =
+      /^(?:it|this|that|they)$/i.test(subj2) ||
+      subj2.toLowerCase() === conceptA.toLowerCase();
+    if (
+      subj2MatchesA &&
+      conceptA.length >= 2 &&
+      conceptB.length >= 2 &&
+      conceptA.split(/\s+/).length <= 4 &&
+      conceptB.split(/\s+/).length <= 4
+    ) {
+      return {
+        kind: 'RELATE_SEEDS',
+        conceptA,
+        conceptB,
+        relationVerb: enDefRelate[3].toLowerCase(),
+        language: 'EN',
+        usedActiveSeedContext: false,
+      };
+    }
+  }
+
+  const enDefRelationNoun = trimmed.match(
+    /^(?:what\s+(?:is|are)|what's|explain)\s+(?:a\s+|an\s+|the\s+)?([^?؟.!]+?)\s*(?:,|and)\s+(?:what\s+(?:is|are)\s+)?(?:its|the)\s+(?:relation|relationship|connection|link)\s+(?:to|with|between)\s+(?:the\s+|a\s+|an\s+)?([^?؟.!]+?)[?؟.!]*$/i
+  );
+  if (enDefRelationNoun && enDefRelationNoun[1] && enDefRelationNoun[2]) {
+    const conceptA = cleanConceptPhrase(enDefRelationNoun[1]);
+    const conceptB = cleanConceptPhrase(enDefRelationNoun[2]);
+    if (
+      conceptA.length >= 2 &&
+      conceptB.length >= 2 &&
+      conceptA.split(/\s+/).length <= 4 &&
+      conceptB.split(/\s+/).length <= 4
+    ) {
+      return {
+        kind: 'RELATE_SEEDS',
+        conceptA,
+        conceptB,
+        relationVerb: 'relate',
+        language: 'EN',
+        usedActiveSeedContext: false,
+      };
+    }
+  }
+
+  if (isAr) {
+    const arDefRelate = bareAr.match(
+      /^(?:ما\s+(?:هو|هي)|اشرح(?:\s+لي)?|عرف(?:\s+لي)?)\s+([^؟?!.،]+?)\s*[،,]?\s*و(?:كيف\s+(?:يرتبط|ترتبط|يتصل|تتصل|يؤثر|تؤثر|يتعلق|تتعلق)|(?:ما\s+)?علاقته[ا]?)\s+(?:بـ?|مع|على|في)?\s*([^\s؟?!]+(?:\s+[^\s؟?!]+)?)[؟?!.]*$/
+    );
+    if (arDefRelate && arDefRelate[1] && arDefRelate[2]) {
+      return {
+        kind: 'RELATE_SEEDS',
+        conceptA: arDefRelate[1].trim(),
+        conceptB: arDefRelate[2].trim(),
+        relationVerb: 'ربط',
+        language: 'AR',
+        usedActiveSeedContext: false,
+      };
+    }
+  }
+
   //    - "How water relate to human" / "How does water relate to humans?"
   //    - "How do water and oxygen interact?" / "How does water affect the body?"
   const enHowRelate = trimmed.match(

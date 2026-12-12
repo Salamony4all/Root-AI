@@ -351,10 +351,12 @@ export function generateTokenVocalizations(
         pattern: 'DIPTOTE',
         morphCost: 0,
       });
-    } else if (pn.category === 'common') {
+    } else if (pn.category === 'common' || pn.category === 'proper' || pn.category === 'location' || !pn.category) {
       // Unvoweled or shadda-only bulk-pack nouns (e.g. v6-nouns-10k: خالد, كتّاب) act as
       // fallback (+0.25) so fully vocalized FST/dictionary realizations strictly win.
       const commonMorphCost = /[\u064E-\u0650\u0652]/.test(pn.surface) ? 0 : 0.25;
+      const isHumanProper = pn.category === 'proper' || pn.surface === 'إِنْسَان';
+      const patTag = pn.category === 'proper' ? 'PROPER_NOUN' : pn.category === 'location' ? 'LOCATION_NOUN' : 'COMMON_NOUN';
       if (hasAl) {
         const defStem = applyDefiniteArticle(pn.surface);
         const forms: Array<{ v: string; c: GrammaticalCase }> = [
@@ -371,9 +373,9 @@ export function generateTokenVocalizations(
             number: 'SG',
             definite: true,
             root: pn.root ?? 'NON-DERIVED',
-            pattern: 'COMMON_NOUN',
+            pattern: patTag,
             morphCost: commonMorphCost,
-            isHuman: pn.surface === 'إِنْسَان',
+            isHuman: isHumanProper,
           });
         }
       } else {
@@ -394,9 +396,9 @@ export function generateTokenVocalizations(
             number: 'SG',
             definite: false,
             root: pn.root ?? 'NON-DERIVED',
-            pattern: 'COMMON_NOUN',
+            pattern: patTag,
             morphCost: commonMorphCost,
-            isHuman: pn.surface === 'إِنْسَان',
+            isHuman: isHumanProper,
           });
         }
       }

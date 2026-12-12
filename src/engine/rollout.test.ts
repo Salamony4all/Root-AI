@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_LEXICON, LexiconCorpus } from './lexicon';
-import { selectTurnCorpus } from './rollout';
+import { BULK_ROM_MIN_ROOTS, selectTurnCorpus } from './rollout';
 
 const romWithDoor = (): LexiconCorpus => ({
   ...DEFAULT_LEXICON,
@@ -42,7 +42,15 @@ test('never expands to break a tie', async () => {
 });
 
 test('an already-extended corpus is used as-is', async () => {
-  const extended = romWithDoor();
+  const padded = Array.from({ length: BULK_ROM_MIN_ROOTS }, (_, idx) => ({
+    root: `ب-ب-${idx}`,
+    core_meaning: `door_${idx}`,
+    bitmask10: 1,
+  }));
+  const extended: LexiconCorpus = {
+    ...DEFAULT_LEXICON,
+    roots: [...DEFAULT_LEXICON.roots, ...padded],
+  };
   const r = await selectTurnCorpus('فتح الباب', extended, async () => {
     throw new Error('ROM should not load');
   });

@@ -373,3 +373,27 @@ test('BI-10: Multiplicative container & unit-rate algebra (EN & AR) + nested con
   assert.match(arOut.assistantMessage.text, /24/);
 });
 
+test('BI-11: Compound definition + relation queries & intrasentential pronoun resolution (EN & AR)', async () => {
+  const h = createHarness();
+  await h.send('Hi');
+
+  const qCompound = await h.send('What is love and how it relates to human');
+  assert.equal(qCompound.assistantMessage.status, 'VERIFIED');
+  assert.match(qCompound.assistantMessage.text, /love/i);
+  assert.match(qCompound.assistantMessage.text, /human/i);
+  assert.match(qCompound.assistantMessage.arabicText ?? '', /ح-ب-ب/);
+  assert.match(qCompound.assistantMessage.arabicText ?? '', /أ-ن-س/);
+  assert.doesNotMatch(qCompound.assistantMessage.arabicText ?? '', /ٌُ/);
+
+  const qFollow = await h.send('Why is it important?');
+  assert.match(qFollow.assistantMessage.text, /love/i);
+
+  const hAr = createHarness();
+  const qArCompound = await hAr.send('ما هو الحب وكيف يرتبط بالإنسان؟');
+  assert.equal(qArCompound.assistantMessage.status, 'VERIFIED');
+  assert.match(qArCompound.assistantMessage.arabicText ?? '', /ح-ب-ب/);
+  assert.match(qArCompound.assistantMessage.arabicText ?? '', /أ-ن-س/);
+  assert.doesNotMatch(qArCompound.assistantMessage.arabicText ?? '', /الْبالإنسان/);
+});
+
+

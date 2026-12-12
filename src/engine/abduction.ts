@@ -78,7 +78,8 @@ export type AbductiveHypothesisSource =
   | 'PARTIAL_ORDER_TIE'
   | 'UNVOWELED_BEAM_TIE'
   | 'LEXICAL_AMBIGUITY_TIE'
-  | 'HORN_RULE_PRECONDITION';
+  | 'HORN_RULE_PRECONDITION'
+  | 'INVARIANT_PATCH';
 
 export interface AbductiveHypothesis {
   /** 1-based deterministic rank (1..3) */
@@ -98,6 +99,10 @@ export interface AbductiveHypothesis {
   sandboxOutcome: string;
   /** Proof trace from the discarded sandbox run */
   sandboxProofSteps: string[];
+  /** Phase 9: Surgical patched input/spec ready to execute if user confirms */
+  patchedInput?: string;
+  /** Phase 9: Minimal unified diff preview for Confirm & Promote UI */
+  unifiedDiff?: string;
   /** SHA-256 cryptographic seal of this proposal */
   proposalHash: string;
   /** Optional FST-verified root for single-word lexical disambiguation */
@@ -134,7 +139,7 @@ export interface SituationQueryWithAbductionResult extends SituationQueryResult 
 
 export interface PendingAbductiveContext {
   originalQuery: string;
-  originalStatus: 'INSUFFICIENT_EVIDENCE' | 'AMBIGUOUS_TIE' | 'UNKNOWN';
+  originalStatus: 'INSUFFICIENT_EVIDENCE' | 'AMBIGUOUS_TIE' | 'UNKNOWN' | 'INVARIANT_VIOLATION';
   hypotheses: AbductiveHypothesis[];
 }
 

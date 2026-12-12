@@ -26,7 +26,11 @@ import {
   importOntologyJson,
 } from '../engine/arabicOntology';
 import { GoldenRegressionReport, runGoldenRegressionSuite } from '../engine/coverageRunner';
-import { DialogueMessage, ParagraphSentenceSummary } from '../engine/dialogue';
+import {
+  DialogueMessage,
+  ParagraphSentenceSummary,
+  UnifiedHornLaw,
+} from '../engine/dialogue';
 import {
   DOMAIN_PACK_CATALOG,
   DomainPackId,
@@ -90,6 +94,9 @@ interface TestsKbDrawerProps {
   onUpdateInstalledSkills: (next: InstalledMarkdownSkill[]) => void;
   facts: VerifiedFact[];
   rules: HornRule[];
+  unifiedLaws?: UnifiedHornLaw[];
+  ruleDependencyGraph?: Record<string, string[]>;
+  onReviseRule?: (ruleId: string, action: 'RETRACT' | 'RESTORE') => void;
   closure: InferenceClosureResult | null;
   quantStore: QuantTemporalStore;
   multiClauseMemory: MultiClauseMemory;
@@ -122,6 +129,9 @@ export function TestsKbDrawer({
   onUpdateInstalledSkills,
   facts,
   rules,
+  unifiedLaws = [],
+  ruleDependencyGraph = {},
+  onReviseRule,
   closure,
   quantStore,
   multiClauseMemory,
@@ -923,6 +933,81 @@ export function TestsKbDrawer({
                   </div>
                 )}
               </div>
+
+              {/* Unified Semantic-Episodic Laws (Ω_t / Belief Revision) */}
+              {unifiedLaws.length > 0 && (
+                <div>
+                  <h3 className="mb-2 font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Unified Semantic–Episodic Laws 𝒦 ({unifiedLaws.filter((l) => !l.retracted).length}/{unifiedLaws.length})
+                  </h3>
+                  <div className="divide-y divide-slate-200/80 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                    {unifiedLaws.map((law) => {
+                      const depCount = (ruleDependencyGraph[law.id] ?? []).length;
+                      return (
+                        <div
+                          key={law.id}
+                          className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                {law.id}
+                              </span>
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                v{law.version}
+                              </span>
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                  law.retracted
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                    : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                }`}
+                              >
+                                {law.retracted ? 'Retracted' : 'Active'}
+                              </span>
+                              {depCount > 0 && (
+                                <span className="font-mono text-[10px] tabular-nums text-emerald-700 dark:text-emerald-400">
+                                  {depCount} derived fact{depCount === 1 ? '' : 's'}
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                              {law.formalNotation}
+                            </div>
+                            {(law.arabicRule || law.englishRule) && (
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {law.arabicRule ? (
+                                  <span dir="rtl" lang="ar" className="font-arabic text-sm text-slate-700 dark:text-slate-300">
+                                    {law.arabicRule}
+                                  </span>
+                                ) : (
+                                  law.englishRule
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          {onReviseRule && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onReviseRule(law.id, law.retracted ? 'RESTORE' : 'RETRACT')
+                              }
+                              aria-label={`${law.retracted ? 'Restore' : 'Retract'} ${law.id}`}
+                              className={`shrink-0 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium transition-colors ${
+                                law.retracted
+                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                  : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300'
+                              }`}
+                            >
+                              {law.retracted ? 'Restore' : 'Retract'}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Active Horn Rules */}
               <div>

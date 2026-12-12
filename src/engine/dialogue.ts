@@ -217,6 +217,16 @@ import {
   parseCodeAndStructuredIr,
 } from './astIrParser';
 import {
+  buildJsonEnvelopeFromTurn,
+  CustomSchemaSpec,
+  JsonAgentEnvelope,
+  JsonToolCall,
+  JsonToolResult,
+  parseJsonDirectiveAndSchema,
+  runJsonAgentPipeline,
+  shouldUseCompoundJsonToolPlanner,
+} from './jsonToolAgent';
+import {
   getOrCreateWarmDistilledTransformer,
   parseDistillCommand,
   runCurriculumDistillation,
@@ -261,6 +271,7 @@ import {
 } from './morphologicalAlgebra';
 import {
   applySituationStatement,
+  cloneSituationState,
   createEmptySituationState,
   expandCompoundQuantitativeClause,
   hasSituationKnowledge,
@@ -274,6 +285,7 @@ import {
   SituationBenchmarkReport,
   SituationWorldState,
   splitCoordinatedSituationClauses,
+  UnifiedHornLaw,
 } from './situationEngine';
 import {
   analyzeLosslessInput,
@@ -284,6 +296,19 @@ import {
   specAssertionToEnglishClause,
   UnmappedSpanEntry,
 } from './losslessFrontend';
+import {
+  abduceInvariantSurgicalPatches,
+  BeliefRevisionReport,
+  compileResidueSpanToKnowledge,
+  DEFAULT_UNIFIED_KB_LAWS,
+  getActiveUnifiedLaws,
+  normalizeAtomConst,
+  normalizePredicateName,
+  reviseBeliefRule,
+  syncWorldClosureToSituationState,
+  unifyWorldClosure,
+  WorldClosureResult,
+} from './worldClosure';
 import {
   applyDisjunctiveAssertion,
   applyUnifiedConceptualAssertion,
@@ -296,7 +321,8 @@ import {
   queryUnifiedConceptualState,
   syncGroundedConceptToUnifiedState,
 } from './unifiedBrain';
-export type { AgenticExecutionResult, ConnectedGithubContext, CorrespondenceDraft, CraftArtifact, CraftGoalExecutionSummary, CraftWorkspaceState, CrossVerificationReport, DialectNormalizationResult, DiscourseTurnRecord, FluencyBenchmarkReport, FluencySourceContext, GithubFollowUpAction, InstalledMarkdownSkill, LosslessFrontendSummary, RootGraphNeuralTrace, SeedKnowledgeStore, SelfDevelopLoopTrace, SerializedRootGraphSnapshot, SituationBenchmarkReport, SituationWorldState, SkillComplianceAudit, StructuredArtifactOutput, SynthesizedToolContract, UnmappedSpanEntry };
+export { DEFAULT_UNIFIED_KB_LAWS, getActiveUnifiedLaws, reviseBeliefRule, unifyWorldClosure };
+export type { AgenticExecutionResult, BeliefRevisionReport, ConnectedGithubContext, CorrespondenceDraft, CraftArtifact, CraftGoalExecutionSummary, CraftWorkspaceState, CrossVerificationReport, DialectNormalizationResult, DiscourseTurnRecord, FluencyBenchmarkReport, FluencySourceContext, GithubFollowUpAction, InstalledMarkdownSkill, JsonAgentEnvelope, LosslessFrontendSummary, RootGraphNeuralTrace, SeedKnowledgeStore, SelfDevelopLoopTrace, SerializedRootGraphSnapshot, SituationBenchmarkReport, SituationWorldState, SkillComplianceAudit, StructuredArtifactOutput, SynthesizedToolContract, UnifiedHornLaw, UnmappedSpanEntry, WorldClosureResult };
 export { runSituationBenchmarkSuite, splitCoordinatedSituationClauses };
 
 export type SpeechAct =
@@ -345,6 +371,17 @@ export interface DiscourseState {
   pendingAbductiveHypotheses?: PendingAbductiveContext | null;
   /** Phase 5: Entity & Salience Register for deterministic pronoun & dual coreference */
   salienceRegister?: EntitySalienceRegister;
+  /** Phase 9: Interactive Residue Resolution Gate & Ω_t ledger */
+  acknowledgedSpanIds?: string[];
+  promotedSpanIds?: string[];
+  activeUnmappedSpans?: UnmappedSpanEntry[];
+  pendingBlockedExecution?: {
+    rawInput: string;
+    actionKind: 'COMPILE' | 'AUDIT_CODE' | 'EXECUTE_SPEC';
+    unresolvedSpanIds: string[];
+  } | null;
+  lastWorldClosureHash?: string;
+  lastClosureDependencyGraph?: Record<string, string[]>;
 }
 
 export interface DialogueMessage {
@@ -382,6 +419,10 @@ export interface DialogueMessage {
   unmappedSpans?: UnmappedSpanEntry[];
   /** Phase 8: Sealed summary of deterministic lossless normalization and spec compilation */
   losslessSummary?: LosslessFrontendSummary;
+  /** Standard-AI equivalent E2E JSON tool-calling & Arabic algebraic generation envelope */
+  jsonAgentEnvelope?: JsonAgentEnvelope;
+  /** Whether the UI should expand the structured JSON envelope immediately for this turn */
+  showJsonOutput?: boolean;
   durationMs?: number;
   timestamp: number;
 }
@@ -422,6 +463,11 @@ export function createInitialDiscourseState(): DiscourseState {
     situationState: createEmptySituationState(),
     pendingAbductiveHypotheses: null,
     salienceRegister: createEmptySalienceRegister(),
+    acknowledgedSpanIds: [],
+    promotedSpanIds: [],
+    activeUnmappedSpans: [],
+    pendingBlockedExecution: null,
+    lastClosureDependencyGraph: {},
   };
 }
 
@@ -588,12 +634,27 @@ export function resolvePronounsInInput(
   }
 
   if (/\bit\b/i.test(resolved)) {
-    if (!state.lastEntity) {
+    let targetSurface = state.lastEntity?.english;
+    if (!targetSurface) {
+      // Intrasentential antecedent lookup: e.g. "What is love and why is it important?"
+      // or "Copper is a metal and it conducts electricity".
+      const mWhatIsAntecedent = resolved.match(
+        /^(?:what\s+(?:is|are)|what's|explain|describe|define)\s+(?:a\s+|an\s+|the\s+)?([A-Za-z][A-Za-z\s'-]{1,28}?)\s*(?:,|;|\band\b|\bbut\b|\bbecause\b)/i
+      );
+      const mDeclAntecedent = resolved.match(
+        /^(?:a\s+|an\s+|the\s+)?([A-Za-z][A-Za-z\s'-]{1,28}?)\s+(?:is|are|was|were|has|have|conducts?|melts?|stops?)\b.*?\b(?:and|but|so|because|,)\b.*?\bit\b/i
+      );
+      const candidate = (mWhatIsAntecedent?.[1] ?? mDeclAntecedent?.[1])?.trim();
+      if (candidate && !/^(?:it|this|that|there|here|what|who|how|why)$/i.test(candidate)) {
+        targetSurface = candidate;
+      }
+    }
+    if (!targetSurface) {
       return { resolved, notes, unresolvedPronoun: 'it' };
     }
     resolved = resolved.replace(/\bit\b/gi, (m) => {
-      notes.push(`Resolved pronoun "${m}" → ${state.lastEntity!.english}`);
-      return state.lastEntity!.english;
+      notes.push(`Resolved pronoun "${m}" → ${targetSurface}`);
+      return targetSurface!;
     });
   }
 
@@ -883,6 +944,7 @@ export interface ProcessDialogueParams {
   };
   onCorpusUpdated?: (nextCorpus: LexiconCorpus) => void;
   onRuleCompiled?: (rule: HornRule) => void;
+  onRulesUpdated?: (nextRules: HornRule[]) => void;
   onQuantStoreUpdated?: (nextStore: QuantTemporalStore) => void;
   onMultiClauseMemoryUpdated?: (nextMemory: MultiClauseMemory) => void;
   onCodeArtifactSynthesized?: (artifact: SynthesizedCodeArtifact) => void;
@@ -914,6 +976,12 @@ export interface ProcessDialogueParams {
   _isParagraphChild?: boolean;
   /** Internal recursion guard when lossless frontend re-dispatches normalized prose */
   _skipLosslessFrontend?: boolean;
+  /** Render the structured JSON output card automatically for this turn */
+  jsonOutputMode?: boolean;
+  /** Back-compat alias for jsonOutputMode */
+  jsonAgentMode?: boolean;
+  /** Internal parsed custom JSON schema projection for the unified pipeline */
+  _customSchema?: CustomSchemaSpec | null;
 }
 
 export interface ProcessDialogueOutput {
@@ -1114,10 +1182,32 @@ export async function processDialogueTurn(
   params: ProcessDialogueParams
 ): Promise<ProcessDialogueOutput> {
   const originalTrimmed = params.userInput.trim();
-  const dialectPreview = !originalTrimmed.startsWith('/')
-    ? normalizeArabicDialect(originalTrimmed)
+  const jsonDirective = !params._isParagraphChild
+    ? parseJsonDirectiveAndSchema(originalTrimmed)
+    : { cleanedInput: originalTrimmed, hasJsonPrefix: false, customSchema: null };
+  const effectiveInput = jsonDirective.cleanedInput || originalTrimmed;
+  const wantsJsonOutput =
+    !params._isParagraphChild &&
+    (jsonDirective.hasJsonPrefix ||
+      Boolean(jsonDirective.customSchema) ||
+      Boolean(params.jsonOutputMode ?? params.jsonAgentMode));
+
+  const dialectPreview = !effectiveInput.startsWith('/')
+    ? normalizeArabicDialect(effectiveInput)
     : null;
-  const out = await processDialogueTurnCore(params);
+  const effectiveParams: ProcessDialogueParams = {
+    ...params,
+    userInput: effectiveInput,
+    _customSchema: jsonDirective.customSchema ?? params._customSchema ?? null,
+  };
+  const out = await processDialogueTurnCore(effectiveParams, {
+    originalDisplayInput: originalTrimmed,
+    hasJsonPrefix: jsonDirective.hasJsonPrefix,
+    wantsJsonOutput,
+  });
+  if (out.userMessage.text !== originalTrimmed) {
+    out.userMessage.text = originalTrimmed;
+  }
   if (dialectPreview?.wasNormalized) {
     if (out.assistantMessage.thinkingTrace && !out.assistantMessage.thinkingTrace.dialectNormalization) {
       out.assistantMessage.thinkingTrace.dialectNormalization = dialectPreview;
@@ -1128,7 +1218,7 @@ export async function processDialogueTurn(
       out.assistantMessage.resolvedInput = dialectPreview.normalizedArabic;
     }
   }
-  const enrichedOut = await attachTreeOfWords(out, params);
+  const enrichedOut = await attachTreeOfWords(out, effectiveParams);
 
   // Universal Rule-Based Fluency Self-Critique Loop for general responses that haven't
   // already executed a dedicated concept/bridge fluency refinement pass.
@@ -1142,8 +1232,9 @@ export async function processDialogueTurn(
     Boolean(msg.communicativeIntent) ||
     Boolean(msg.losslessSummary) ||
     Boolean(msg.unmappedSpans?.length) ||
+    Boolean(msg.jsonAgentEnvelope) ||
     (Boolean(enrichedOut.paragraphResults) && msg.speechAct === 'QUERY') ||
-    originalTrimmed.startsWith('/');
+    effectiveInput.startsWith('/');
 
   if (!skipUniversalPolish && msg.text.trim().length > 0) {
     const isArMsg = isArabicText(msg.text) && !/[a-zA-Z]{4,}/.test(msg.text);
@@ -1157,7 +1248,7 @@ export async function processDialogueTurn(
             : msg.status === 'VERIFIED'
               ? 'FACT_COMMIT'
               : 'GENERAL_RESPONSE',
-      userPrompt: originalTrimmed,
+      userPrompt: effectiveInput,
       rawDraft: msg.text,
       ontology: params.ontology ?? DEFAULT_ARABIC_ONTOLOGY,
       maxIterations: 3,
@@ -1176,6 +1267,107 @@ export async function processDialogueTurn(
         rawDraft: msg.text,
       },
     };
+  }
+
+  // Unified JSON Output Serialization Layer:
+  // Every top-level turn exposes a canonical JsonAgentEnvelope projected from the single Arabic core.
+  if (!params._isParagraphChild) {
+    if (!msg.jsonAgentEnvelope) {
+      const traceRoots = (msg.thinkingTrace?.step2CliticsAndUnzip ?? [])
+        .map((t) => t.root)
+        .filter((r) => r && r.includes('-'));
+      const artifactRoots = msg.structuredArtifact?.activeRoots ?? [];
+      const combinedRoots = Array.from(new Set([...artifactRoots, ...traceRoots]));
+      const formsUsed = Array.from(
+        new Set(
+          (msg.thinkingTrace?.step2CliticsAndUnzip ?? [])
+            .map((t) => t.verbForm)
+            .filter((f): f is VerbFormId => Boolean(f))
+        )
+      );
+      const roles = (msg.thinkingTrace?.step2CliticsAndUnzip ?? []).map((t) => ({
+        token: t.surface,
+        role: (t.pos === 'V' ? 'فِعْل' : t.pos === 'OP' || t.pos === 'PART' ? 'أَدَاة' : 'فَاعِل') as
+          | 'فِعْل'
+          | 'فَاعِل'
+          | 'مَفْعُول'
+          | 'أَدَاة'
+          | 'قِيمَة',
+        root: t.root,
+        pos: t.pos,
+      }));
+      const inferredToolName: JsonToolCall['function']['name'] =
+        msg.toolUsed === 'math_eval'
+          ? 'math_eval'
+          : msg.toolUsed === 'kb_stats'
+            ? 'kb_stats'
+            : msg.toolUsed === 'web_sot'
+              ? 'web_sot'
+              : msg.speechAct === 'QUERY'
+                ? 'kb_query'
+                : msg.status === 'VERIFIED' && msg.arabicIR
+                  ? 'kb_assert'
+                  : 'syntax_verify';
+      const defaultCalls: JsonToolCall[] = [
+        {
+          id: `call_1_${inferredToolName}`,
+          type: 'function',
+          function: {
+            name: inferredToolName,
+            arguments:
+              inferredToolName === 'math_eval'
+                ? { expression: effectiveInput.replace(/^\/calc\b/i, '').trim() }
+                : inferredToolName === 'kb_stats'
+                  ? {}
+                  : inferredToolName === 'web_sot'
+                    ? { topic: msg.sourceHost ?? effectiveInput }
+                    : inferredToolName === 'kb_query'
+                      ? { question: effectiveInput }
+                      : inferredToolName === 'kb_assert'
+                        ? { proposition: msg.arabicIR ?? effectiveInput }
+                        : { sentence: msg.arabicText ?? msg.arabicIR ?? effectiveInput },
+          },
+        },
+      ];
+      const defaultResults: JsonToolResult[] = [
+        {
+          tool_call_id: defaultCalls[0].id,
+          name: inferredToolName,
+          status: msg.status === 'HALTED' ? 'HALTED' : 'VERIFIED',
+          arabic_root: combinedRoots[0] ?? 'ع-ل-م',
+          output: {
+            arabic: msg.arabicText ?? msg.arabicIR ?? '',
+            english: msg.text,
+            ...(msg.proofHash ? { proof_hash: msg.proofHash } : {}),
+            ...(msg.sourceUrl ? { source_url: msg.sourceUrl } : {}),
+          },
+          duration_ms: msg.durationMs ?? 0.5,
+        },
+      ];
+      const msgHasAr = isArabicText(msg.text);
+      const msgHasEn = /[a-zA-Z]/.test(msg.text);
+      msg.jsonAgentEnvelope = buildJsonEnvelopeFromTurn({
+        rawInput: originalTrimmed,
+        language: msgHasAr && msgHasEn ? 'BILINGUAL' : msgHasAr ? 'AR' : 'EN',
+        status: msg.status === 'HALTED' ? 'HALTED' : 'VERIFIED',
+        roots: combinedRoots.length > 0 ? combinedRoots : ['ع-ل-م'],
+        forms: formsUsed.length > 0 ? formsUsed : ['I'],
+        roles,
+        entities: extractEntitiesFromTurnText(effectiveInput, msg.arabicIR, params.facts),
+        expressions:
+          msg.toolUsed === 'math_eval'
+            ? [effectiveInput.replace(/^\/calc\b/i, '').trim()].filter(Boolean)
+            : [],
+        externalSources: msg.sourceUrl ? [msg.sourceUrl] : [],
+        toolCalls: defaultCalls,
+        toolResults: defaultResults,
+        generatedAr: msg.arabicText ?? msg.arabicIR ?? '',
+        generatedEn: msg.text,
+        durationMs: msg.durationMs ?? 0.5,
+        customSchema: effectiveParams._customSchema,
+      });
+    }
+    msg.showJsonOutput = wantsJsonOutput;
   }
 
   if (!params._isParagraphChild) {
@@ -1218,7 +1410,12 @@ export async function processDialogueTurn(
 }
 
 async function processDialogueTurnCore(
-  params: ProcessDialogueParams
+  params: ProcessDialogueParams,
+  jsonMeta?: {
+    originalDisplayInput?: string;
+    hasJsonPrefix?: boolean;
+    wantsJsonOutput?: boolean;
+  }
 ): Promise<ProcessDialogueOutput> {
   const t0 = performance.now();
   const elapsedMs = () => Number(Math.max(0.01, performance.now() - t0).toFixed(2));
@@ -1260,6 +1457,56 @@ async function processDialogueTurnCore(
   };
   let losslessFrontendPreview: Awaited<ReturnType<typeof analyzeLosslessInput>> | null = null;
   let losslessSummaryPreview: LosslessFrontendSummary | undefined;
+
+  // ==========================================================================
+  // 0.0-JSON COMPOUND / EXPLICIT TOOL PLANNER FAST PATH
+  //          Only triggers for explicit multi-tool, FST clause generation,
+  //          root conjugation, or explicit tool-name prompts when JSON output
+  //          is active (/json, schema { ... }, or JSON Output toggle ON).
+  //          All standard & open-world queries run through the ONE unified core!
+  // ==========================================================================
+  const hasJsonPrefix = Boolean(jsonMeta?.hasJsonPrefix);
+  const wantsJsonFlag = Boolean(
+    jsonMeta?.wantsJsonOutput ?? (hasJsonPrefix || params._customSchema || params.jsonOutputMode || params.jsonAgentMode)
+  );
+  const explicitJsonToolCommand =
+    !params._isParagraphChild &&
+    wantsJsonFlag &&
+    !originalRawInput.startsWith('/') &&
+    shouldUseCompoundJsonToolPlanner(originalRawInput, hasJsonPrefix);
+  if (explicitJsonToolCommand) {
+    const jsonOutcome = await runJsonAgentPipeline({
+      userInput: jsonMeta?.originalDisplayInput ?? originalRawInput,
+      corpus: enrichedCorpus,
+      facts: params.facts,
+      rules: params.rules,
+      proofCache: params.proofCache,
+      ontology: activeOntology,
+      seedStore: activeSeedStore,
+      webSotFetcher: params.webSotFetcher,
+      onCommitVerifiedRun: params.onCommitVerifiedRun,
+      customSchema: params._customSchema,
+    });
+    const env = jsonOutcome.envelope;
+    const ms = elapsedMs();
+    return {
+      userMessage,
+      assistantMessage: {
+        id: `A-${turnNum}-${now}`,
+        role: 'assistant',
+        text: env.generated_text.en || 'JSON tool execution completed.',
+        arabicText: env.generated_text.ar,
+        speechAct: 'TOOL_COMMAND',
+        arabicIR: env.arabic_ir.finite_words.roots.join(' · ') || 'JSON_OUTPUT',
+        status: env.status === 'VERIFIED' ? 'VERIFIED' : 'HALTED',
+        jsonAgentEnvelope: env,
+        showJsonOutput: true,
+        durationMs: ms,
+        timestamp: Date.now(),
+      },
+      nextState,
+    };
+  }
 
   // ==========================================================================
   // 0.0 EXPLICIT FLUENCY SELF-CRITIQUE & REFINEMENT COMMANDS
@@ -1455,6 +1702,452 @@ async function processDialogueTurnCore(
       };
     }
 
+    // 0.0C-PHASE9-COMMANDS: Non-Monotonic Belief Revision (`/rule retract|restore|update`)
+    // & Interactive Residue Resolution Gate (`/residue dismiss|promote`)
+    if (!params._isParagraphChild) {
+      const ruleRevMatch =
+        originalRawInput.match(/^\/rule\s+(retract|restore|update)\s+([A-Za-z0-9_-]+)(?:\s+([\s\S]+))?$/i) ??
+        originalRawInput.match(/^(?:ألغِ|ألغ|تراجع\s+عن)\s+القاعدة\s+([A-Za-z0-9_-]+)$/i) ??
+        originalRawInput.match(/^(?:استعد|أعد)\s+القاعدة\s+([A-Za-z0-9_-]+)$/i);
+
+      if (ruleRevMatch) {
+        let action: 'RETRACT' | 'RESTORE' | 'UPDATE' = 'RETRACT';
+        let targetRuleId = '';
+        let updatedLawText: string | undefined;
+        if (ruleRevMatch.length >= 3 && /^(?:retract|restore|update)$/i.test(ruleRevMatch[1])) {
+          action = ruleRevMatch[1].toUpperCase() as 'RETRACT' | 'RESTORE' | 'UPDATE';
+          targetRuleId = ruleRevMatch[2];
+          updatedLawText = ruleRevMatch[3]?.trim();
+        } else {
+          targetRuleId = ruleRevMatch[1];
+          action = originalRawInput.includes('استعد') || originalRawInput.includes('أعد') ? 'RESTORE' : 'RETRACT';
+        }
+
+        const baseSit = nextState.situationState ?? createEmptySituationState();
+        const report = await reviseBeliefRule({
+          ruleId: targetRuleId,
+          action,
+          updatedLawText,
+          situationState: baseSit,
+          facts: params.facts,
+          rules: params.rules,
+          corpus: enrichedCorpus,
+        });
+        const ms = elapsedMs();
+        if (!report) {
+          const missHash = await sealDialogueTurn({ mode: 'BELIEF_REVISION_MISS', ruleId: targetRuleId });
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: `Rule "${targetRuleId}" was not found in the active Knowledge Base (𝒦).`,
+              arabicText: `القاعدة «${targetRuleId}» غير موجودة في قاعدة المعرفة النشطة.`,
+              speechAct: 'TOOL_COMMAND',
+              proofHash: missHash,
+              parentFactHashes,
+              status: 'HALTED',
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState,
+          };
+        }
+
+        params.onRulesUpdated?.(report.nextRules);
+        nextState = {
+          ...nextState,
+          situationState: report.nextState,
+          lastWorldClosureHash: report.closure.closureHash,
+          lastClosureDependencyGraph: report.nextState.ruleDependencyGraph,
+        };
+        const isArCmd = isArabicText(originalRawInput);
+        const trace = buildToolThinkingTrace({
+          durationMs: ms,
+          rawInput: originalRawInput,
+          arabicIR: `مُرَاجَعَةُ الْمُعْتَقَدِ (${report.action} ${report.ruleId} v${report.newVersion})`,
+          halted: false,
+          toolName: 'belief_revision_engine',
+          guardSummary: report.summaryEn,
+          datalogSteps: [
+            `Rule Revision: ${report.action} ${report.ruleId} -> v${report.newVersion}`,
+            ...report.invalidatedStateKeys.map((k) => `Invalidated State: ${k}`),
+            ...report.invalidatedAtomKeys.map((k) => `Invalidated Derived Atom: ${k}`),
+            `Recomputed Ω_t Closure: ${report.closure.derivedAtoms.length} derived atom(s), ${report.closure.violations.length} violation(s)`,
+          ],
+          parentHashes: parentFactHashes,
+          outputHash: report.proofHash,
+        });
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: isArCmd ? report.summaryAr : report.summaryEn,
+            arabicText: report.summaryAr,
+            speechAct: 'TOOL_COMMAND',
+            arabicIR: `BELIEF_REVISION(${report.action}:${report.ruleId}:v${report.newVersion})`,
+            proofHash: report.proofHash,
+            parentFactHashes,
+            status: 'VERIFIED',
+            details: [
+              `Action: ${report.action} ${report.ruleId} (v${report.newVersion})`,
+              `Invalidated Dependent Proofs: ${report.invalidatedStateKeys.length + report.invalidatedAtomKeys.length}`,
+              ...report.invalidatedStateKeys.map((k) => `Cleared State: ${k}`),
+              ...report.invalidatedAtomKeys.map((k) => `Cleared Atom: ${k}`),
+              `Ω_t Closure SHA-256: ${report.closure.closureHash.slice(0, 16)}…`,
+            ],
+            thinkingTrace: trace,
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      const residueMatch = originalRawInput.match(
+        /^\/residue\s+(dismiss|promote)\s+(all|[A-Za-z0-9_-]+)(?:\s+([\s\S]+))?$/i
+      );
+      if (residueMatch) {
+        const resAction = residueMatch[1].toLowerCase() as 'dismiss' | 'promote';
+        const targetId = residueMatch[2];
+        const overrideText = residueMatch[3]?.trim();
+        const currentSpans = [...(nextState.activeUnmappedSpans ?? [])];
+
+        if (resAction === 'dismiss') {
+          const matchedTargets =
+            targetId.toLowerCase() === 'all'
+              ? currentSpans.filter((u) => u.resolutionStatus !== 'DISMISSED' && u.resolutionStatus !== 'PROMOTED')
+              : currentSpans.filter((u) => u.id.toLowerCase() === targetId.toLowerCase());
+
+          if (matchedTargets.length === 0) {
+            const missHash = await sealDialogueTurn({ mode: 'RESIDUE_DISMISS_MISS', targetId });
+            const ms = elapsedMs();
+            return {
+              userMessage,
+              assistantMessage: {
+                id: `A-${turnNum}-${now}`,
+                role: 'assistant',
+                text: `No pending unmapped span "${targetId}" found in the Residue Ledger.`,
+                speechAct: 'TOOL_COMMAND',
+                proofHash: missHash,
+                parentFactHashes,
+                status: 'HALTED',
+                durationMs: ms,
+                timestamp: Date.now(),
+              },
+              nextState,
+            };
+          }
+
+          const dismissedIds = new Set(matchedTargets.map((m) => m.id));
+          const updatedSpans = currentSpans.map((u) =>
+            dismissedIds.has(u.id) ? { ...u, resolutionStatus: 'DISMISSED' as const } : u
+          );
+          const nextAck = Array.from(
+            new Set([...(nextState.acknowledgedSpanIds ?? []), ...Array.from(dismissedIds)])
+          );
+          const pendingExec = nextState.pendingBlockedExecution ?? null;
+          const remainingBlockedIds = pendingExec
+            ? pendingExec.unresolvedSpanIds.filter(
+                (id) =>
+                  updatedSpans.find((u) => u.id === id)?.resolutionStatus !== 'DISMISSED' &&
+                  updatedSpans.find((u) => u.id === id)?.resolutionStatus !== 'PROMOTED'
+              )
+            : [];
+
+          let updatedState: DiscourseState = {
+            ...nextState,
+            acknowledgedSpanIds: nextAck,
+            activeUnmappedSpans: updatedSpans,
+            pendingBlockedExecution:
+              pendingExec && remainingBlockedIds.length > 0
+                ? { ...pendingExec, unresolvedSpanIds: remainingBlockedIds }
+                : null,
+          };
+
+          if (pendingExec && remainingBlockedIds.length === 0) {
+            const resumed = await processDialogueTurnCore({
+              ...params,
+              userInput: pendingExec.rawInput,
+              state: updatedState,
+            });
+            return {
+              ...resumed,
+              userMessage,
+              assistantMessage: {
+                ...resumed.assistantMessage,
+                text: `Dismissed residue (${Array.from(dismissedIds).join(', ')}) as non-blocking & executed "${pendingExec.rawInput}":\n${resumed.assistantMessage.text}`,
+                details: [
+                  `Residue Gate Cleared: dismissed ${Array.from(dismissedIds).join(', ')}`,
+                  ...(resumed.assistantMessage.details ?? []),
+                ],
+                unmappedSpans: updatedSpans,
+              },
+            };
+          }
+
+          const dismissHash = await sealDialogueTurn({
+            mode: 'RESIDUE_DISMISSED',
+            ids: Array.from(dismissedIds),
+            parentFactHashes,
+          });
+          const ms = elapsedMs();
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: `Dismissed ${Array.from(dismissedIds).join(', ')} (Non-Blocking). Execution gate is now clear.`,
+              arabicText: `تمّ تجاوز البقايا (${Array.from(dismissedIds).join('، ')}) كغير مُعطِّلة.`,
+              speechAct: 'TOOL_COMMAND',
+              arabicIR: `RESIDUE_DISMISS(${Array.from(dismissedIds).join(',')})`,
+              proofHash: dismissHash,
+              parentFactHashes,
+              status: 'VERIFIED',
+              unmappedSpans: updatedSpans,
+              details: matchedTargets.map(
+                (m) => `Dismissed [L${m.span.line} · ${m.id}]: "${m.text}" (Non-Blocking)`
+              ),
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState: updatedState,
+          };
+        }
+
+        // RES_ACTION === 'promote'
+        let targetEntry = currentSpans.find(
+          (u) => u.id.toLowerCase() === targetId.toLowerCase()
+        );
+        if (!targetEntry && params.recentMessages) {
+          for (let mi = params.recentMessages.length - 1; mi >= 0; mi--) {
+            const found = params.recentMessages[mi].unmappedSpans?.find(
+              (u) => u.id.toLowerCase() === targetId.toLowerCase()
+            );
+            if (found) {
+              targetEntry = found;
+              break;
+            }
+          }
+        }
+        if (!targetEntry) {
+          const missHash = await sealDialogueTurn({ mode: 'RESIDUE_PROMOTE_MISS', targetId });
+          const ms = elapsedMs();
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: `Unmapped span "${targetId}" not found to promote into Knowledge Base (𝒦).`,
+              speechAct: 'TOOL_COMMAND',
+              proofHash: missHash,
+              parentFactHashes,
+              status: 'HALTED',
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState,
+          };
+        }
+
+        const effectiveEntry: UnmappedSpanEntry = overrideText
+          ? { ...targetEntry, text: overrideText }
+          : targetEntry;
+        const compiled = compileResidueSpanToKnowledge(effectiveEntry, enrichedCorpus);
+        const baseSit = cloneSituationState(nextState.situationState ?? createEmptySituationState());
+
+        let promotedRuleOrPropId = targetEntry.id;
+        let compiledSummaryEn = '';
+        let compiledSummaryAr = '';
+
+        if (compiled.kind === 'HORN_LAW' || compiled.kind === 'COMMENT_FACT') {
+          const existingLaws = [...(baseSit.unifiedLaws ?? [])];
+          const idx = existingLaws.findIndex((l) => l.id === compiled.law.id);
+          if (idx >= 0) existingLaws[idx] = compiled.law;
+          else existingLaws.push(compiled.law);
+          baseSit.unifiedLaws = existingLaws;
+          promotedRuleOrPropId = compiled.law.id;
+          compiledSummaryEn = `Compiled "${effectiveEntry.text}" → KB Law [${compiled.law.id}]: ${compiled.law.formalNotation}`;
+          compiledSummaryAr = `تمّت ترقية البقية «${effectiveEntry.text}» إلى قاعدة معرفية [${compiled.law.id}]: ${compiled.law.arabicRule ?? compiled.law.formalNotation}`;
+        } else {
+          baseSit.stepCounter += 1;
+          const propRecord = {
+            ...compiled.prop,
+            step: baseSit.stepCounter,
+            proofHash: `prop-${compiled.prop.entityKey}-${compiled.prop.propKey}-${baseSit.stepCounter}`,
+          };
+          baseSit.entityDisplays[propRecord.entityKey] = propRecord.entityDisplay;
+          const existingProps = [...(baseSit.unifiedProperties ?? [])];
+          const pIdx = existingProps.findIndex(
+            (p) => p.entityKey === propRecord.entityKey && p.propKey === propRecord.propKey
+          );
+          if (pIdx >= 0) existingProps[pIdx] = propRecord;
+          else existingProps.push(propRecord);
+          baseSit.unifiedProperties = existingProps;
+          promotedRuleOrPropId = `${propRecord.entityKey}:${propRecord.propKey}`;
+          compiledSummaryEn = `Compiled "${effectiveEntry.text}" → KB Property (${propRecord.entityDisplay} · ${propRecord.propDisplay})`;
+          compiledSummaryAr = `تمّت ترقية البقية «${effectiveEntry.text}» إلى خاصية معرفية (${propRecord.entityDisplay} · ${propRecord.propDisplay})`;
+        }
+
+        const reClosure = await unifyWorldClosure({
+          facts: params.facts,
+          rules: params.rules,
+          situationState: baseSit,
+          corpus: enrichedCorpus,
+        });
+        const allLaws = getActiveUnifiedLaws(baseSit, params.rules);
+        const syncedSit = syncWorldClosureToSituationState(baseSit, reClosure, allLaws);
+
+        const updatedSpans = currentSpans.some((u) => u.id === targetEntry!.id)
+          ? currentSpans.map((u) =>
+              u.id === targetEntry!.id
+                ? {
+                    ...u,
+                    resolutionStatus: 'PROMOTED' as const,
+                    promotedRuleId: promotedRuleOrPropId,
+                  }
+                : u
+            )
+          : [
+              ...currentSpans,
+              {
+                ...targetEntry,
+                resolutionStatus: 'PROMOTED' as const,
+                promotedRuleId: promotedRuleOrPropId,
+              },
+            ];
+
+        const nextPromoted = Array.from(
+          new Set([...(nextState.promotedSpanIds ?? []), targetEntry.id])
+        );
+        const pendingExec = nextState.pendingBlockedExecution ?? null;
+        const remainingBlockedIds = pendingExec
+          ? pendingExec.unresolvedSpanIds.filter((id) => id !== targetEntry!.id)
+          : [];
+
+        const hasViolations =
+          reClosure.violations.length > 0 || reClosure.contradictions.length > 0;
+
+        nextState = {
+          ...nextState,
+          situationState: syncedSit,
+          promotedSpanIds: nextPromoted,
+          activeUnmappedSpans: updatedSpans,
+          lastWorldClosureHash: reClosure.closureHash,
+          lastClosureDependencyGraph: syncedSit.ruleDependencyGraph,
+          pendingBlockedExecution:
+            pendingExec && remainingBlockedIds.length > 0
+              ? { ...pendingExec, unresolvedSpanIds: remainingBlockedIds }
+              : null,
+        };
+
+        const promoProofHash = await sealDialogueTurn({
+          mode: 'RESIDUE_PROMOTED_OMEGA_CLOSURE',
+          spanId: targetEntry.id,
+          promotedId: promotedRuleOrPropId,
+          closureHash: reClosure.closureHash,
+          violations: reClosure.violations.map((v) => v.atomKey),
+        });
+        const ms = elapsedMs();
+
+        if (hasViolations) {
+          const v = reClosure.violations[0] ?? reClosure.contradictions[0];
+          const synthPatches = await abduceInvariantSurgicalPatches({
+            rawInput: v.violatingSpans[0]?.rawText ?? effectiveEntry.text,
+            losslessResult: await analyzeLosslessInput(
+              v.violatingSpans[0]?.rawText ?? effectiveEntry.text,
+              enrichedCorpus
+            ),
+            closure: reClosure,
+            situationState: syncedSit,
+            facts: params.facts,
+            rules: params.rules,
+            corpus: enrichedCorpus,
+          });
+          const hyps: AbductiveHypothesis[] = synthPatches.map((p) => ({
+            rank: p.rank,
+            kind: 'ABDUCTIVE_HYPOTHESIS',
+            status: 'UNPROVEN_HYPOTHESIS',
+            source: 'INVARIANT_PATCH',
+            proposedPremiseAr: p.titleAr,
+            proposedPremiseEn: p.titleEn,
+            rationale: p.rationale,
+            sandboxOutcome: `Zero violations verified (Ω_t SHA-256 ${p.sandboxClosureHash.slice(0, 12)}…)`,
+            sandboxProofSteps: [p.unifiedDiff],
+            patchedInput: p.patchedSpecInput,
+            unifiedDiff: p.unifiedDiff,
+            proposalHash: p.proposalHash,
+            requiresUserConfirmation: true,
+          }));
+          if (hyps.length > 0) {
+            nextState = {
+              ...nextState,
+              pendingAbductiveHypotheses: {
+                originalQuery: v.violatingSpans[0]?.rawText ?? effectiveEntry.text,
+                originalStatus: 'INVARIANT_VIOLATION',
+                hypotheses: hyps,
+              },
+            };
+          }
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: `${compiledSummaryEn}\nΩ_t Re-Evaluation HALTED — ${v.reasonEn}`,
+              arabicText: `${compiledSummaryAr} — توقّف فحص الإغلاق: ${v.reasonAr}`,
+              speechAct: 'TOOL_COMMAND',
+              proofHash: promoProofHash,
+              parentFactHashes,
+              status: 'HALTED',
+              unmappedSpans: updatedSpans,
+              abductiveHypotheses: hyps.length > 0 ? hyps : undefined,
+              details: [
+                compiledSummaryEn,
+                v.reasonEn,
+                ...reClosure.derivedAtoms.map((d) => `Derived: ${d.atomKey}`),
+              ],
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState,
+          };
+        }
+
+        const derivedDesc =
+          reClosure.derivedAtoms.length > 0
+            ? ` Derived in Ω_t (${reClosure.derivedAtoms.length}): ${reClosure.derivedAtoms.map((d) => d.arabicClause ?? d.atomKey).join('; ')}.`
+            : ` Re-evaluated Ω_t (${reClosure.iterations} pass(es), 0 violations).`;
+
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: `Promoted ${targetEntry.id} to 𝒦: ${compiledSummaryEn}.${derivedDesc}`,
+            arabicText: `${compiledSummaryAr}.${reClosure.derivedAtoms.length > 0 ? ` استُنتج في Ω_t: ${reClosure.derivedAtoms.map((d) => d.arabicClause ?? d.atomKey).join('، ')}.` : ''}`,
+            speechAct: 'TOOL_COMMAND',
+            arabicIR: `PROMOTE_TO_K(${targetEntry.id} → ${promotedRuleOrPropId})`,
+            proofHash: promoProofHash,
+            parentFactHashes,
+            status: reClosure.derivedAtoms.length > 0 ? 'DEDUCED' : 'VERIFIED',
+            unmappedSpans: updatedSpans,
+            details: [
+              compiledSummaryEn,
+              `Ω_t Closure (${reClosure.iterations} pass): ${reClosure.derivedAtoms.length} derived atom(s) · SHA-256 ${reClosure.closureHash.slice(0, 14)}…`,
+              ...reClosure.derivedAtoms.map(
+                (d) => `• Ω_t Derived [${d.ruleId ?? 'DERIVED'}]: ${d.arabicClause ?? d.atomKey}`
+              ),
+            ],
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+    }
+
     // 0.0C-FRONTEND. PHASE 8 ZERO-LLM LOSSLESS INPUT FRONTEND & RESIDUE LEDGER
     if (
       !params._skipLosslessFrontend &&
@@ -1476,13 +2169,16 @@ async function processDialogueTurnCore(
         losslessRes.interfaces.length > 0 ||
         losslessRes.routes.length > 0 ||
         losslessRes.stateRules.length > 0 ||
+        (losslessRes.unifiedLaws?.length ?? 0) > 0 ||
+        (losslessRes.unifiedProperties?.length ?? 0) > 0 ||
         (losslessRes.assertions.length > 0 &&
           (losslessRes.contradictions.length > 0 ||
             losslessRes.unmappedSpans.length > 0 ||
             losslessRes.orthographyTransforms.some((t) => t.kind === 'bullet_prefix')));
 
       if (isStructuredSpecTurn) {
-        const baseSitState = nextState.situationState ?? createEmptySituationState();
+        // Snapshot pre-turn situationState for bit-exact transactional rollback on failure
+        const baseSitState = cloneSituationState(nextState.situationState ?? createEmptySituationState());
         const specApply = applySpecToSituationState(losslessRes, baseSitState);
         if (specApply.halted) {
           const ms = elapsedMs();
@@ -1498,7 +2194,9 @@ async function processDialogueTurnCore(
             parentFactHashes,
           });
           const unmappedOut =
-            losslessRes.unmappedSpans.length > 0 ? losslessRes.unmappedSpans : undefined;
+            losslessRes.unmappedSpans.length > 0
+              ? losslessRes.unmappedSpans.map((u) => ({ ...u, resolutionStatus: 'PENDING' as const }))
+              : undefined;
           const trace = buildToolThinkingTrace({
             durationMs: ms,
             rawInput: originalRawInput,
@@ -1552,7 +2250,7 @@ async function processDialogueTurnCore(
           };
         }
 
-        // Spec is consistent locally & against live situation state — prepare working state
+        // Spec is consistent locally — execute mixed prose units inside transactional sandbox
         let workingState: DiscourseState = {
           ...nextState,
           situationState: specApply.nextState,
@@ -1569,7 +2267,6 @@ async function processDialogueTurnCore(
         }
         workingState = { ...workingState, salienceRegister: workingSal };
 
-        // Also execute any non-spec prose/situation units in the same mixed message!
         const SPEC_UNIT_KINDS = new Set([
           'TS_INTERFACE_SPEC',
           'HTTP_ROUTE_SPEC',
@@ -1584,6 +2281,8 @@ async function processDialogueTurnCore(
         let curCorpus = enrichedCorpus;
         let curQuantStore = activeQuantStore;
         let curMultiMem = params.multiClauseMemory ?? createEmptyMultiClauseMemory();
+        const pendingVerifiedRuns: Array<{ run: PipelineRunResult; prov?: WebSotProvenance }> = [];
+        const pendingCompiledRules: HornRule[] = [];
         const proseSummaries: ParagraphSentenceSummary[] = [];
         let proseContradictionText: string | null = null;
         let proseContradictionHash: string | null = null;
@@ -1602,27 +2301,23 @@ async function processDialogueTurnCore(
             _isParagraphChild: true,
             _skipLosslessFrontend: true,
             onCommitVerifiedRun: (run, prov) => {
-              const res = params.onCommitVerifiedRun(run, prov);
-              curFacts = res.updatedFacts;
-              return res;
+              pendingVerifiedRuns.push({ run, prov });
+              return { updatedFacts: curFacts };
             },
             onCorpusUpdated: (c) => {
               curCorpus = c;
-              params.onCorpusUpdated?.(c);
             },
             onRuleCompiled: (rule) => {
               if (!curRules.some((r) => r.id === rule.id)) {
                 curRules = [...curRules, rule];
+                pendingCompiledRules.push(rule);
               }
-              params.onRuleCompiled?.(rule);
             },
             onQuantStoreUpdated: (q) => {
               curQuantStore = q;
-              params.onQuantStoreUpdated?.(q);
             },
             onMultiClauseMemoryUpdated: (m) => {
               curMultiMem = m;
-              params.onMultiClauseMemoryUpdated?.(m);
             },
           });
           if (
@@ -1671,7 +2366,9 @@ async function processDialogueTurnCore(
               parentFactHashes,
               status: 'HALTED',
               unmappedSpans:
-                losslessRes.unmappedSpans.length > 0 ? losslessRes.unmappedSpans : undefined,
+                losslessRes.unmappedSpans.length > 0
+                  ? losslessRes.unmappedSpans.map((u) => ({ ...u, resolutionStatus: 'PENDING' as const }))
+                  : undefined,
               losslessSummary: losslessSummaryPreview,
               durationMs: ms,
               timestamp: Date.now(),
@@ -1680,13 +2377,206 @@ async function processDialogueTurnCore(
           };
         }
 
-        // Commit extracted Horn rules only after zero-contradiction validation passes
-        for (const r of losslessRes.extractedHornRules) {
-          if (!curRules.some((existing) => existing.id === r.id)) {
-            curRules = [...curRules, r];
-            params.onRuleCompiled?.(r);
-          }
+        // Phase 9: Run Unified Semantic–Episodic Fixed-Point Closure Ω_t = lfp(T_{𝒦 ∪ ℛ}(Σ_t))
+        const allCandidateRules = [...curRules, ...losslessRes.extractedHornRules];
+        const sitForClosure = workingState.situationState ?? createEmptySituationState();
+        const omegaClosure = await unifyWorldClosure({
+          facts: curFacts,
+          rules: allCandidateRules,
+          situationState: sitForClosure,
+          losslessResult: losslessRes,
+          corpus: curCorpus,
+        });
+
+        // If Ω_t detects invariant violations or polarity contradictions -> ROLL BACK + Invoke Surgical Abduction!
+        if (omegaClosure.violations.length > 0 || omegaClosure.contradictions.length > 0) {
+          const ms = elapsedMs();
+          const rawIssues = [...omegaClosure.violations, ...omegaClosure.contradictions];
+          const seenIssueKeys = new Set<string>();
+          const allIssues = rawIssues.filter((c) => {
+            const k = `${c.kind}|${c.ruleId ?? ''}|${c.atomKey}`;
+            if (seenIssueKeys.has(k)) return false;
+            seenIssueKeys.add(k);
+            return true;
+          });
+          const primaryIssue = allIssues[0];
+          const spanCitations = primaryIssue.violatingSpans
+            .map((sp) => `L${sp.line} "${sp.rawText}"`)
+            .join(', ');
+
+          const surgicalPatches = await abduceInvariantSurgicalPatches({
+            rawInput: originalRawInput,
+            losslessResult: losslessRes,
+            closure: omegaClosure,
+            situationState: baseSitState,
+            facts: params.facts,
+            rules: params.rules,
+            corpus: enrichedCorpus,
+            maxCandidates: 3,
+          });
+
+          const abductiveHypotheses: AbductiveHypothesis[] = surgicalPatches.map((p) => ({
+            rank: p.rank,
+            kind: 'ABDUCTIVE_HYPOTHESIS',
+            status: 'UNPROVEN_HYPOTHESIS',
+            source: 'INVARIANT_PATCH',
+            proposedPremiseAr: p.titleAr,
+            proposedPremiseEn: p.titleEn,
+            rationale: p.rationale,
+            sandboxOutcome: `Zero violations verified (Ω_t SHA-256 ${p.sandboxClosureHash.slice(0, 12)}…)`,
+            sandboxProofSteps: [p.unifiedDiff],
+            patchedInput: p.patchedSpecInput,
+            unifiedDiff: p.unifiedDiff,
+            proposalHash: p.proposalHash,
+            requiresUserConfirmation: true,
+          }));
+
+          const haltProofHash = await sealDialogueTurn({
+            mode: 'OMEGA_CLOSURE_ROLLBACK_HALT',
+            violations: allIssues.map((v) => ({ ruleId: v.ruleId, atom: v.atomKey })),
+            closureHash: omegaClosure.closureHash,
+            parentFactHashes,
+          });
+
+          const conflictLines = allIssues.map(
+            (c) =>
+              `• ${c.kind}${c.ruleId ? ` [${c.ruleId} v${c.ruleVersion ?? 1}]` : ''}: ${c.reasonEn}${
+                c.violatingSpans.length > 0
+                  ? ` (Source: ${c.violatingSpans.map((s) => `L${s.line} "${s.rawText}"`).join(', ')})`
+                  : ''
+              }`
+          );
+          const haltSummaryText = `CONTRADICTION_HALT (Transactional Rollback — Σ_t untouched):\n${conflictLines.join('\n')}${
+            abductiveHypotheses.length > 0
+              ? `\n\nSandboxed Surgical Abduction surfaced ${abductiveHypotheses.length} minimal Confirm & Promote patch(es).`
+              : ''
+          }`;
+
+          const trace = buildToolThinkingTrace({
+            durationMs: ms,
+            rawInput: originalRawInput,
+            arabicIR: `تَوَقُّفُ إِغْلَاقِ Ω_t (${primaryIssue.ruleId ?? 'INVARIANT'}) — تَرَاجُعٌ كَامِلٌ`,
+            halted: true,
+            toolName: 'unified_world_closure',
+            guardSummary: `Transactional sandbox rolled back live state (Σ_t untouched): ${primaryIssue.reasonEn}`,
+            violations: conflictLines,
+            datalogSteps: [
+              ...allIssues.map((c) => `Violated KB Law: ${c.ruleId ?? 'POLARITY'} — ${c.ruleNotation ?? c.atomKey}`),
+              ...(spanCitations ? [`Offending Input Span(s): ${spanCitations}`] : []),
+              ...abductiveHypotheses.map(
+                (h) => `ABDUCTIVE_HYPOTHESIS #${h.rank}: ${h.proposedPremiseEn} (${h.unifiedDiff ?? ''})`
+              ),
+            ],
+            parentHashes: parentFactHashes,
+            outputHash: haltProofHash,
+          });
+
+          // Preserve live situationState bit-identically untouched!
+          const rollbackNextState: DiscourseState = {
+            ...params.state,
+            turnCount: turnNum,
+            ...(abductiveHypotheses.length > 0
+              ? {
+                  pendingAbductiveHypotheses: {
+                    originalQuery: originalRawInput,
+                    originalStatus: 'INVARIANT_VIOLATION',
+                    hypotheses: abductiveHypotheses,
+                  },
+                }
+              : {}),
+          };
+
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: haltSummaryText,
+              arabicText: `توقّف وتراجع تلقائي (CONTRADICTION_HALT): ${primaryIssue.reasonAr}`,
+              communicativeIntent: 'CHALLENGE_CONTRADICTION',
+              speechAct: 'ASSERT',
+              arabicIR: `OMEGA_ROLLBACK(${primaryIssue.ruleId ?? primaryIssue.atomKey})`,
+              proofHash: haltProofHash,
+              parentFactHashes,
+              status: 'HALTED',
+              abductiveHypotheses: abductiveHypotheses.length > 0 ? abductiveHypotheses : undefined,
+              unmappedSpans:
+                losslessRes.unmappedSpans.length > 0
+                  ? losslessRes.unmappedSpans.map((u) => ({ ...u, resolutionStatus: 'PENDING' as const }))
+                  : undefined,
+              losslessSummary: losslessSummaryPreview,
+              details: [
+                ...conflictLines,
+                ...abductiveHypotheses.map(
+                  (h) => `Confirm & Promote #${h.rank}: ${h.unifiedDiff ?? h.proposedPremiseEn}`
+                ),
+              ],
+              thinkingTrace: trace,
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState: rollbackNextState,
+          };
         }
+
+        // Validation & Ω_t invariants ALL passed -> commit buffered side effects cleanly to Σ_{t+1}!
+        for (const pendingRun of pendingVerifiedRuns) {
+          params.onCommitVerifiedRun(pendingRun.run, pendingRun.prov);
+        }
+        if (curCorpus !== enrichedCorpus) params.onCorpusUpdated?.(curCorpus);
+        for (const r of [...pendingCompiledRules, ...losslessRes.extractedHornRules]) {
+          params.onRuleCompiled?.(r);
+        }
+        if (curQuantStore !== activeQuantStore) params.onQuantStoreUpdated?.(curQuantStore);
+        if (curMultiMem !== (params.multiClauseMemory ?? createEmptyMultiClauseMemory())) {
+          params.onMultiClauseMemoryUpdated?.(curMultiMem);
+        }
+
+        const activeUnifiedLaws = getActiveUnifiedLaws(sitForClosure, allCandidateRules);
+        const syncedSituation = syncWorldClosureToSituationState(
+          sitForClosure,
+          omegaClosure,
+          activeUnifiedLaws
+        );
+
+        // Register any new unmappedSpans onto activeUnmappedSpans cleanly
+        const prevActiveSpans = [...(workingState.activeUnmappedSpans ?? [])];
+        const freshUnmapped: UnmappedSpanEntry[] = losslessRes.unmappedSpans.map((u) => ({
+          ...u,
+          resolutionStatus: 'PENDING' as const,
+        }));
+        const nextActiveSpans: UnmappedSpanEntry[] =
+          freshUnmapped.length > 0
+            ? [
+                ...prevActiveSpans.filter(
+                  (old) =>
+                    old.resolutionStatus === 'PENDING' &&
+                    !freshUnmapped.some((nw) => nw.id === old.id)
+                ),
+                ...freshUnmapped,
+              ]
+            : prevActiveSpans;
+
+        workingState = {
+          ...workingState,
+          situationState: syncedSituation,
+          activeUnmappedSpans: nextActiveSpans,
+          lastWorldClosureHash: omegaClosure.closureHash,
+          lastClosureDependencyGraph: syncedSituation.ruleDependencyGraph,
+        };
+
+        const turnDerivedAtoms = omegaClosure.derivedAtoms.filter(
+          (d) =>
+            /^(?:KB_LAW_|ULAW_|SPEC_)/.test(d.ruleId ?? '') ||
+            d.sourceSpans.some((sp) => originalRawInput.includes(sp.rawText))
+        );
+        const derivedBullets = turnDerivedAtoms.map((d) => {
+          const spanNote =
+            d.sourceSpans.length > 0
+              ? ` ← ${d.sourceSpans.map((sp) => `L${sp.line}`).join(', ')}`
+              : '';
+          return `• Ω_t Derived [${d.ruleId ?? 'CLOSURE'} v${d.ruleVersion ?? 1}]: ${d.atomKey}${spanNote}`;
+        });
 
         const specBullets: string[] = [
           ...losslessRes.interfaces.map(
@@ -1695,10 +2585,20 @@ async function processDialogueTurnCore(
           ),
           ...losslessRes.routes.map(
             (r) =>
-              `• Route \`${r.routeKey}\` → entity ${r.entityName} (${r.assertions.map((a) => `${a.dimension}=${a.rawPredicate}`).join(', ') || 'registered'})`
+              `• Route \`${r.routeKey}\` → entity ${r.entityName} (${
+                r.assertions
+                  .map((a) => (a.rawPredicate.includes('=') ? a.rawPredicate : `${a.dimension}=${a.rawPredicate}`))
+                  .join(', ') || 'registered'
+              })`
           ),
           ...losslessRes.extractedHornRules.map(
             (r) => `• Horn Rule [${r.id}]: ${r.formalNotation}`
+          ),
+          ...(losslessRes.unifiedLaws ?? []).map(
+            (ul) => `• Unified KB Law [${ul.id} v${ul.version}]: ${ul.formalNotation}`
+          ),
+          ...(losslessRes.unifiedProperties ?? []).map(
+            (up) => `• Property: ${up.entityDisplay} — ${up.propDisplay}`
           ),
           ...losslessRes.assertions
             .filter(
@@ -1720,21 +2620,30 @@ async function processDialogueTurnCore(
           ...proseSummaries.map(
             (p) => `• Clause [${p.status}]: ${p.restoredArabic ?? p.answer}`
           ),
+          ...derivedBullets,
         ];
 
         const proofHash = await sealDialogueTurn({
-          mode: 'LOSSLESS_SPEC_COMPILED',
+          mode: 'LOSSLESS_SPEC_OMEGA_COMPILED',
           summaryHash: losslessSummaryPreview?.proofHash,
+          omegaHash: omegaClosure.closureHash,
           ruleIds: losslessRes.extractedHornRules.map((r) => r.id),
           proseHashes: proseSummaries.map((p) => p.proofHash),
           parentFactHashes,
         });
         const ms = elapsedMs();
+        const arDerivedPhrases = turnDerivedAtoms
+          .map((d) => d.arabicClause)
+          .filter((c): c is string => Boolean(c) && !/^[A-Za-z_]+\(/.test(c!));
         const arEntities = formatSpecEntitiesForArabicSummary(losslessRes);
-        const arHeadline = `تجميع حتمي (بدون LLM): ${losslessRes.compiledUnits.length} وحدة${arEntities ? ` (${arEntities})` : ''}، ${losslessRes.extractedHornRules.length} قاعدة هورن، تغطية الإدخال ١٠٠٪.`;
-        const summaryHeader = `Zero-LLM Lossless Compiler verified ${losslessRes.compiledUnits.length} unit(s) (${losslessRes.interfaces.length} interface(s), ${losslessRes.routes.length} route(s), ${losslessRes.extractedHornRules.length} Horn rule(s), ${specApply.committedCount} committed state assertion(s)${proseSummaries.length > 0 ? `, ${proseSummaries.length} prose clause(s)` : ''})${losslessRes.unmappedSpans.length > 0 ? ` · ${losslessRes.unmappedSpans.length} unmapped span(s) accounted` : ''}:`;
+        const derivedArTail =
+          arDerivedPhrases.length > 0
+            ? ` — واستُنتج في Ω_t: ${arDerivedPhrases.join('، ')}`
+            : '';
+        const arHeadline = `تجميع حتمي (بدون LLM): ${losslessRes.compiledUnits.length} وحدة${arEntities ? ` (${arEntities})` : ''}، ${losslessRes.extractedHornRules.length} قاعدة هورن، تغطية الإدخال ١٠٠٪${derivedArTail}.`;
+        const summaryHeader = `Zero-LLM Lossless Compiler + Ω_t verified ${losslessRes.compiledUnits.length} unit(s) (${losslessRes.interfaces.length} interface(s), ${losslessRes.routes.length} route(s), ${losslessRes.extractedHornRules.length} Horn rule(s), ${specApply.committedCount} committed state assertion(s)${proseSummaries.length > 0 ? `, ${proseSummaries.length} prose clause(s)` : ''}${turnDerivedAtoms.length > 0 ? `, ${turnDerivedAtoms.length} Ω_t derivation(s)` : ''})${losslessRes.unmappedSpans.length > 0 ? ` · ${losslessRes.unmappedSpans.length} unmapped span(s) accounted` : ''}:`;
         const unmappedOut =
-          losslessRes.unmappedSpans.length > 0 ? losslessRes.unmappedSpans : undefined;
+          freshUnmapped.length > 0 ? freshUnmapped : undefined;
 
         const trace = buildToolThinkingTrace({
           durationMs: ms,
@@ -1756,12 +2665,18 @@ async function processDialogueTurnCore(
           outputHash: proofHash,
         });
 
+        const turnIsArabic =
+          isArabicText(originalRawInput) &&
+          losslessRes.interfaces.length === 0 &&
+          losslessRes.routes.length === 0;
         return {
           userMessage,
           assistantMessage: {
             id: `A-${turnNum}-${now}`,
             role: 'assistant',
-            text: `${summaryHeader}\n${specBullets.join('\n')}`,
+            text: turnIsArabic && omegaClosure.derivedAtoms.length > 0
+              ? `${arHeadline}\n${specBullets.join('\n')}`
+              : `${summaryHeader}\n${specBullets.join('\n')}`,
             arabicText: arHeadline,
             speechAct: 'ASSERT',
             arabicIR: arHeadline,
@@ -1833,8 +2748,25 @@ async function processDialogueTurnCore(
         const unmappedNotes = losslessRes.unmappedSpans.map(
           (u) => `Residue [L${u.span.line} · ${u.reason}]: "${u.text}"`
         );
+        const freshResidue: UnmappedSpanEntry[] = losslessRes.unmappedSpans.map((u) => ({
+          ...u,
+          resolutionStatus: 'PENDING' as const,
+        }));
+        const nextAct =
+          freshResidue.length > 0
+            ? [
+                ...(delegated.nextState.activeUnmappedSpans ?? []).filter(
+                  (old) => old.resolutionStatus === 'PENDING' && !freshResidue.some((nw) => nw.id === old.id)
+                ),
+                ...freshResidue,
+              ]
+            : delegated.nextState.activeUnmappedSpans;
         return {
           ...delegated,
+          nextState: {
+            ...delegated.nextState,
+            activeUnmappedSpans: nextAct,
+          },
           userMessage,
           assistantMessage: {
             ...delegated.assistantMessage,
@@ -1842,8 +2774,8 @@ async function processDialogueTurnCore(
               delegated.assistantMessage.resolvedInput ?? joinedNormalized,
             details: [...orthNotes, ...unmappedNotes, ...existingDetails],
             unmappedSpans:
-              losslessRes.unmappedSpans.length > 0
-                ? losslessRes.unmappedSpans
+              freshResidue.length > 0
+                ? freshResidue
                 : delegated.assistantMessage.unmappedSpans,
             losslessSummary:
               losslessSummaryPreview ?? delegated.assistantMessage.losslessSummary,
@@ -5133,9 +6065,10 @@ async function processDialogueTurnCore(
 
     // Unified Brain Sync: mirror grounded multi-seed concepts into the ONE live
     // SituationWorldState + EntitySalienceRegister so follow-up queries & pronouns share memory.
+    // Sync secondary concept first so the primary topic (resolvedA) retains highest salience.
     let syncedSitMulti = nextState.situationState ?? createEmptySituationState();
     let syncedSalMulti = nextState.salienceRegister ?? createEmptySalienceRegister();
-    for (const gNode of [resolvedA.node, resolvedB.node]) {
+    for (const gNode of [resolvedB.node, resolvedA.node]) {
       const syncOut = await syncGroundedConceptToUnifiedState(
         {
           term: gNode.term,
@@ -5164,6 +6097,14 @@ async function processDialogueTurnCore(
         rawDraft: bridgeFluency.finalText,
       },
     };
+    if (/[\u0600-\u06FF]/.test(resolvedA.node.arabicSurface)) {
+      nextState = updateDiscourseFromEntity(
+        nextState,
+        resolvedA.node.arabicSurface,
+        inferEntityGenderFromArabic(resolvedA.node.arabicSurface, workingCorpus),
+        false
+      );
+    }
 
     const proofHash = await sealDialogueTurn({
       mode: spec.kind,
@@ -5205,6 +6146,103 @@ async function processDialogueTurnCore(
     trace.fluencyLoop = bridgeFluency.trace;
     if (dialectNorm.wasNormalized) trace.dialectNormalization = dialectNorm;
 
+    const multiToolCalls: JsonToolCall[] = [];
+    const multiToolResults: JsonToolResult[] = [];
+    if (resolvedA.sourceUrl || resolvedA.node.sourceHost) {
+      const cId = `call_${multiToolCalls.length + 1}_web_sot`;
+      multiToolCalls.push({
+        id: cId,
+        type: 'function',
+        function: { name: 'web_sot', arguments: { topic: resolvedA.node.term, lang: spec.language === 'AR' ? 'ar' : 'en' } },
+      });
+      multiToolResults.push({
+        tool_call_id: cId,
+        name: 'web_sot',
+        status: 'VERIFIED',
+        arabic_root: resolvedA.node.root,
+        output: {
+          title: resolvedA.node.term,
+          arabic_surface: resolvedA.node.arabicSurface,
+          extract_snippet: resolvedA.node.extract?.slice(0, 220),
+          source_url: resolvedA.sourceUrl,
+        },
+        duration_ms: Number((ms / 3).toFixed(2)),
+      });
+    }
+    if (resolvedB.sourceUrl || resolvedB.node.sourceHost) {
+      const cId = `call_${multiToolCalls.length + 1}_web_sot`;
+      multiToolCalls.push({
+        id: cId,
+        type: 'function',
+        function: { name: 'web_sot', arguments: { topic: resolvedB.node.term, lang: spec.language === 'AR' ? 'ar' : 'en' } },
+      });
+      multiToolResults.push({
+        tool_call_id: cId,
+        name: 'web_sot',
+        status: 'VERIFIED',
+        arabic_root: resolvedB.node.root,
+        output: {
+          title: resolvedB.node.term,
+          arabic_surface: resolvedB.node.arabicSurface,
+          extract_snippet: resolvedB.node.extract?.slice(0, 220),
+          source_url: resolvedB.sourceUrl,
+        },
+        duration_ms: Number((ms / 3).toFixed(2)),
+      });
+    }
+    const bridgeCallId = `call_${multiToolCalls.length + 1}_relational_bridge`;
+    multiToolCalls.push({
+      id: bridgeCallId,
+      type: 'function',
+      function: {
+        name: 'relational_bridge',
+        arguments: {
+          concept_a: resolvedA.node.term,
+          concept_b: resolvedB.node.term,
+          ...(spec.predicateSeed ? { predicate: spec.predicateSeed } : {}),
+        },
+      },
+    });
+    multiToolResults.push({
+      tool_call_id: bridgeCallId,
+      name: 'relational_bridge',
+      status: 'VERIFIED',
+      arabic_root: 'ر-ب-ط',
+      output: {
+        concept_a: resolvedA.node.term,
+        concept_b: resolvedB.node.term,
+        bridge: bridgeInfo?.titleEn ?? `${resolvedA.node.term} ↔ ${resolvedB.node.term}`,
+        bridge_extract: bridgeInfo?.extract,
+        ontology_a: resolvedA.node.categories.map((c) => c.en),
+        ontology_b: resolvedB.node.categories.map((c) => c.en),
+        shared_terms: sharedTerms,
+        roots: artifact.activeRoots,
+      },
+      duration_ms: Number((ms / 3).toFixed(2)),
+    });
+
+    const multiJsonEnv = buildJsonEnvelopeFromTurn({
+      rawInput: jsonMeta?.originalDisplayInput ?? originalRawInput,
+      language: spec.language,
+      status: 'VERIFIED',
+      roots: artifact.activeRoots,
+      forms: ['I'],
+      roles: [
+        { token: resolvedA.node.term, role: 'فَاعِل', root: resolvedA.node.root, pos: 'N' },
+        { token: bridgeInfo?.titleEn ?? 'relate', role: 'فِعْل', root: bridgeInfo?.root ?? 'ر-ب-ط', pos: 'V' },
+        { token: resolvedB.node.term, role: 'مَفْعُول', root: resolvedB.node.root, pos: 'N' },
+      ],
+      entities: [resolvedA.node.term, resolvedB.node.term, ...(bridgeInfo ? [bridgeInfo.titleEn] : [])],
+      factsCommitted: verifiedArabicClauses.map((v) => v.factId).filter((id): id is string => Boolean(id)),
+      externalSources: [resolvedA.sourceUrl, resolvedB.sourceUrl, bridgeInfo?.sourceUrl].filter((u): u is string => Boolean(u)),
+      toolCalls: multiToolCalls,
+      toolResults: multiToolResults,
+      generatedAr: verifiedArabicClauses[0]?.clause ?? artifact.titleAr,
+      generatedEn: bridgeFluency.finalText,
+      durationMs: ms,
+      customSchema: params._customSchema,
+    });
+
     return {
       userMessage,
       assistantMessage: {
@@ -5215,6 +6253,7 @@ async function processDialogueTurnCore(
         speechAct: 'ASSERT',
         arabicIR: verifiedArabicClauses[0]?.clause ?? artifact.titleAr,
         structuredArtifact: artifact,
+        jsonAgentEnvelope: multiJsonEnv,
         sourceUrl: bridgeInfo?.sourceUrl ?? resolvedB.sourceUrl ?? resolvedA.sourceUrl,
         sourceHost: bridgeInfo?.sourceHost ?? resolvedB.node.sourceHost ?? resolvedA.node.sourceHost,
         sourceSha256: bridgeInfo?.sourceSha256 ?? resolvedB.sourceSha256 ?? resolvedA.sourceSha256,
@@ -6366,6 +7405,50 @@ async function processDialogueTurnCore(
       trace.fluencyLoop = conceptFluency.trace;
       if (dialectNorm.wasNormalized) trace.dialectNormalization = dialectNorm;
 
+      const singleToolCalls: JsonToolCall[] = [
+        {
+          id: 'call_1_web_sot',
+          type: 'function',
+          function: {
+            name: 'web_sot',
+            arguments: { topic: openSeed.term, lang: openSeed.language === 'AR' ? 'ar' : 'en' },
+          },
+        },
+      ];
+      const singleToolResults: JsonToolResult[] = [
+        {
+          tool_call_id: 'call_1_web_sot',
+          name: 'web_sot',
+          status: 'VERIFIED',
+          arabic_root: derivedRoot,
+          output: {
+            title: openSeed.term,
+            arabic_surface: arabicSurface,
+            categories: isACategories.map((c) => c.en),
+            extract_snippet: sourceExtract?.slice(0, 220),
+            ...(sourceUrl ? { source_url: sourceUrl } : {}),
+          },
+          duration_ms: ms,
+        },
+      ];
+      const singleJsonEnv = buildJsonEnvelopeFromTurn({
+        rawInput: jsonMeta?.originalDisplayInput ?? originalRawInput,
+        language: openSeed.language,
+        status: 'VERIFIED',
+        roots: artifact.activeRoots,
+        forms: ['I'],
+        roles: [{ token: openSeed.term, role: 'مَفْعُول', root: derivedRoot, pos: 'N' }],
+        entities: [openSeed.term, arabicSurface],
+        factsCommitted: committedFactId ? [committedFactId] : [],
+        externalSources: sourceUrl ? [sourceUrl] : [],
+        toolCalls: singleToolCalls,
+        toolResults: singleToolResults,
+        generatedAr: verifiedArabicClause ?? artifact.titleAr,
+        generatedEn: conceptFluency.finalText,
+        durationMs: ms,
+        customSchema: params._customSchema,
+      });
+
       return {
         userMessage,
         assistantMessage: {
@@ -6376,6 +7459,7 @@ async function processDialogueTurnCore(
           speechAct: 'ASSERT',
           arabicIR: verifiedArabicClause ?? artifact.titleAr,
           structuredArtifact: artifact,
+          jsonAgentEnvelope: singleJsonEnv,
           sourceUrl,
           sourceHost,
           sourceSha256,
@@ -6563,9 +7647,54 @@ async function processDialogueTurnCore(
   }
 
   // ==========================================================================
-  // 1. CODE COMMAND: /compile <ts|py|sql>
+  // 1. CODE COMMAND: /compile <ts|py|sql> (Gated by Interactive Residue Gate)
   // ==========================================================================
   if (speechAct === 'CODE_COMMAND') {
+    const unresolvedSpans = (nextState.activeUnmappedSpans ?? []).filter(
+      (u) => u.resolutionStatus !== 'DISMISSED' && u.resolutionStatus !== 'PROMOTED'
+    );
+    if (unresolvedSpans.length > 0) {
+      const gateHash = await sealDialogueTurn({
+        mode: 'RESIDUE_GATE_BLOCKED',
+        command: originalRawInput,
+        unresolvedIds: unresolvedSpans.map((u) => u.id),
+      });
+      const ms = elapsedMs();
+      const pendingSpans = unresolvedSpans.map((u) => ({
+        ...u,
+        resolutionStatus: 'PENDING' as const,
+      }));
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: `Residue Resolution Gate HALTED "${originalRawInput}": ${pendingSpans.length} unmapped input span(s) require resolution (${pendingSpans.map((u) => `${u.id}: "${u.text}"`).join('; ')}). Click "Dismiss (Non-Blocking)" or "Promote to K" (or run /residue dismiss <id>).`,
+          arabicText: `بوابة البقايا أوقفت التنفيذ مؤقتاً لوجود ${pendingSpans.length} فقرة غير محلولة (${pendingSpans.map((u) => u.id).join('، ')}).`,
+          speechAct: 'CODE_COMMAND',
+          arabicIR: 'RESIDUE_GATE_HOLD',
+          proofHash: gateHash,
+          parentFactHashes,
+          status: 'HALTED',
+          unmappedSpans: pendingSpans,
+          details: pendingSpans.map(
+            (u) => `Pending Residue [${u.id} · L${u.span.line}]: "${u.text}"`
+          ),
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState: {
+          ...nextState,
+          activeUnmappedSpans: pendingSpans,
+          pendingBlockedExecution: {
+            rawInput: originalRawInput,
+            actionKind: 'COMPILE',
+            unresolvedSpanIds: pendingSpans.map((u) => u.id),
+          },
+        },
+      };
+    }
+
     const arg = rawInput.replace(/^\/compile\b/i, '').trim().toLowerCase();
     const target: CodeTargetLanguage =
       arg === 'py' || arg === 'python'
@@ -6582,6 +7711,27 @@ async function processDialogueTurnCore(
       null,
       params.state.installedSkills ?? []
     );
+    if (artifact.skillComplianceAudit && artifact.skillComplianceAudit.violations.length > 0) {
+      const ms = elapsedMs();
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: `Compile HALTED (Transactional Rollback): ${artifact.skillComplianceAudit.violations.length} skill/invariant violation(s) detected.`,
+          speechAct: 'CODE_COMMAND',
+          proofHash: artifact.proofHash,
+          parentFactHashes,
+          status: 'HALTED',
+          details: artifact.skillComplianceAudit.violations.map(
+            (v) => `[${v.skillSlug}/${v.ruleId}] ${v.detail}`
+          ),
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState: params.state,
+      };
+    }
     params.onCodeArtifactSynthesized?.(artifact);
 
     const previewLines = artifact.code.split('\n').slice(0, 18).join('\n');
@@ -7264,6 +8414,44 @@ async function processDialogueTurnCore(
             timestamp: Date.now(),
           },
           nextState: clearedState,
+        };
+      }
+      if (confirmedHyp.source === 'INVARIANT_PATCH' && confirmedHyp.patchedInput) {
+        const promotedRun = await processDialogueTurnCore({
+          ...params,
+          userInput: confirmedHyp.patchedInput,
+          state: {
+            ...clearedState,
+            pendingAbductiveHypotheses: null,
+          },
+        });
+        if (promotedRun.assistantMessage.status === 'HALTED') {
+          return promotedRun;
+        }
+        const ms = elapsedMs();
+        const proofHashOut = promotedRun.assistantMessage.proofHash ?? confirmedHyp.proposalHash;
+        return {
+          userMessage,
+          assistantMessage: {
+            ...promotedRun.assistantMessage,
+            id: `A-${turnNum}-${now}`,
+            communicativeIntent: 'CONFIRM_HYPOTHESIS',
+            speechAct: 'CLARIFY_REPLY',
+            text: `Confirmed & Promoted Patch #${confirmedHyp.rank} (${confirmedHyp.proposedPremiseEn}):\n${confirmedHyp.unifiedDiff ?? ''}\n\n${promotedRun.assistantMessage.text}`,
+            arabicText: `تمّ اعتماد وتنفيذ التصحيح #${confirmedHyp.rank} (${confirmedHyp.proposedPremiseAr}) بنجاح وتثبيت Σ_{t+1} عبر SHA-256.`,
+            proofHash: proofHashOut,
+            status: 'VERIFIED',
+            details: [
+              `Promoted INVARIANT_PATCH #${confirmedHyp.rank} (SHA-256 ${confirmedHyp.proposalHash.slice(0, 12)}…)`,
+              ...(confirmedHyp.unifiedDiff ? [`Surgical Diff (Ψ): ${confirmedHyp.unifiedDiff}`] : []),
+              ...(promotedRun.assistantMessage.details ?? []),
+            ],
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState: promotedRun.nextState,
+          compiledRule: promotedRun.compiledRule,
+          compiledRules: promotedRun.compiledRules,
         };
       }
       if (confirmedHyp.source === 'SITUATION_PRECONDITION' || confirmedHyp.source === 'PARTIAL_ORDER_TIE') {
@@ -8322,6 +9510,78 @@ async function processDialogueTurnCore(
         };
       }
       if (isHalted) {
+        // Phase 9 Ω_t Derived-Atom Query Check before falling back to HALTED / Abduction
+        if (
+          sitRes.status === 'INSUFFICIENT_EVIDENCE' &&
+          ((activeSituationState.unifiedLaws?.length ?? 0) > 0 ||
+            (activeSituationState.unifiedProperties?.length ?? 0) > 0 ||
+            (activeSituationState.routeSpecs?.length ?? 0) > 0)
+        ) {
+          const qClosure = await unifyWorldClosure({
+            facts: params.facts,
+            rules: params.rules,
+            situationState: activeSituationState,
+            corpus: enrichedCorpus,
+          });
+          let matchedDerived: import('./worldClosure').UnifiedAtom | undefined;
+          if (parsedSitQ.kind === 'YES_NO_STATE' || parsedSitQ.kind === 'YES_NO_MORPH_STATE') {
+            const targetEntKey = normalizeAtomConst(parsedSitQ.entity);
+            const targetPred =
+              parsedSitQ.kind === 'YES_NO_STATE'
+                ? normalizePredicateName(parsedSitQ.labelEn)
+                : '';
+            matchedDerived = qClosure.derivedAtoms.find(
+              (a) =>
+                a.polarity === 'POSITIVE' &&
+                a.args[0] === targetEntKey &&
+                (a.predicate === targetPred ||
+                  (parsedSitQ.kind === 'YES_NO_MORPH_STATE' &&
+                    Boolean(a.arabicClause) &&
+                    a.arabicClause!.includes(parsedSitQ.rawParticiple.replace(/[\u064B-\u0652]/g, ''))))
+            );
+          }
+          if (matchedDerived) {
+            const ms = elapsedMs();
+            const ansEn = matchedDerived.englishClause ?? `Yes — ${matchedDerived.atomKey} deduced via ${matchedDerived.ruleId}.`;
+            const ansAr = matchedDerived.arabicClause ? `نعم، ${matchedDerived.arabicClause}.` : `نعم، مُثبت عبر ${matchedDerived.ruleId}.`;
+            return {
+              userMessage,
+              assistantMessage: {
+                id: `A-${turnNum}-${now}`,
+                role: 'assistant',
+                text: inputIsArabic ? ansAr : ansEn,
+                arabicText: ansAr,
+                communicativeIntent: 'FACT_CHECK',
+                speechAct: 'QUERY',
+                arabicIR: ansAr,
+                proofHash: qClosure.closureHash,
+                parentFactHashes,
+                status: 'DEDUCED',
+                details: [
+                  ...pronounRes.notes,
+                  ...matchedDerived.provenanceSteps,
+                ],
+                thinkingTrace: buildQueryThinkingTrace({
+                  durationMs: ms,
+                  rawInput,
+                  resolvedInput: pronounRes.notes.length > 0 ? resolvedInput : undefined,
+                  arabicIR: ansAr,
+                  language: inputIsArabic ? 'AR' : 'EN',
+                  halted: false,
+                  corpus: params.corpus,
+                  guardSummary: `Ω_t Unified Closure [DEDUCED via ${matchedDerived.ruleId ?? 'CLOSURE'}]`,
+                  datalogSteps: matchedDerived.provenanceSteps,
+                  action: 'EMIT_TEXT',
+                  parentHashes: parentFactHashes,
+                  outputHash: qClosure.closureHash,
+                }),
+                durationMs: ms,
+                timestamp: Date.now(),
+              },
+              nextState,
+            };
+          }
+        }
         const abd = await abduceSituationQuery(resolvedInput, sitRes, activeSituationState);
         if (abd.abductiveHypotheses.length > 0) {
           abductiveHypotheses = abd.abductiveHypotheses;
@@ -8480,11 +9740,56 @@ async function processDialogueTurnCore(
       }
 
       if (!isHalted) {
-        nextState = {
-          ...nextState,
-          situationState: sitUpd.nextState,
-          salienceRegister: updateSalienceFromClause(activeSalience, resolvedInput),
-        };
+        let finalSit = sitUpd.nextState;
+        let omegaDerivedNoteEn = '';
+        let omegaDerivedNoteAr = '';
+
+        // Phase 9: Re-run Ω_t unified closure after live Situation updates when KB properties/laws/routes are present
+        if (
+          (finalSit.unifiedLaws?.length ?? 0) > 0 ||
+          (finalSit.unifiedProperties?.length ?? 0) > 0 ||
+          (finalSit.routeSpecs?.length ?? 0) > 0
+        ) {
+          const postOmega = await unifyWorldClosure({
+            facts: params.facts,
+            rules: params.rules,
+            situationState: finalSit,
+            corpus: enrichedCorpus,
+          });
+          if (postOmega.violations.length > 0 || postOmega.contradictions.length > 0) {
+            const v = postOmega.violations[0] ?? postOmega.contradictions[0];
+            isHalted = true;
+            haltExplanationEn = `CONTRADICTION_HALT (Transactional Rollback — Σ_t untouched): ${v.reasonEn}`;
+            haltExplanationAr = `توقّف تناقض وتراجع تلقائي (CONTRADICTION_HALT): ${v.reasonAr}`;
+            proofStepsOut = [...proofStepsOut, v.reasonEn, 'Transactional Rollback: Σ_t untouched.'];
+            proofHashOut = postOmega.closureHash;
+          } else {
+            const allLaws = getActiveUnifiedLaws(finalSit, params.rules);
+            finalSit = syncWorldClosureToSituationState(finalSit, postOmega, allLaws);
+            if (postOmega.derivedAtoms.length > 0) {
+              const clausesAr = postOmega.derivedAtoms.map((d) => d.arabicClause ?? d.atomKey);
+              const clausesEn = postOmega.derivedAtoms.map((d) => d.englishClause ?? d.atomKey);
+              omegaDerivedNoteAr = ` واستُنتج عبر Ω_t: ${clausesAr.join('، ')}.`;
+              omegaDerivedNoteEn = ` Ω_t deduced: ${clausesEn.join('; ')}.`;
+              proofStepsOut = [
+                ...proofStepsOut,
+                ...postOmega.derivedAtoms.flatMap((d) => d.provenanceSteps.slice(-1)),
+              ];
+            }
+          }
+        }
+
+        if (!isHalted) {
+          nextState = {
+            ...nextState,
+            situationState: finalSit,
+            salienceRegister: updateSalienceFromClause(activeSalience, resolvedInput),
+            lastWorldClosureHash: finalSit.ruleDependencyGraph ? proofHashOut : nextState.lastWorldClosureHash,
+            lastClosureDependencyGraph: finalSit.ruleDependencyGraph,
+          };
+          haltExplanationEn = `${haltExplanationEn}${omegaDerivedNoteEn}`;
+          haltExplanationAr = `${haltExplanationAr}${omegaDerivedNoteAr}`;
+        }
       }
       const displayText = inputIsArabic ? haltExplanationAr : haltExplanationEn;
       return {

@@ -56,6 +56,11 @@ import {
 } from './situationEngine';
 import { stripDiacritics } from './unzipper';
 import { verifySentence } from './verifier';
+import {
+  parseArabicOrEnglishPropertyAssertion,
+  parseUnifiedHornLaw,
+  UnifiedPropertyAssertion,
+} from './worldClosure';
 
 // ============================================================================
 // PUBLIC TYPES
@@ -119,6 +124,10 @@ export interface UnmappedSpanEntry {
   span: SourceSpan;
   reason: UnmappedSpanReason;
   detail: string;
+  /** Phase 9: Interactive residue gate status */
+  resolutionStatus?: 'PENDING' | 'DISMISSED' | 'PROMOTED';
+  /** Phase 9: Rule/fact ID created if promoted to 𝒦 */
+  promotedRuleId?: string;
 }
 
 export interface ExtractedInterfaceSpec {
@@ -138,6 +147,8 @@ export interface ExtractedRouteSpec {
   routeKey: string;
   entityName: string;
   effectText?: string;
+  /** Phase 9: Explicit generic key/value attributes (e.g. mutates_state: true, has_auth: false) */
+  attributes?: Record<string, string | boolean>;
   assertions: ExtractedStateAssertion[];
   sourceSpan: SourceSpan;
 }
@@ -201,6 +212,9 @@ export interface LosslessFrontendResult {
   entailedAssertions: ExtractedStateAssertion[];
   stateRules: ExtractedStateRuleSpec[];
   extractedHornRules: HornRule[];
+  /** Phase 9: Extracted natural/formal UnifiedHornLaws and property assertions */
+  unifiedLaws?: import('./situationEngine').UnifiedHornLaw[];
+  unifiedProperties?: Array<Omit<UnifiedPropertyAssertion, 'step' | 'proofHash'>>;
   contradictions: ExtractedSpecContradiction[];
   wasPreprocessed: boolean;
   hasSpecs: boolean;
@@ -978,7 +992,7 @@ function parseRouteLine(
 } | null {
   const cleaned = lineText.trim().replace(/^(?:route|endpoint)\s*:\s*/i, '');
   const m = cleaned.match(
-    /^(GET|POST|PUT|PATCH|DELETE)\s+(\/[A-Za-z0-9_/:.-]*)(?:\s*(?:->|=>|:|-|—|\|)?\s*(.+))?$/i
+    /^(GET|POST|PUT|PATCH|DELETE)\s+(\/[A-Za-z0-9_/:.-]*)(?:\s*(?:->|=>|:|-|—|\||,)?\s*(.+))?$/i
   );
   if (!m) return null;
 
@@ -988,10 +1002,11 @@ function parseRouteLine(
   const routeKey = `${method} ${path}`;
   const entityName = singularizePascalEntity(path);
   const assertions: ExtractedStateAssertion[] = [];
+  const attributes: Record<string, string | boolean> = {};
   const unparsedChunks: string[] = [];
 
   if (tail) {
-    // Split multi-effect tail e.g. `creates Order (status = open)` or `requires auth, sets Order.status = open`
+    // Split multi-effect tail e.g. `creates Order (status = open)` or `mutates_state: true, has_auth: false`
     const subParts = tail
       .replace(/[()]/g, ',')
       .split(/\s*(?:,|;|\band\b)\s*/i)
@@ -999,6 +1014,24 @@ function parseRouteLine(
       .filter(Boolean);
 
     for (const part of subParts) {
+      // Check boolean route-level attributes first (`mutates_state: true`, `has_auth: false`, etc.)
+      const boolAttr = part.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*(?::|=)\s*(true|false)$/i);
+      if (boolAttr) {
+        const attrKey = boolAttr[1].toLowerCase();
+        const boolVal = boolAttr[2].toLowerCase() === 'true';
+        attributes[attrKey] = boolVal;
+        assertions.push({
+          entity: routeKey,
+          entityKey: routeKey.toLowerCase(),
+          dimension: attrKey,
+          value: boolVal,
+          polarity: boolVal ? 'POSITIVE' : 'NEGATIVE',
+          rawPredicate: `${attrKey}=${String(boolVal)}`,
+          sourceSpan: span,
+        });
+        continue;
+      }
+
       // Check `status = open` / `status: "paid"` / `sets status to open` bound to route entity
       const implicitField =
         part.match(/^([A-Za-z][A-Za-z0-9_]*)\s*(=|!=|:)\s*["'`]?([A-Za-z0-9_-]+)["'`]?$/) ??
@@ -1110,6 +1143,7 @@ function parseRouteLine(
       routeKey,
       entityName,
       effectText: tail || undefined,
+      ...(Object.keys(attributes).length > 0 ? { attributes } : {}),
       assertions,
       sourceSpan: span,
     },
@@ -1383,11 +1417,14 @@ export async function analyzeLosslessInput(
   const assertions: ExtractedStateAssertion[] = [];
   const stateRules: ExtractedStateRuleSpec[] = [];
   const extractedHornRules: HornRule[] = [];
+  const unifiedLaws: import('./situationEngine').UnifiedHornLaw[] = [];
+  const unifiedProperties: Array<Omit<UnifiedPropertyAssertion, 'step' | 'proofHash'>> = [];
   const normalizedClausesForProse: string[] = [];
 
   let unitSeq = 1;
   let unmappedSeq = 1;
   let ruleSeq = 1;
+  let uLawSeq = 1;
 
   for (const block of blocks) {
     if (block.kind === 'CODE_FENCE') {
@@ -1706,6 +1743,24 @@ export async function analyzeLosslessInput(
       continue;
     }
 
+    const unifiedLaw = parseUnifiedHornLaw(lineTrim, {
+      id: `ULAW_${uLawSeq}`,
+      sourceSpan: wholeLineSpan,
+      corpus,
+    });
+    if (unifiedLaw) {
+      uLawSeq++;
+      unifiedLaws.push(unifiedLaw);
+      compiledUnits.push({
+        id: `CU-${unitSeq++}`,
+        kind: 'STATE_RULE_SPEC',
+        normalizedClause: lineTrim,
+        sourceSpan: wholeLineSpan,
+        ruleNotation: unifiedLaw.formalNotation,
+      });
+      continue;
+    }
+
     // Split prose line into clause spans (`.`, `؟`, `?`, `!`, `;`, `؛`, `۔`)
     const segments = splitProseLineWithSpans(lineBody, innerOffset, block.line);
     for (const seg of segments) {
@@ -1719,6 +1774,28 @@ export async function analyzeLosslessInput(
           normalizedClause: seg.text.replace(/[.]+$/, '').trim(),
           sourceSpan: seg.span,
           entityNames: [specAss.entity],
+        });
+        continue;
+      }
+
+      // Check property/capability assertions (`الزجاج قابل للكسر`, `Dry wood is flammable`, `mutates_state(POST /orders)`)
+      const propAss = parseArabicOrEnglishPropertyAssertion(seg.text, corpus);
+      if (
+        propAss &&
+        !(propAss.propKey in STATE_DIMENSION_CANON) &&
+        !isSituationStatement(seg.text)
+      ) {
+        unifiedProperties.push({
+          ...propAss,
+          premise: seg.text,
+          sourceSpan: seg.span,
+        });
+        compiledUnits.push({
+          id: `CU-${unitSeq++}`,
+          kind: 'ENTITY_STATE_ASSERTION',
+          normalizedClause: seg.text.replace(/[.]+$/, '').trim(),
+          sourceSpan: seg.span,
+          entityNames: [propAss.entityDisplay],
         });
         continue;
       }
@@ -1888,7 +1965,13 @@ export async function analyzeLosslessInput(
     }
   }
 
-  const hasSpecs = interfaces.length > 0 || routes.length > 0 || stateRules.length > 0 || assertions.length > 0;
+  const hasSpecs =
+    interfaces.length > 0 ||
+    routes.length > 0 ||
+    stateRules.length > 0 ||
+    assertions.length > 0 ||
+    unifiedLaws.length > 0 ||
+    unifiedProperties.length > 0;
   const wasPreprocessed =
     orthographyTransforms.length > 0 ||
     hasSpecs ||
@@ -1913,6 +1996,8 @@ export async function analyzeLosslessInput(
     entailedAssertions,
     stateRules,
     extractedHornRules: sealedHornRules,
+    unifiedLaws,
+    unifiedProperties,
     contradictions,
     wasPreprocessed,
     hasSpecs,
@@ -2127,6 +2212,44 @@ export function applySpecToSituationState(
     committedCount++;
   }
 
+  // Persist routeSpecs & unifiedLaws/unifiedProperties cleanly in nextState
+  const existingRoutes = liveState.routeSpecs ?? [];
+  const mergedRoutes = [...existingRoutes];
+  for (const r of res.routes) {
+    const idx = mergedRoutes.findIndex((er) => er.routeKey.toLowerCase() === r.routeKey.toLowerCase());
+    if (idx >= 0) mergedRoutes[idx] = r;
+    else mergedRoutes.push(r);
+  }
+
+  const existingULaws = liveState.unifiedLaws ?? [];
+  const mergedULaws = [...existingULaws];
+  for (const ul of res.unifiedLaws ?? []) {
+    const idx = mergedULaws.findIndex((el) => el.id === ul.id || el.formalNotation === ul.formalNotation);
+    if (idx >= 0) {
+      mergedULaws[idx] = { ...ul, version: mergedULaws[idx].version + 1, retracted: false, enabled: true };
+    } else {
+      mergedULaws.push(ul);
+    }
+  }
+
+  const existingProps = liveState.unifiedProperties ?? [];
+  const mergedProps = [...existingProps];
+  for (const up of res.unifiedProperties ?? []) {
+    stepCounter++;
+    if (!nextEntityDisplays[up.entityKey]) nextEntityDisplays[up.entityKey] = up.entityDisplay;
+    const record: UnifiedPropertyAssertion = {
+      ...up,
+      step: stepCounter,
+      proofHash: `prop-${up.entityKey}-${up.propKey}-${stepCounter}`,
+    };
+    const idx = mergedProps.findIndex(
+      (ep) => ep.entityKey === record.entityKey && ep.propKey === record.propKey
+    );
+    if (idx >= 0) mergedProps[idx] = record;
+    else mergedProps.push(record);
+    committedCount++;
+  }
+
   return {
     halted: false,
     contradictions: [],
@@ -2135,6 +2258,9 @@ export function applySpecToSituationState(
       stepCounter,
       entityDisplays: nextEntityDisplays,
       states: nextStates,
+      routeSpecs: mergedRoutes,
+      unifiedLaws: mergedULaws,
+      unifiedProperties: mergedProps,
     },
     committedCount,
   };

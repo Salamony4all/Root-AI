@@ -7,7 +7,7 @@ import {
 import { DEFAULT_LEXICON, LexiconCorpus } from './engine/lexicon';
 import { buildDictionaryEnrichedCorpus } from './engine/dictionary';
 import { validateAndImportBulkRootPack } from './engine/lexiconIndex';
-import { loadV6RomCorpus, selectTurnCorpus } from './engine/rollout';
+import { BULK_ROM_MIN_ROOTS, loadV6RomCorpus, selectTurnCorpus } from './engine/rollout';
 import { PipelineRunResult, ProofCache, runVerificationPipeline } from './engine/proof';
 import { VerifiedFact, VerifiedFactStore, WebSotProvenance } from './engine/factStore';
 import {
@@ -25,6 +25,7 @@ import {
   createInitialDiscourseState,
   DialogueMessage,
   DiscourseState,
+  getActiveUnifiedLaws,
   InstalledMarkdownSkill,
   ParagraphSentenceSummary,
   processDialogueTurn,
@@ -68,6 +69,7 @@ export default function App() {
 
   const [discourseState, setDiscourseState] = useState<DiscourseState>(createInitialDiscourseState);
   const [chatMessages, setChatMessages] = useState<DialogueMessage[]>([]);
+  const [jsonOutputMode, setJsonOutputMode] = useState<boolean>(false);
 
   const cacheRef = useRef<ProofCache>(new ProofCache());
   const factStoreRef = useRef<VerifiedFactStore>(new VerifiedFactStore());
@@ -100,6 +102,7 @@ export default function App() {
   const multiClauseMemoryRef = useRef<MultiClauseMemory>(multiClauseMemory);
   const discourseStateRef = useRef<DiscourseState>(discourseState);
   const chatMessagesRef = useRef<DialogueMessage[]>(chatMessages);
+  const jsonOutputModeRef = useRef<boolean>(jsonOutputMode);
   const codeArtifactsRef = useRef<SynthesizedCodeArtifact[]>([]);
   const neuralModelRef = useRef<RootGraphNeuralTransformer>(new RootGraphNeuralTransformer());
   const closureCounterRef = useRef<number>(0);
@@ -297,6 +300,10 @@ export default function App() {
   }, [chatMessages]);
 
   useEffect(() => {
+    jsonOutputModeRef.current = jsonOutputMode;
+  }, [jsonOutputMode]);
+
+  useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
 
@@ -398,7 +405,7 @@ export default function App() {
       }
     ) => {
       let turnCorpus = corpusRef.current;
-      if (turnCorpus.roots.length <= DEFAULT_LEXICON.roots.length) {
+      if (turnCorpus.roots.length < BULK_ROM_MIN_ROOTS) {
         const selected = await selectTurnCorpus(text, turnCorpus, () => loadRom(turnCorpus));
         if (selected.escalated) {
           turnCorpus = selected.corpus;
@@ -406,10 +413,10 @@ export default function App() {
           setCorpus(selected.corpus);
         }
       }
-            const outcome = await processDialogueTurn({
-              userInput: text,
-              state: discourseStateRef.current,
-              corpus: turnCorpus,
+      const outcome = await processDialogueTurn({
+        userInput: text,
+        state: discourseStateRef.current,
+        corpus: turnCorpus,
         proofCache: cacheRef.current,
         facts: factStoreRef.current.getAll(),
         rules: rulesRef.current,
@@ -420,6 +427,7 @@ export default function App() {
         neuralModel: neuralModelRef.current,
         recentMessages: chatMessagesRef.current,
         attachedFile,
+        jsonOutputMode: jsonOutputModeRef.current,
         onNeuralModelUpdated: (nextModel) => {
           neuralModelRef.current = nextModel;
         },
@@ -434,6 +442,10 @@ export default function App() {
             rulesRef.current = next;
             return next;
           });
+        },
+        onRulesUpdated: (nextRules) => {
+          rulesRef.current = nextRules;
+          setRules(nextRules);
         },
         onQuantStoreUpdated: (nextQuant) => {
           quantStoreRef.current = nextQuant;
@@ -586,6 +598,14 @@ export default function App() {
     setDrawerOpen(true);
   }, []);
 
+  const handleToggleJsonOutputMode = useCallback(() => {
+    setJsonOutputMode((prev) => {
+      const next = !prev;
+      jsonOutputModeRef.current = next;
+      return next;
+    });
+  }, []);
+
   const handleUploadSkillFilesInChat = useCallback(
     async (files: FileList | null) => {
       if (!files || files.length === 0) return;
@@ -648,6 +668,9 @@ export default function App() {
 
   const activeSkillCount = (discourseState.installedSkills ?? []).filter((s) => s.enabled).length;
 
+  const unifiedLaws = getActiveUnifiedLaws(discourseState.situationState, rules);
+  const ruleDependencyGraph = discourseState.situationState?.ruleDependencyGraph ?? {};
+
   return (
     <div
       id="top"
@@ -668,6 +691,8 @@ export default function App() {
           messages={chatMessages}
           discourseState={discourseState}
           factCount={facts.length}
+          jsonOutputMode={jsonOutputMode}
+          onToggleJsonOutputMode={handleToggleJsonOutputMode}
           onSendTurn={async (t) => {
             await handleSendChatTurn(t);
           }}
@@ -690,6 +715,11 @@ export default function App() {
         onUpdateInstalledSkills={handleUpdateInstalledSkills}
         facts={facts}
         rules={rules}
+        unifiedLaws={unifiedLaws}
+        ruleDependencyGraph={ruleDependencyGraph}
+        onReviseRule={(ruleId, action) =>
+          void handleSendChatTurn(`/rule ${action.toLowerCase()} ${ruleId}`)
+        }
         closure={closure}
         quantStore={quantStore}
         multiClauseMemory={multiClauseMemory}

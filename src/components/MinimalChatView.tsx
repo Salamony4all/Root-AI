@@ -1,10 +1,11 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Check, ChevronRight, Copy, CornerDownRight, FileUp } from 'lucide-react';
+import { ArrowUp, Braces, Check, ChevronRight, Copy, CornerDownRight, FileUp } from 'lucide-react';
 import { DialogueMessage, DiscourseState } from '../engine/dialogue';
 import type { DrawerSection } from './MinimalHeader';
 import { ThinkingTraceDisclosure } from './ThinkingTraceDisclosure';
 import { CraftArtifactCard } from './CraftArtifactCard';
 import { CraftPlanReportCard } from './CraftPlanReportCard';
+import { JsonAgentCard } from './JsonAgentCard';
 import {
   AbductiveHypothesesCard,
   isolateLatinInRtl,
@@ -17,9 +18,36 @@ interface MinimalChatViewProps {
   messages: DialogueMessage[];
   discourseState: DiscourseState;
   factCount: number;
+  jsonOutputMode?: boolean;
+  onToggleJsonOutputMode?: () => void;
   onSendTurn: (text: string) => Promise<void>;
   onUploadSkillFiles: (files: FileList | null) => Promise<void>;
   onOpenDrawer: (section?: DrawerSection) => void;
+}
+
+const INLINE_ARABIC_ROOT_RE = /(\(?[\u0600-\u06FF\u064B-\u0652]{1,4}(?:-[\u0600-\u06FF\u064B-\u0652]{1,4}){1,4}\)?)/g;
+
+export function renderTextWithUnbrokenRoots(text: string, rtlContext: boolean) {
+  const parts = text.split(INLINE_ARABIC_ROOT_RE);
+  return parts.map((part, idx) => {
+    if (part && /[\u0600-\u06FF]-[\u0600-\u06FF]/.test(part)) {
+      return (
+        <span
+          key={`root-${idx}`}
+          dir="rtl"
+          lang="ar"
+          className="inline-block whitespace-nowrap font-arabic"
+        >
+          {part}
+        </span>
+      );
+    }
+    return rtlContext ? (
+      <span key={`seg-${idx}`}>{isolateLatinInRtl(part)}</span>
+    ) : (
+      <span key={`seg-${idx}`}>{part}</span>
+    );
+  });
 }
 
 interface CapabilityCardItem {
@@ -79,6 +107,8 @@ export function MinimalChatView({
   messages,
   discourseState,
   factCount,
+  jsonOutputMode = false,
+  onToggleJsonOutputMode,
   onSendTurn,
   onUploadSkillFiles,
   onOpenDrawer,
@@ -87,6 +117,7 @@ export function MinimalChatView({
   const [sending, setSending] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [expandedArtifacts, setExpandedArtifacts] = useState<Record<string, boolean>>({});
+  const [expandedJsonMsgs, setExpandedJsonMsgs] = useState<Record<string, boolean>>({});
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -114,6 +145,16 @@ export function MinimalChatView({
 
   const quickChips: StarterChipItem[] = useMemo(
     () => [
+      {
+        id: 'starter-json-calc-morph',
+        label: '/json 18 * 24 + ك-ت-ب',
+        prompt: '/json Calculate 18 * 24 and conjugate root ك-ت-ب',
+      },
+      {
+        id: 'starter-json-clause',
+        label: '/json clause ع-ل-م',
+        prompt: '/json Generate Arabic clause with root ع-ل-م in past for خَالِد about دَرْس in مَسْقَط',
+      },
       {
         id: 'starter-arabic-kana',
         label: 'كَانَ الطَّالِبُ مُجْتَهِدًا',
@@ -188,75 +229,123 @@ export function MinimalChatView({
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto flex min-h-full max-w-4xl flex-col px-4 py-6 sm:px-6 sm:py-8">
           {messages.length === 0 ? (
-            <div className="my-auto py-4 sm:py-8">
-              <div className="mx-auto max-w-2xl text-center">
-                <div
-                  dir="rtl"
-                  lang="ar"
-                  className="font-arabic text-4xl font-bold text-slate-900 sm:text-5xl dark:text-slate-50"
-                >
-                  مِيزَان
-                </div>
-                <h1 className="mt-3 [text-wrap:balance] text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl dark:text-slate-100">
-                  Deterministic Arabic-Core Reasoning
-                </h1>
-                <p className="mx-auto mt-2.5 max-w-xl text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                  Verify syntax, compile skill-grounded code, run CPU Root-Graph Neural passes,
-                  and seal every answer with Horn-clause Datalog and SHA-256 proofs.
-                </p>
-              </div>
-
-              {/* Architectural 4-Pillar Capability Matrix */}
-              <div className="mx-auto mt-7 grid max-w-3xl grid-cols-1 gap-3 sm:grid-cols-2">
-                {CAPABILITY_CARDS.map((card) => (
-                  <button
-                    key={card.id}
-                    type="button"
-                    disabled={sending}
-                    onClick={() => void submitPrompt(card.prompt)}
-                    className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-4 text-left transition-colors hover:border-slate-300 hover:bg-slate-50/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700 dark:hover:bg-slate-900"
+            <div className="flex flex-1 flex-col">
+              <div className="min-h-2 flex-1" aria-hidden="true" />
+              <div className="py-2 sm:py-4">
+                <div className="mx-auto max-w-2xl text-center">
+                  <div
+                    dir="rtl"
+                    lang="ar"
+                    className="font-arabic text-3xl font-bold text-slate-900 sm:text-4xl dark:text-slate-50"
                   >
+                    مِيزَان
+                  </div>
+                  <h1 className="mt-2 [text-wrap:balance] text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl dark:text-slate-100">
+                    Deterministic Arabic-Core Reasoning
+                  </h1>
+                  <p className="mx-auto mt-2 max-w-xl text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                    Verify syntax, compile skill-grounded code, run CPU Root-Graph Neural passes,
+                    and seal every answer with Horn-clause Datalog and SHA-256 proofs.
+                  </p>
+                </div>
+
+                {/* E2E Zero-LLM JSON Tool Calling Spotlight */}
+                <div className="mx-auto mt-4 max-w-3xl rounded-xl border border-emerald-200/80 bg-emerald-50/45 p-3.5 dark:border-emerald-900/60 dark:bg-emerald-950/20">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                        {card.domain}
+                      <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                        <Braces className="h-3.5 w-3.5 shrink-0" />
+                        <span>Unified Arabic Algebra · Structured JSON Output &amp; Tool Calling</span>
                       </div>
-                      <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        {card.title}
-                      </div>
-                      <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                        {card.description}
+                      <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                        One core pipeline — project any response or custom{' '}
+                        <code className="font-mono text-[11px]">schema &#123;...&#125;</code> into{' '}
+                        <code className="font-mono text-[11px]">tool_calls</code>,{' '}
+                        <code className="font-mono text-[11px]">structured_output</code>, and FST Arabic synthesis.
                       </p>
                     </div>
-                    <div
-                      dir={card.isArabic ? 'rtl' : 'ltr'}
-                      lang={card.isArabic ? 'ar' : undefined}
-                      className={`mt-3 truncate border-t border-slate-100 pt-2 text-slate-700 transition-colors group-hover:text-slate-950 dark:border-slate-800/80 dark:text-slate-300 dark:group-hover:text-white ${
-                        card.isArabic ? 'font-arabic text-base' : 'font-mono text-[11px]'
-                      }`}
+                  </div>
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={() =>
+                        void submitPrompt('/json Calculate 18 * 24 and conjugate root ك-ت-ب')
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300/80 bg-white px-3 py-1.5 font-mono text-[11px] font-medium text-emerald-900 transition-colors hover:bg-emerald-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-200 dark:hover:bg-slate-800"
                     >
-                      {card.previewLabel}
-                    </div>
-                  </button>
-                ))}
+                      <CornerDownRight className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span>Multi-tool: 18 * 24 + ك-ت-ب</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={() =>
+                        void submitPrompt(
+                          '/json Generate Arabic clause with root ع-ل-م in past for خَالِد about دَرْس in مَسْقَط'
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-[11px] font-medium text-slate-800 transition-colors hover:border-emerald-300 hover:bg-emerald-50/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-emerald-700 dark:hover:bg-slate-800"
+                    >
+                      <CornerDownRight className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span>Clause algebra: ع-ل-م + خَالِد + مَسْقَط</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Architectural 4-Pillar Capability Matrix */}
+                <div className="mx-auto mt-3.5 grid max-w-3xl grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {CAPABILITY_CARDS.map((card) => (
+                    <button
+                      key={card.id}
+                      type="button"
+                      disabled={sending}
+                      onClick={() => void submitPrompt(card.prompt)}
+                      className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 text-left transition-colors hover:border-slate-300 hover:bg-slate-50/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700 dark:hover:bg-slate-900"
+                    >
+                      <div>
+                        <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                          {card.domain}
+                        </div>
+                        <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {card.title}
+                        </div>
+                        <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                          {card.description}
+                        </p>
+                      </div>
+                      <div
+                        dir={card.isArabic ? 'rtl' : 'ltr'}
+                        lang={card.isArabic ? 'ar' : undefined}
+                        className={`mt-2.5 truncate border-t border-slate-100 pt-2 text-slate-700 transition-colors group-hover:text-slate-950 dark:border-slate-800/80 dark:text-slate-300 dark:group-hover:text-white ${
+                          card.isArabic ? 'font-arabic text-base' : 'font-mono text-[11px]'
+                        }`}
+                      >
+                        {card.previewLabel}
+                      </div>
+                    </button>
+                  ))}
+                </div>
               </div>
+              <div className="min-h-2 flex-1" aria-hidden="true" />
             </div>
           ) : (
             <div className="mx-auto w-full max-w-3xl space-y-6 pb-4">
               {messages.map((msg) => {
                 if (msg.role === 'user') {
-                  const isAr = /[\u0600-\u06FF]/.test(msg.text);
+                  const isAr = isPrimarilyArabic(msg.text);
                   return (
                     <div key={msg.id} className="flex justify-end">
                       <div
-                        dir={isAr ? 'rtl' : 'ltr'}
+                        dir={resolveTextDirection(msg.text)}
                         lang={isAr ? 'ar' : undefined}
-                        className={`max-w-[85%] rounded-2xl bg-slate-900 px-4 py-2.5 text-white dark:bg-slate-100 dark:text-slate-950 ${
+                        className={`max-w-[85%] break-words [overflow-wrap:anywhere] rounded-2xl bg-slate-900 px-4 py-2.5 text-white dark:bg-slate-100 dark:text-slate-950 ${
                           isAr
                             ? 'font-arabic text-xl leading-relaxed'
                             : 'text-[15px] leading-relaxed'
                         }`}
                       >
-                        {msg.text}
+                        {isAr ? isolateLatinInRtl(msg.text) : msg.text}
                       </div>
                     </div>
                   );
@@ -293,134 +382,151 @@ export function MinimalChatView({
                     msg.abductiveHypotheses.every((h) => pendingHypHashes.has(h.proposalHash))
                 );
 
+                const showImmediateJsonCard = Boolean(msg.jsonAgentEnvelope && msg.showJsonOutput);
+                const showExpandedJsonCard = Boolean(
+                  msg.jsonAgentEnvelope && !msg.showJsonOutput && expandedJsonMsgs[msg.id]
+                );
+                const suppressFragmentArHeader =
+                  msg.structuredArtifact?.language === 'EN' &&
+                  msg.structuredArtifact.kind === 'KNOWLEDGE_GROWTH';
+
                 return (
                   <div key={msg.id} className="flex justify-start">
                     <div className="w-full min-w-0">
                       {msg.thinkingTrace && <ThinkingTraceDisclosure trace={msg.thinkingTrace} />}
 
                       <div className="min-w-0 space-y-2.5 text-[15px] leading-relaxed text-slate-800 dark:text-slate-200">
-                        {msg.arabicText && !isRedundantArabicHeader && !isParagraphBody && (() => {
-                          const headerIsAr = isPrimarilyArabic(msg.arabicText);
-                          return (
-                            <div
-                              dir={resolveTextDirection(msg.arabicText)}
-                              lang={headerIsAr ? 'ar' : undefined}
-                              className={
-                                headerIsAr
-                                  ? 'font-arabic text-right text-2xl leading-relaxed text-slate-900 dark:text-slate-50'
-                                  : msg.status === 'HALTED'
-                                    ? 'text-left font-mono text-sm leading-relaxed text-rose-700 dark:text-rose-400'
-                                    : 'text-left text-base font-medium leading-relaxed text-slate-900 dark:text-slate-100'
-                              }
-                            >
-                              {headerIsAr ? isolateLatinInRtl(msg.arabicText) : msg.arabicText}
-                            </div>
-                          );
-                        })()}
+                        {showImmediateJsonCard && msg.jsonAgentEnvelope && (
+                          <JsonAgentCard envelope={msg.jsonAgentEnvelope} />
+                        )}
 
-                        {isParagraphBody && msg.pragmaticSummaryAr && (
+                        {!showImmediateJsonCard &&
+                          !suppressFragmentArHeader &&
+                          msg.arabicText &&
+                          !isRedundantArabicHeader &&
+                          !isParagraphBody && (() => {
+                            const headerIsAr = isPrimarilyArabic(msg.arabicText);
+                            return (
+                              <div
+                                dir={resolveTextDirection(msg.arabicText)}
+                                lang={headerIsAr ? 'ar' : undefined}
+                                className={
+                                  headerIsAr
+                                    ? 'font-arabic text-right text-2xl leading-relaxed text-slate-900 dark:text-slate-50'
+                                    : msg.status === 'HALTED'
+                                      ? 'text-left font-mono text-sm leading-relaxed text-rose-700 dark:text-rose-400'
+                                      : 'text-left text-base font-medium leading-relaxed text-slate-900 dark:text-slate-100'
+                                }
+                              >
+                                {renderTextWithUnbrokenRoots(msg.arabicText, headerIsAr)}
+                              </div>
+                            );
+                          })()}
+
+                        {!showImmediateJsonCard && isParagraphBody && msg.pragmaticSummaryAr && (
                           <div
                             dir="rtl"
                             lang="ar"
                             className="rounded-xl border border-slate-200 bg-white px-4 py-3 font-arabic text-right text-xl leading-relaxed text-slate-900 shadow-xs dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-50"
                           >
-                            {isolateLatinInRtl(msg.pragmaticSummaryAr)}
+                            {renderTextWithUnbrokenRoots(msg.pragmaticSummaryAr, true)}
                           </div>
                         )}
 
-                        {bodyLines.length > 1 ? (
-                          <div className="space-y-1.5">
-                            {bodyLines.map((line, lineIdx) => {
-                              const clauseMatch = line.match(
-                                /^(\d+\.\s*)\[(VERIFIED|HALTED|DEDUCED)\]\s*(.+)$/
-                              );
-                              if (clauseMatch) {
-                                const [, idxPrefix, clauseStatus, clauseBody] = clauseMatch;
-                                const clauseIsAr = isPrimarilyArabic(clauseBody);
-                                const isClauseHalted = clauseStatus === 'HALTED';
-                                return (
-                                  <div
-                                    key={`${msg.id}-line-${lineIdx}`}
-                                    className="flex flex-col gap-1 rounded-lg border border-slate-200/75 bg-slate-50/70 px-3 py-2 dark:border-slate-800/80 dark:bg-slate-900/45"
-                                  >
-                                    <div className="flex items-center gap-2 font-mono text-[11px]">
-                                      <span className="text-slate-400 dark:text-slate-500">
-                                        {idxPrefix.trim()}
-                                      </span>
-                                      <span
-                                        className={`rounded px-1.5 py-0.5 font-semibold ${
+                        {!showImmediateJsonCard &&
+                          (bodyLines.length > 1 ? (
+                            <div className="space-y-1.5">
+                              {bodyLines.map((line, lineIdx) => {
+                                const clauseMatch = line.match(
+                                  /^(\d+\.\s*)\[(VERIFIED|HALTED|DEDUCED)\]\s*(.+)$/
+                                );
+                                if (clauseMatch) {
+                                  const [, idxPrefix, clauseStatus, clauseBody] = clauseMatch;
+                                  const clauseIsAr = isPrimarilyArabic(clauseBody);
+                                  const isClauseHalted = clauseStatus === 'HALTED';
+                                  return (
+                                    <div
+                                      key={`${msg.id}-line-${lineIdx}`}
+                                      className="flex flex-col gap-1 rounded-lg border border-slate-200/75 bg-slate-50/70 px-3 py-2 dark:border-slate-800/80 dark:bg-slate-900/45"
+                                    >
+                                      <div className="flex items-center gap-2 font-mono text-[11px]">
+                                        <span className="text-slate-400 dark:text-slate-500">
+                                          {idxPrefix.trim()}
+                                        </span>
+                                        <span
+                                          className={`rounded px-1.5 py-0.5 font-semibold ${
+                                            isClauseHalted
+                                              ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                          }`}
+                                        >
+                                          {clauseStatus}
+                                        </span>
+                                      </div>
+                                      <div
+                                        dir={resolveTextDirection(clauseBody)}
+                                        lang={clauseIsAr ? 'ar' : undefined}
+                                        className={`${
+                                          clauseIsAr
+                                            ? 'font-arabic text-right text-lg leading-relaxed'
+                                            : 'text-left text-sm leading-relaxed'
+                                        } ${
                                           isClauseHalted
-                                            ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                                            : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                            ? 'text-rose-700 dark:text-rose-400'
+                                            : 'text-slate-800 dark:text-slate-200'
                                         }`}
                                       >
-                                        {clauseStatus}
-                                      </span>
+                                        {renderTextWithUnbrokenRoots(clauseBody, clauseIsAr)}
+                                      </div>
                                     </div>
-                                    <div
-                                      dir={resolveTextDirection(clauseBody)}
-                                      lang={clauseIsAr ? 'ar' : undefined}
-                                      className={`${
-                                        clauseIsAr
-                                          ? 'font-arabic text-right text-lg leading-relaxed'
-                                          : 'text-left text-sm leading-relaxed'
-                                      } ${
-                                        isClauseHalted
-                                          ? 'text-rose-700 dark:text-rose-400'
-                                          : 'text-slate-800 dark:text-slate-200'
-                                      }`}
-                                    >
-                                      {clauseIsAr ? isolateLatinInRtl(clauseBody) : clauseBody}
-                                    </div>
-                                  </div>
-                                );
-                              }
+                                  );
+                                }
 
-                              const lineIsAr = isPrimarilyArabic(line);
+                                const lineIsAr = isPrimarilyArabic(line);
+                                return (
+                                  <p
+                                    key={`${msg.id}-line-${lineIdx}`}
+                                    dir={resolveTextDirection(line)}
+                                    lang={lineIsAr ? 'ar' : undefined}
+                                    className={`${
+                                      lineIsAr
+                                        ? 'font-arabic text-right text-lg leading-relaxed'
+                                        : 'text-left text-sm leading-relaxed'
+                                    } ${
+                                      msg.status === 'HALTED' && lineIdx === 0 && !isParagraphBody
+                                        ? 'text-rose-700 dark:text-rose-400'
+                                        : msg.status === 'HALTED' && !isParagraphBody
+                                          ? 'text-rose-700/95 dark:text-rose-300'
+                                          : 'text-slate-700 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {renderTextWithUnbrokenRoots(line, lineIsAr)}
+                                  </p>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            (() => {
+                              const singleIsAr = isPrimarilyArabic(msg.text);
                               return (
                                 <p
-                                  key={`${msg.id}-line-${lineIdx}`}
-                                  dir={resolveTextDirection(line)}
-                                  lang={lineIsAr ? 'ar' : undefined}
-                                  className={`${
-                                    lineIsAr
-                                      ? 'font-arabic text-right text-lg leading-relaxed'
-                                      : 'text-left text-sm leading-relaxed'
+                                  dir={resolveTextDirection(msg.text)}
+                                  lang={singleIsAr ? 'ar' : undefined}
+                                  className={`whitespace-pre-line ${
+                                    singleIsAr
+                                      ? 'font-arabic text-right text-xl leading-relaxed'
+                                      : 'text-left'
                                   } ${
-                                    msg.status === 'HALTED' && lineIdx === 0 && !isParagraphBody
+                                    msg.status === 'HALTED'
                                       ? 'text-rose-700 dark:text-rose-400'
-                                      : msg.status === 'HALTED' && !isParagraphBody
-                                        ? 'text-rose-700/95 dark:text-rose-300'
-                                        : 'text-slate-700 dark:text-slate-300'
+                                      : 'text-slate-800 dark:text-slate-200'
                                   }`}
                                 >
-                                  {lineIsAr ? isolateLatinInRtl(line) : line}
+                                  {renderTextWithUnbrokenRoots(msg.text, singleIsAr)}
                                 </p>
                               );
-                            })}
-                          </div>
-                        ) : (
-                          (() => {
-                            const singleIsAr = isPrimarilyArabic(msg.text);
-                            return (
-                              <p
-                                dir={resolveTextDirection(msg.text)}
-                                lang={singleIsAr ? 'ar' : undefined}
-                                className={`whitespace-pre-line ${
-                                  singleIsAr
-                                    ? 'font-arabic text-right text-xl leading-relaxed'
-                                    : 'text-left'
-                                } ${
-                                  msg.status === 'HALTED'
-                                    ? 'text-rose-700 dark:text-rose-400'
-                                    : 'text-slate-800 dark:text-slate-200'
-                                }`}
-                              >
-                                {singleIsAr ? isolateLatinInRtl(msg.text) : msg.text}
-                              </p>
-                            );
-                          })()
-                        )}
+                            })()
+                          ))}
 
                         {msg.abductiveHypotheses && msg.abductiveHypotheses.length > 0 && (
                           <AbductiveHypothesesCard
@@ -435,6 +541,18 @@ export function MinimalChatView({
                           <UnmappedSpansDisclosure
                             unmappedSpans={msg.unmappedSpans}
                             summary={msg.losslessSummary}
+                            activeUnmappedSpans={discourseState.activeUnmappedSpans}
+                            autoExpand={
+                              Boolean(discourseState.pendingBlockedExecution) &&
+                              msg.status === 'HALTED'
+                            }
+                            sending={sending}
+                            onDismissSpan={(entry) =>
+                              void submitPrompt(`/residue dismiss ${entry.id}`)
+                            }
+                            onPromoteSpan={(entry) =>
+                              void submitPrompt(`/residue promote ${entry.id}`)
+                            }
                           />
                         )}
 
@@ -502,23 +620,39 @@ export function MinimalChatView({
                                         isOpen ? 'rotate-90' : ''
                                       }`}
                                     />
-                                    <span>
-                                      Grounded Root Map ·{' '}
+                                      <span className="flex flex-wrap items-center gap-1">
+                                        <span>Grounded Root Map ·</span>
+                                        {msg.structuredArtifact.activeRoots
+                                          .slice(0, 4)
+                                          .map((r) => (
+                                            <span
+                                              key={r}
+                                              dir="rtl"
+                                              lang="ar"
+                                              className="inline-block whitespace-nowrap font-arabic"
+                                            >
+                                              ({r})
+                                            </span>
+                                          ))}
+                                      </span>
+                                    </button>
+                                  ) : (
+                                    <span className="flex flex-wrap items-center gap-1">
+                                      <span>{msg.structuredArtifact.kind.replace(/_/g, ' ')} ·</span>
                                       {msg.structuredArtifact.activeRoots
                                         .slice(0, 4)
-                                        .map((r) => `(${r})`)
-                                        .join(' ')}
+                                        .map((r) => (
+                                          <span
+                                            key={r}
+                                            dir="rtl"
+                                            lang="ar"
+                                            className="inline-block whitespace-nowrap font-arabic"
+                                          >
+                                            ({r})
+                                          </span>
+                                        ))}
                                     </span>
-                                  </button>
-                                ) : (
-                                  <span>
-                                    {msg.structuredArtifact.kind.replace(/_/g, ' ')} ·{' '}
-                                    {msg.structuredArtifact.activeRoots
-                                      .slice(0, 4)
-                                      .map((r) => `(${r})`)
-                                      .join(' ')}
-                                  </span>
-                                )}
+                                  )}
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -644,6 +778,27 @@ export function MinimalChatView({
                             ))}
                           </div>
                         )}
+                        {msg.jsonAgentEnvelope && !msg.showJsonOutput && (
+                          <div className="space-y-2 pt-0.5">
+                            <button
+                              type="button"
+                              aria-expanded={showExpandedJsonCard}
+                              onClick={() =>
+                                setExpandedJsonMsgs((prev) => ({
+                                  ...prev,
+                                  [msg.id]: !prev[msg.id],
+                                }))
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-[11px] font-medium text-slate-600 transition-colors hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-emerald-700 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-200"
+                            >
+                              <Braces className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                              <span>{showExpandedJsonCard ? 'Hide JSON' : 'View JSON'}</span>
+                            </button>
+                            {showExpandedJsonCard && (
+                              <JsonAgentCard envelope={msg.jsonAgentEnvelope} />
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -697,9 +852,11 @@ export function MinimalChatView({
               placeholder={
                 discourseState.mode === 'AWAITING_FACT' && discourseState.pendingClarification
                   ? `Reply to clarify (e.g. "In Muscat")…`
-                  : discourseState.connectedGithub?.activeRepo
-                    ? `Connected to ${discourseState.connectedGithub.activeRepo.fullName} — type "inspect <repo>", "/github-audit <file>", or /craft…`
-                    : 'Ask a question, attach media/PDF/code, paste a GitHub URL, or type /craft, /exec, /github…'
+                  : jsonOutputMode
+                    ? 'JSON Output active — ask any question, use /json tools, or prefix schema { field1, field2 }…'
+                    : discourseState.connectedGithub?.activeRepo
+                      ? `Connected to ${discourseState.connectedGithub.activeRepo.fullName} — type "inspect <repo>", "/github-audit <file>", or /craft…`
+                      : 'Ask a question, use /json or schema { ... }, attach media/PDF/code, or type /craft, /exec…'
               }
               aria-label="Message Mīzān"
               className={`max-h-36 min-h-[2.75rem] w-full resize-none bg-transparent px-2.5 py-1.5 text-sm leading-snug text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500 ${
@@ -708,7 +865,7 @@ export function MinimalChatView({
             />
 
             <div className="mt-1 flex items-center justify-between gap-2 border-t border-slate-100 px-1.5 pt-2 dark:border-slate-800/80">
-              <div className="flex min-w-0 items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+              <div className="flex min-w-0 items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100">
                   <FileUp className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                   <span>Attach Media / Skill</span>
@@ -722,6 +879,22 @@ export function MinimalChatView({
                     }}
                   />
                 </label>
+
+                {onToggleJsonOutputMode && (
+                  <button
+                    type="button"
+                    aria-pressed={jsonOutputMode}
+                    onClick={onToggleJsonOutputMode}
+                    className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2 py-1 font-mono text-[11px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                      jsonOutputMode
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                        : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Braces className="h-3.5 w-3.5 shrink-0" />
+                    <span>JSON Output</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
