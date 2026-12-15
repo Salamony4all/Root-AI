@@ -91,9 +91,13 @@ function stripArabicTanwinAlif(raw: string): string {
     });
 }
 
+function hasArabicScript(text: string): boolean {
+  return /[\u0600-\u06FF]/.test(text);
+}
+
 function makeArabicDefinite(bare: string): string {
   const cleaned = stripDiacritics(bare).trim();
-  if (!cleaned || !/[\u0600-\u06FF]/.test(cleaned)) return bare.trim();
+  if (!cleaned || !hasArabicScript(cleaned)) return bare.trim();
   if (cleaned.startsWith('ال')) return bare.trim();
   return `ال${bare.trim()}`;
 }
@@ -162,6 +166,12 @@ function normalizeArabicSingularStem(bareNoAl: string): string {
   if (s.length === 6 && s[2] === 'ا' && (s.endsWith('ة') || s.endsWith('ه'))) {
     return `${s[0]}${s[1]}${s[3]}${s[4]}`;
   }
+  // Broken plural فُعُول (`طيور` -> `طائر`, `نجوم` -> `نجم`, `قلوب` -> `قلب`, `بيوت` -> `بيت`)
+  if (s.length === 4 && s[2] === 'و') {
+    if (s === 'طيور') return 'طائر';
+    if (s[1] === 'ي') return `${s[0]}ي${s[3]}`;
+    return `${s[0]}${s[1]}${s[3]}`;
+  }
   return s;
 }
 
@@ -214,14 +224,14 @@ export function resolveCanonicalConcept(
   options?: { forcePluralClass?: boolean }
 ): ResolvedCanonicalConcept {
   const cleaned = cleanPhrase(rawPhrase);
-  const isAr = /[\u0600-\u06FF]/.test(cleaned);
+  const isAr = hasArabicScript(cleaned);
   const stripped = isAr ? stripArabicTanwinAlif(cleaned) : cleaned.replace(EN_ARTICLE_RE, '').trim();
   const singularForm = isAr
     ? normalizeArabicSingularStem(stripArabicDefinite(stripped))
     : normalizeEnglishSingular(stripped, options?.forcePluralClass);
 
-  // Canonical key uses singular form so `metals` ≡ `metal`, `معادن` ≡ `معدن`, `فانون` ≡ `فان`, `زواحف` ≡ `زاحف`
-  const key = canonicalizeEntityKey(singularForm) || canonicalizeEntityKey(stripped);
+  // Canonical key uses singular form so `metals` ≡ `metal`, `معادن` ≡ `معدن`, `طيور` ≡ `طائر`
+  let key = canonicalizeEntityKey(singularForm) || canonicalizeEntityKey(stripped);
 
   const dictHit = runDictionaryLookup(stripped, corpus, ontology);
   const singularLookup =
@@ -229,6 +239,24 @@ export function resolveCanonicalConcept(
       ? runDictionaryLookup(singularForm, corpus, ontology)
       : dictHit;
   const hit = dictHit.found ? dictHit : singularLookup;
+
+  // Cross-lingual key unification: if English noun resolved via dictionary to a grounded Arabic
+  // noun whose stem wasn't yet in Rosetta, unify on the Arabic canonical stem so EN and AR share 1 key!
+  // Never collapse English state adjectives ("open", "closed") onto verbs ("فَتَحَ").
+  if (
+    !isAr &&
+    hit.found &&
+    hit.arabicVocalized &&
+    hit.pos !== 'V' &&
+    !SITUATION_STATE_ADJS.has(singularForm.toLowerCase()) &&
+    !hasArabicScript(key)
+  ) {
+    const arFromDict = stripArabicDefinite(stripDiacritics(hit.arabicVocalized).replace(/[\u064B-\u0650]/g, ''));
+    const arUnifiedKey = canonicalizeEntityKey(normalizeArabicSingularStem(arFromDict));
+    if (arUnifiedKey) {
+      key = arUnifiedKey;
+    }
+  }
 
   const existingInState = Boolean(
     state?.entityDisplays?.[key] ||
@@ -262,11 +290,11 @@ export function resolveCanonicalConcept(
     arBare = stripArabicDefinite(stripped);
   } else if (hit.found && hit.arabicVocalized) {
     arBare = stripArabicDefinite(stripDiacritics(hit.arabicVocalized).replace(/[\u064B-\u0650]/g, ''));
-  } else if (regEntry && /[\u0600-\u06FF]/.test(regEntry.arabicSurface)) {
+  } else if (regEntry && hasArabicScript(regEntry.arabicSurface)) {
     arBare = stripArabicDefinite(stripDiacritics(regEntry.arabicSurface));
   } else {
     const rosettaAr = toArabicEntitySurface(stripped, state?.entityDisplays);
-    if (/[\u0600-\u06FF]/.test(rosettaAr)) {
+    if (hasArabicScript(rosettaAr)) {
       arBare = stripArabicDefinite(rosettaAr);
     } else {
       arBare = singularForm;
@@ -274,7 +302,7 @@ export function resolveCanonicalConcept(
   }
   // Classical Arabic grammar: proper nouns (أعلام) are intrinsically definite (معرفة بذاتها) and do not take الـ
   const arDefinite =
-    /[\u0600-\u06FF]/.test(arBare) && !isIntrinsicProperNoun ? makeArabicDefinite(arBare) : arBare;
+    hasArabicScript(arBare) && !isIntrinsicProperNoun ? makeArabicDefinite(arBare) : arBare;
 
   // Resolve English surface
   let enBare = '';
@@ -292,23 +320,22 @@ export function resolveCanonicalConcept(
   // Prefer natural English display without forcing "the " on mass/abstract nouns
   const enDisplay = enBare;
 
-  // Derive authentic Classical Arabic root
+  // Derive authentic Classical Arabic root ONLY when Arabic surface is grounded
   let root = hit.root ?? regEntry?.root ?? '';
-  if (!root) {
-    const derived = deriveTriliteralRootFromArabicSurface(
-      /[\u0600-\u06FF]/.test(arBare) ? arBare : stripped,
-      corpus
-    );
-    root = derived.root;
+  if (!root && hasArabicScript(arBare)) {
+    const derived = deriveTriliteralRootFromArabicSurface(arBare, corpus);
+    if (derived.method !== 'UNGROUNDED') {
+      root = derived.root;
+    }
   }
 
-  const profile = inferCanonicalEntityProfile(/[\u0600-\u06FF]/.test(arDefinite) ? arDefinite : stripped);
+  const profile = inferCanonicalEntityProfile(hasArabicScript(arDefinite) ? arDefinite : stripped);
   const grounded =
     hit.found ||
     Boolean(regEntry) ||
     existingInState ||
     inCorpus ||
-    (/[\u0600-\u06FF]/.test(arDefinite) && !isAr);
+    (hasArabicScript(arDefinite) && !isAr);
 
   return {
     key: key || basicNormalizeStem(stripped),
@@ -350,7 +377,7 @@ function resolveCanonicalRelation(
   }
   if (kind === 'IN_STATE') {
     const cleanedState = cleanPhrase(rawRelation).toLowerCase();
-    const isArSt = /[\u0600-\u06FF]/.test(cleanedState);
+    const isArSt = hasArabicScript(cleanedState);
     if (
       cleanedState === 'in' ||
       cleanedState === 'at' ||
@@ -381,7 +408,7 @@ function resolveCanonicalRelation(
   }
 
   const cleaned = cleanPhrase(rawRelation);
-  const isAr = /[\u0600-\u06FF]/.test(cleaned);
+  const isAr = hasArabicScript(cleaned);
   // Normalize English verb to base lemma (`warms` -> `warm`, `conducts` -> `conduct`, `flies` -> `fly`)
   // and Arabic imperfect verb prefix (`توصل` <-> `يوصل`) so singular & plural rules match identically!
   const lookupSurface =
@@ -405,45 +432,67 @@ function resolveCanonicalRelation(
         : hit;
   const matched = hit.found ? hit : fallbackHit;
 
-  const arSurface = isAr
+  const provisionalArSurface = isAr
     ? stripDiacritics(stripArabicTanwinAlif(cleaned))
     : matched.found && matched.arabicVocalized
       ? stripDiacritics(matched.arabicVocalized).replace(/[\u064B-\u0650]/g, '')
       : lookupSurface;
 
+  const derivedRoot =
+    matched.root ??
+    (hasArabicScript(provisionalArSurface)
+      ? deriveTriliteralRootFromArabicSurface(provisionalArSurface, corpus).root
+      : '');
+
+  // When an Arabic imperfect or hollow verb surface (e.g. `تطير`, `يذوب`, `يعيش`) isn't stored
+  // verbatim as a headword, resolve its derived triliteral root (`ط-ي-ر`, `ذ-و-ب`, `ع-ي-ش`)
+  // against the bilingual dictionary and corpus.roots so AR rules (`كل الطيور تطير`) unify with EN queries (`Does an eagle fly?`).
+  const rootFallbackHit =
+    !matched.found && isAr && derivedRoot && derivedRoot.includes('-')
+      ? runDictionaryLookup(derivedRoot, corpus, ontology)
+      : matched;
+  const corpusRootEntry =
+    !matched.found && !rootFallbackHit.found && isAr && derivedRoot && derivedRoot.includes('-')
+      ? corpus.roots.find((r) => r.root === derivedRoot)
+      : undefined;
+  const resolvedHit = matched.found ? matched : rootFallbackHit;
+  const rootGrounded = resolvedHit.found || Boolean(corpusRootEntry);
+
+  const arSurface = provisionalArSurface;
+
+  const rootMeaningEn = corpusRootEntry?.core_meaning
+    ? corpusRootEntry.core_meaning.replace(/^to\s+/i, '').split(/[;,/]/)[0].trim().toLowerCase()
+    : '';
+
   const enSurface = !isAr
     ? kind === 'ACTION'
       ? lookupSurface
       : cleaned.toLowerCase()
-    : matched.found && matched.englishMeanings.length > 0
-      ? matched.englishMeanings[0].toLowerCase()
-      : arSurface;
+    : resolvedHit.found && resolvedHit.englishMeanings.length > 0
+      ? resolvedHit.englishMeanings[0].toLowerCase()
+      : rootMeaningEn || arSurface;
 
-  const root =
-    matched.root ??
-    deriveTriliteralRootFromArabicSurface(
-      /[\u0600-\u06FF]/.test(arSurface) ? arSurface : lookupSurface,
-      corpus
-    ).root;
+  const root = resolvedHit.root ?? (rootGrounded ? derivedRoot : '');
 
-  // Use Arabic root if grounded (so `source` <-> `مصدر` both become `ROLE_OF:ص-د-ر`!),
-  // or strip Arabic imperfective subject prefix (`توصل` <-> `يوصل` -> `وصل`) so feminine plural
-  // rules (`كل المعادن توصل الكهرباء`) unify with masculine singular instances (`النحاس يوصل الكهرباء`)!
+  // Use Arabic root if grounded (so `source` <-> `مصدر` both become `ROLE_OF:ص-د-ر`, and
+  // `fly` <-> `تطير` both become `ACTION:ط-ي-ر`!), or strip Arabic imperfective subject prefix
+  // (`توصل` <-> `يوصل` -> `وصل`) so feminine plural rules unify with masculine singular instances.
   const canonicalId =
-    matched.found && root && root.includes('-') && root !== 'ع-ل-م'
+    rootGrounded && root && root.includes('-')
       ? root
       : kind === 'ACTION' && isAr && arImperfectStem.length >= 3
         ? basicNormalizeStem(arImperfectStem)
-        : /[\u0600-\u06FF]/.test(arSurface)
+        : hasArabicScript(arSurface)
           ? basicNormalizeStem(arSurface)
           : lookupSurface;
 
+  // Non-negotiable Kernel Invariant #2: NEVER default ungrounded verbs/predicates to 'ع-ل-م'.
   return {
     relationKey: `${kind}:${canonicalId}`,
     relationAr: arSurface,
     relationEn: enSurface,
-    relationRoot: root || 'ع-ل-م',
-    grounded: matched.found || (isAr && arSurface.length >= 3),
+    relationRoot: rootGrounded && root && root.includes('-') ? root : '',
+    grounded: rootGrounded || (isAr && arSurface.length >= 3),
   };
 }
 
@@ -487,13 +536,13 @@ export async function syncGroundedConceptToUnifiedState(
   const syncedFacts: ConceptualRelationFact[] = [];
 
   const subjConcept = resolveCanonicalConcept(
-    /[\u0600-\u06FF]/.test(input.arabicSurface) ? input.arabicSurface : input.term,
+    hasArabicScript(input.arabicSurface) ? input.arabicSurface : input.term,
     corpus,
     ontology,
     baseState
   );
   const subjKey = subjConcept.key || canonicalizeEntityKey(input.term);
-  const subjArDef = /[\u0600-\u06FF]/.test(input.arabicSurface)
+  const subjArDef = hasArabicScript(input.arabicSurface)
     ? makeArabicDefinite(stripArabicDefinite(stripDiacritics(input.arabicSurface)))
     : subjConcept.arDefinite;
   const subjEn = input.term.trim().toLowerCase();
@@ -502,7 +551,7 @@ export async function syncGroundedConceptToUnifiedState(
 
   // Register newly grounded Web SOT / dictionary concept into the single root-indexed lexicon registry
   registerRuntimeRootLexiconEntry({
-    arabicSurface: /[\u0600-\u06FF]/.test(input.arabicSurface) ? input.arabicSurface : subjArDef,
+    arabicSurface: hasArabicScript(input.arabicSurface) ? input.arabicSurface : subjArDef,
     englishCanonical: subjEn,
     root: input.root || subjConcept.root,
     gender: subjConcept.gender,
@@ -571,7 +620,7 @@ export async function syncGroundedConceptToUnifiedState(
   // Register entity into the shared salience register so follow-up pronouns ("it", "هو") bind immediately!
   const nextSalience = registerDiscourseMentions(liveSalience, [
     {
-      surface: /[\u0600-\u06FF]/.test(subjArDef) ? subjArDef : input.term,
+      surface: hasArabicScript(subjArDef) ? subjArDef : input.term,
       role: 'subject',
       animacyHint: subjConcept.animacy,
     },
@@ -603,14 +652,34 @@ export interface UnifiedPronounResolution {
   };
 }
 
+const PLEONASTIC_WEATHER_PREDICATES = new Set([
+  'rain', 'rains', 'rained', 'raining',
+  'snow', 'snows', 'snowed', 'snowing',
+  'hail', 'hails', 'hailed', 'hailing',
+  'thunder', 'thunders', 'thundered', 'thundering',
+  'drizzle', 'drizzles', 'drizzled', 'drizzling',
+  'sleet', 'sleets', 'sleeted', 'sleeting',
+  'pour', 'pours', 'poured', 'pouring',
+  'storm', 'storms', 'stormed', 'storming',
+  'freeze', 'freezes', 'freezing',
+  'sunny', 'cloudy', 'windy', 'foggy', 'humid', 'stormy',
+]);
+
 function resolveUnifiedPronoun(
   rawSubject: string,
   salience: EntitySalienceRegister | undefined,
-  state: SituationWorldState | undefined
+  state: SituationWorldState | undefined,
+  predicateHint?: string
 ): UnifiedPronounResolution {
   const clean = cleanPhrase(rawSubject);
   const low = clean.toLowerCase();
   const bareAr = stripDiacritics(clean);
+
+  // Linguistic guard: pleonastic / expletive weather "it" ("It rains", "It snows", "It is sunny")
+  // is non-referential and MUST NOT bind anaphorically to prior inanimate entities (e.g. "Mars").
+  if (low === 'it' && predicateHint && PLEONASTIC_WEATHER_PREDICATES.has(predicateHint.trim().toLowerCase())) {
+    return { resolvedSurface: 'it' };
+  }
 
   const isEnInanimatePron = low === 'it' || low === 'this' || low === 'that';
   const isEnMalePron = low === 'he';
@@ -737,7 +806,7 @@ export function parseUnifiedConceptualAssertion(
     return null;
   }
 
-  const isAr = /[\u0600-\u06FF]/.test(trimmed);
+  const isAr = hasArabicScript(trimmed);
   const cleaned = trimmed.replace(/[.!،؛]+$/, '').trim();
   if (!cleaned) return null;
 
@@ -906,10 +975,10 @@ export function parseUnifiedConceptualAssertion(
       }
     }
 
-    // 3B. EN BARE PREDICATE / STATE: "<Subject> is/are [not] <SingleAdjOrClass>"
-    //     e.g. "Socrates is mortal", "Socrates is not mortal", "The circuit is open" (in conditional context)
+    // 3B. EN BARE PREDICATE / STATE: "<Subject> is/are/gets/becomes/turns [not] <SingleAdjOrClass>"
+    //     e.g. "Socrates is mortal", "The circuit is open", "the street gets wet"
     const barePredMatch = cleaned.match(
-      /^(?:the\s+|a\s+|an\s+)?([A-Za-z][A-Za-z\s'-]{0,32}?)\s+(?:is|are)\s+(not\s+)?([A-Za-z][A-Za-z-]{2,26})$/i
+      /^(?:the\s+|a\s+|an\s+)?([A-Za-z][A-Za-z\s'-]{0,32}?)\s+(?:is|are|gets|get|becomes|become|turns|turn)\s+(not\s+)?([A-Za-z][A-Za-z-]{2,26})$/i
     );
     if (barePredMatch) {
       const rawSubj = barePredMatch[1].trim();
@@ -918,7 +987,7 @@ export function parseUnifiedConceptualAssertion(
       const predLow = pred.toLowerCase();
       if (rawSubj.split(/\s+/).length <= 3 && !/^(?:a|an|the|not|here|there)$/.test(predLow)) {
         if (options?.allowConditionalClause && SITUATION_STATE_ADJS.has(predLow)) {
-          const pron = resolveUnifiedPronoun(rawSubj, salience, state);
+          const pron = resolveUnifiedPronoun(rawSubj, salience, state, predLow);
           return {
             language: 'EN',
             subjectRaw: pron.resolvedSurface,
@@ -934,7 +1003,7 @@ export function parseUnifiedConceptualAssertion(
           };
         }
         if (!SITUATION_STATE_ADJS.has(predLow)) {
-          const pron = resolveUnifiedPronoun(rawSubj, salience, state);
+          const pron = resolveUnifiedPronoun(rawSubj, salience, state, predLow);
           const subjRes = resolveCanonicalConcept(pron.resolvedSurface, corpus, ontology, state);
           const predRes = resolveCanonicalConcept(pred, corpus, ontology, state);
           if (subjRes.grounded || predRes.grounded || hasUniversalRules || options?.allowConditionalClause) {
@@ -1010,9 +1079,11 @@ export function parseUnifiedConceptualAssertion(
         !/^(?:is|are|was|were|has|have|had|do|does|did|in|of|to|for|and|or|not|here|there)$/.test(verbLow) &&
         (polarity === 'NEGATIVE' || /s$/i.test(verbLow) || Boolean(options?.allowConditionalClause));
       if (isValidIntrans && rawSubj.split(/\s+/).length <= 3) {
-        const pron = resolveUnifiedPronoun(rawSubj, salience, state);
+        const pron = resolveUnifiedPronoun(rawSubj, salience, state, verbLow);
         const subjRes = resolveCanonicalConcept(pron.resolvedSurface, corpus, ontology, state);
-        if (hasUniversalRules || options?.allowConditionalClause || subjRes.grounded) {
+        const isWeatherExpletive =
+          rawSubj.toLowerCase() === 'it' && PLEONASTIC_WEATHER_PREDICATES.has(verbLow);
+        if (hasUniversalRules || options?.allowConditionalClause || subjRes.grounded || isWeatherExpletive) {
           return {
             language: 'EN',
             subjectRaw: pron.resolvedSurface,
@@ -1319,7 +1390,7 @@ function formatConceptualClauses(
   // ACTION (transitive or intransitive when obj.key === '__NONE__')
   const isIntrans = obj.key === '__NONE__' || !obj.enBare;
   const v3sg = inflectEnVerb3sg(rel.relationEn);
-  const vArAgree = /[\u0600-\u06FF]/.test(rel.relationAr)
+  const vArAgree = hasArabicScript(rel.relationAr)
     ? inflectArVerbForGender(rel.relationAr, subj.gender)
     : rel.relationAr;
   const clauseEn =
@@ -1734,7 +1805,7 @@ export function deriveUnifiedClosure(
       arDefinite: pat.subjectAr ?? '',
       enBare: pat.subjectEn ?? '',
       enDisplay: pat.subjectEn ?? '',
-      root: pat.subjectRoot ?? 'ع-ل-م',
+      root: pat.subjectRoot ?? '',
       gender: inferCanonicalEntityProfile(pat.subjectAr || pat.subjectEn || '').gender,
       animacy: inferCanonicalEntityProfile(pat.subjectAr || pat.subjectEn || '').animacy,
       grounded: true,
@@ -1939,7 +2010,7 @@ export function parseUniversalConceptualRule(
   const cleaned = trimmed.replace(/[.!،؛]+$/, '').trim();
   if (!cleaned) return null;
 
-  const isAr = /[\u0600-\u06FF]/.test(cleaned);
+  const isAr = hasArabicScript(cleaned);
 
   // Helper to convert a parsed consequent phrase (with implicit X subject) into UniversalPredicatePattern
   const buildVarConsequentFromEnPredicate = (
@@ -2784,14 +2855,14 @@ export async function applyUnifiedConceptualAssertion(
 
   const mentions: Array<{ surface: string; role: 'subject' | 'object'; animacyHint?: 'animate' | 'inanimate' }> = [
     {
-      surface: /[\u0600-\u06FF]/.test(subj.arDefinite) ? subj.arDefinite : subj.enDisplay,
+      surface: hasArabicScript(subj.arDefinite) ? subj.arDefinite : subj.enDisplay,
       role: 'subject',
       animacyHint: subj.animacy,
     },
   ];
   if (obj.key !== '__NONE__') {
     mentions.push({
-      surface: /[\u0600-\u06FF]/.test(obj.arDefinite) ? obj.arDefinite : obj.enBare,
+      surface: hasArabicScript(obj.arDefinite) ? obj.arDefinite : obj.enBare,
       role: 'object',
       animacyHint: obj.animacy,
     });
@@ -2863,7 +2934,7 @@ export function parseDisjunctiveAssertion(
   const cleaned = trimmed.replace(/[.!،؛]+$/, '').trim();
   if (!cleaned) return null;
 
-  const isAr = /[\u0600-\u06FF]/.test(cleaned);
+  const isAr = hasArabicScript(cleaned);
   let branchTexts: string[] = [];
 
   if (!isAr) {
@@ -3131,7 +3202,7 @@ export function parseUnifiedConceptualQuery(
   const trimmed = rawInput.trim();
   if (!trimmed || trimmed.startsWith('/') || trimmed.includes('\n')) return null;
 
-  const isAr = /[\u0600-\u06FF]/.test(trimmed);
+  const isAr = hasArabicScript(trimmed);
   const cleaned = trimmed.replace(/[?؟.!]+$/, '').trim();
 
   if (!isAr) {

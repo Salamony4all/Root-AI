@@ -36,9 +36,11 @@ import {
   DomainPackId,
   exportDomainPackJson,
 } from '../engine/domainPacks';
+import { formatAttrDisplay, formatIRAtom, IRFormulaLawNode, IRRuleNode } from '../engine/canonicalIR';
 import { VerifiedFact } from '../engine/factStore';
 import { FstRoundTripReport, verifyFstRoundTrip } from '../engine/fstMorphology';
 import { HornRule, InferenceClosureResult } from '../engine/generalReasoner';
+import type { LearnedLambdaSkill } from '../engine/lambdaLogicCore';
 import { DEFAULT_LEXICON, LexiconCorpus } from '../engine/lexicon';
 import {
   exportBulkRootPackJson,
@@ -55,6 +57,10 @@ import {
   STARTER_MODERN_MD_SKILLS,
 } from '../engine/skillMdAdapter';
 import { BottleneckStressReport, runBottleneckStressSuite } from '../engine/stressSuite';
+import { projectLambdaToArabicRootAlgebra } from '../engine/stitchCompression';
+import { evaluateCriticalBalance } from '../engine/criticalBalance';
+import type { SituationWorldState } from '../engine/situationEngine';
+import { CriticalBalancePanel } from './CriticalBalancePanel';
 import type { DrawerSection } from './MinimalHeader';
 
 function BidiText({ text }: { text: string }) {
@@ -91,6 +97,12 @@ interface TestsKbDrawerProps {
   ontology: ArabicOntologyPack;
   onUpdateOntology: (next: ArabicOntologyPack) => void;
   installedSkills: InstalledMarkdownSkill[];
+  learnedSkills?: readonly LearnedLambdaSkill[];
+  synthesizedIRRules?: readonly IRRuleNode[];
+  synthesizedFormulaLaws?: readonly IRFormulaLawNode[];
+  verifiedProgramCount?: number;
+  onRunSleepCompression?: () => Promise<void> | void;
+  onClearLearnedSkills?: () => void;
   onUpdateInstalledSkills: (next: InstalledMarkdownSkill[]) => void;
   facts: VerifiedFact[];
   rules: HornRule[];
@@ -110,6 +122,10 @@ interface TestsKbDrawerProps {
     sentences: ParagraphSentenceSummary[];
     status: DialogueMessage['status'];
   }>;
+  situationState?: SituationWorldState;
+  openGapCount?: number;
+  failedGapCount?: number;
+  onRunBalanceCommand?: (cmd: string) => Promise<void> | void;
 }
 
 const SAMPLE_PARAGRAPH =
@@ -126,6 +142,12 @@ export function TestsKbDrawer({
   ontology,
   onUpdateOntology,
   installedSkills,
+  learnedSkills = [],
+  synthesizedIRRules = [],
+  synthesizedFormulaLaws = [],
+  verifiedProgramCount = 0,
+  onRunSleepCompression,
+  onClearLearnedSkills,
   onUpdateInstalledSkills,
   facts,
   rules,
@@ -141,6 +163,10 @@ export function TestsKbDrawer({
   onClearMemory,
   onResetChat,
   onRunParagraph,
+  situationState,
+  openGapCount = 0,
+  failedGapCount = 0,
+  onRunBalanceCommand,
 }: TestsKbDrawerProps) {
   const [section, setSection] = useState<DrawerSection>(initialSection);
 
@@ -154,6 +180,7 @@ export function TestsKbDrawer({
   const [stressReport, setStressReport] = useState<BottleneckStressReport | null>(null);
   const [runningTests, setRunningTests] = useState(false);
   const [runningStress, setRunningStress] = useState(false);
+  const [runningSleep, setRunningSleep] = useState(false);
 
   const [paragraphDraft, setParagraphDraft] = useState(SAMPLE_PARAGRAPH);
   const [runningParagraph, setRunningParagraph] = useState(false);
@@ -265,6 +292,7 @@ export function TestsKbDrawer({
 
   const handleRunAllSuites = async () => {
     setRunningTests(true);
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
     try {
       const [golden, fst] = await Promise.all([
         runGoldenRegressionSuite(corpus),
@@ -276,12 +304,6 @@ export function TestsKbDrawer({
       setRunningTests(false);
     }
   };
-
-  useEffect(() => {
-    if (open && (!goldenReport || !fstReport)) {
-      void handleRunAllSuites();
-    }
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!open) return;
@@ -525,11 +547,11 @@ export function TestsKbDrawer({
 
         {/* Drawer Segmented Switch */}
         <div className="shrink-0 border-b border-slate-200 px-5 py-2.5 dark:border-slate-800">
-          <div className="grid grid-cols-4 gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900">
+          <div className="grid grid-cols-5 gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900">
             <button
               type="button"
               onClick={() => setSection('tests')}
-              className={`whitespace-nowrap rounded-md px-2 py-1.5 text-xs font-medium tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+              className={`whitespace-nowrap rounded-md px-1.5 py-1.5 text-xs font-medium tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                 section === 'tests'
                   ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-50'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -540,7 +562,7 @@ export function TestsKbDrawer({
             <button
               type="button"
               onClick={() => setSection('kb')}
-              className={`whitespace-nowrap rounded-md px-2 py-1.5 text-xs font-medium tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+              className={`whitespace-nowrap rounded-md px-1.5 py-1.5 text-xs font-medium tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                 section === 'kb'
                   ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-50'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -551,18 +573,18 @@ export function TestsKbDrawer({
             <button
               type="button"
               onClick={() => setSection('skills')}
-              className={`whitespace-nowrap rounded-md px-2 py-1.5 text-xs font-medium tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+              className={`whitespace-nowrap rounded-md px-1.5 py-1.5 text-xs font-medium tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                 section === 'skills'
                   ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-50'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
-              Skills ({installedSkills.filter((s) => s.enabled).length})
+              Skills ({installedSkills.filter((s) => s.enabled).length + learnedSkills.length + synthesizedIRRules.filter((r) => (r.id ?? '').startsWith('IRR-IND-')).length + synthesizedFormulaLaws.length})
             </button>
             <button
               type="button"
               onClick={() => setSection('ontology')}
-              className={`whitespace-nowrap rounded-md px-2 py-1.5 text-xs font-medium tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+              className={`whitespace-nowrap rounded-md px-1.5 py-1.5 text-xs font-medium tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                 section === 'ontology'
                   ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-50'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -570,12 +592,47 @@ export function TestsKbDrawer({
             >
               Roots ({corpus.roots.length})
             </button>
+            <button
+              type="button"
+              onClick={() => setSection('balance')}
+              className={`whitespace-nowrap rounded-md px-1.5 py-1.5 text-xs font-medium tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                section === 'balance'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-50'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              Balance
+            </button>
           </div>
         </div>
 
         {/* Drawer Body */}
         <div className="flex-1 overflow-y-auto px-5 py-4">
-          {section === 'tests' ? (
+          {section === 'balance' ? (
+            <CriticalBalancePanel
+              report={evaluateCriticalBalance({
+                corpus,
+                facts,
+                rules,
+                closure,
+                situationState,
+                learnedSkills,
+                openGapCount,
+                failedGapCount,
+              })}
+              onRunRebalance={async () => {
+                if (onRunBalanceCommand) {
+                  await onRunBalanceCommand('/balance stabilize');
+                }
+              }}
+              onRunBalanceCommand={async (cmd) => {
+                if (onRunBalanceCommand) {
+                  await onRunBalanceCommand(cmd);
+                  onClose();
+                }
+              }}
+            />
+          ) : section === 'tests' ? (
             <div className="space-y-4">
               {/* Golden Suite Header */}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-900/60">
@@ -590,10 +647,14 @@ export function TestsKbDrawer({
                       <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                     )}
                   </div>
-                  {goldenReport && (
+                  {goldenReport ? (
                     <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                      Golden Arabic Suite · {goldenReport.totalExecutionMs.toFixed(2)} ms · SHA-256{' '}
+                      Golden Spec Suite · {goldenReport.totalExecutionMs.toFixed(2)} ms · SHA-256{' '}
                       {goldenReport.suiteSha256.slice(0, 12)}…
+                    </div>
+                  ) : (
+                    <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      26 Golden Spec checks + 25 Bidirectional FST invariants · Click to run
                     </div>
                   )}
                 </div>
@@ -1066,6 +1127,206 @@ export function TestsKbDrawer({
             </div>
           ) : section === 'skills' ? (
             <div className="space-y-4">
+              {/* Verified Compositional Functional & Wake-Sleep Skills Card */}
+              <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      <Sparkles className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      Verified Compositional &amp; Wake–Sleep Skills ({learnedSkills.length})
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Functions taught in chat, certified multi-step helpers, and Stitch sleep abstractions verified by Mīzān&apos;s TCB.
+                    </p>
+                    <p className="mt-1 font-mono text-[10px] text-slate-400 dark:text-slate-500">
+                      Saved locally in browser · TCB-verified on load · {verifiedProgramCount} verified {verifiedProgramCount === 1 ? 'program' : 'programs'} in sleep corpus
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  {onRunSleepCompression && (
+                    <button
+                      type="button"
+                      disabled={runningSleep}
+                      onClick={() => {
+                        setRunningSleep(true);
+                        void Promise.resolve(onRunSleepCompression()).finally(() => {
+                          setRunningSleep(false);
+                        });
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
+                    >
+                      <Layers className="h-3.5 w-3.5" />
+                      {runningSleep ? 'Compressing…' : 'Run Sleep Compression (/sleep)'}
+                    </button>
+                  )}
+                  {onClearLearnedSkills && (learnedSkills.length > 0 || verifiedProgramCount > 0 || synthesizedIRRules.length > 0 || synthesizedFormulaLaws.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={onClearLearnedSkills}
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-rose-300 hover:text-rose-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-rose-800 dark:hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Clear Saved
+                    </button>
+                  )}
+                </div>
+                {learnedSkills.length === 0 ? (
+                  <p className="mt-3 rounded-lg border border-dashed border-slate-200 px-3 py-2.5 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    No compositional skills learned yet. Type <span className="font-mono text-slate-700 dark:text-slate-200">Define double_plus_one of x as 2 * x + 1</span> in chat or solve 2+ related queries and click <span className="font-mono text-slate-700 dark:text-slate-200">Run Sleep Compression</span>.
+                  </p>
+                ) : (
+                  <div className="mt-3 space-y-2">
+                    {learnedSkills.map((sk) => {
+                      const badgeLabel =
+                        sk.origin === 'STITCH_SLEEP'
+                          ? 'STITCH SLEEP'
+                          : sk.origin === 'AUTOFORMALIZER'
+                            ? 'AUTOFORMALIZED'
+                            : sk.kind === 'FUNCTION'
+                              ? 'FUNCTION'
+                              : 'WAKE–SLEEP TEMPLATE';
+                      const badgeClass =
+                        sk.origin === 'STITCH_SLEEP'
+                          ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900/70 dark:bg-indigo-950/50 dark:text-indigo-300'
+                          : sk.origin === 'AUTOFORMALIZER'
+                            ? 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-900/70 dark:bg-sky-950/50 dark:text-sky-300'
+                            : sk.kind === 'FUNCTION'
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/50 dark:text-emerald-300'
+                              : 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/70 dark:bg-amber-950/50 dark:text-amber-300';
+                      const arabicRootExpr = projectLambdaToArabicRootAlgebra(sk.bodyProgram);
+                      return (
+                        <div
+                          key={sk.id}
+                          className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-900/60"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                              {sk.kind === 'FUNCTION'
+                                ? `${sk.name}(${sk.params.join(', ')})`
+                                : sk.templateTokens?.join(' ') ?? sk.sourceRaw}
+                            </span>
+                            <span
+                              className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${badgeClass}`}
+                            >
+                              {badgeLabel}
+                            </span>
+                          </div>
+                          <div className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                            = {sk.bodyProgram}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="font-mono text-[10px] uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                              Root Algebra:
+                            </span>
+                            <bdi dir="ltr" className="font-arabic text-xs text-slate-700 dark:text-slate-300">
+                              {arabicRootExpr}
+                            </bdi>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                {synthesizedIRRules.length > 0 && (
+                  <div className="mt-3 border-t border-slate-200/80 pt-3 dark:border-slate-800">
+                    <div className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Compiled &amp; Sleep-Induced Logic Rules ({synthesizedIRRules.length})
+                    </div>
+                    <div className="space-y-1.5">
+                      {synthesizedIRRules.map((rule, rIdx) => {
+                        const isInduced = (rule.id ?? '').startsWith('IRR-IND-');
+                        const premParts = [
+                          ...rule.premises.map(formatIRAtom),
+                          ...(rule.attrConstraints ?? []).map((ac) => {
+                            const lhsStr = ac.lhs.kind === 'VAR' ? ac.lhs.name : ac.lhs.display;
+                            const rhsStr =
+                              ac.rhs.kind === 'VAR'
+                                ? `${ac.attr}(${ac.rhs.name})`
+                                : typeof ac.rhs.numericValue === 'number'
+                                  ? ac.rhs.display
+                                  : `${ac.attr}(${ac.rhs.display})`;
+                            const opSym =
+                              ac.op === 'gt'
+                                ? '>'
+                                : ac.op === 'lt'
+                                  ? '<'
+                                  : ac.op === 'gte'
+                                    ? '>='
+                                    : ac.op === 'lte'
+                                      ? '<='
+                                      : '=';
+                            return `${ac.attr}(${lhsStr}) ${opSym} ${rhsStr}`;
+                          }),
+                        ];
+                        const formal = `∀${rule.forallVars.join(',')}: ${premParts.join(' ∧ ')} ⇒ ${formatIRAtom(rule.conclusion)}`;
+                        return (
+                          <div
+                            key={`${rule.id ?? 'IRR'}-${rIdx}`}
+                            className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-900/60"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+                                {rule.id ?? `IRR-${rIdx + 1}`}
+                              </span>
+                              <span
+                                className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                                  isInduced
+                                    ? 'border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-900/70 dark:bg-violet-950/50 dark:text-violet-300'
+                                    : rule.modality === 'DEFEASIBLE'
+                                      ? 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/70 dark:bg-amber-950/50 dark:text-amber-300'
+                                      : 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                }`}
+                              >
+                                {isInduced ? 'INDUCED SLEEP' : rule.modality}
+                              </span>
+                            </div>
+                            <div className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                              <BidiText text={formal} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                {synthesizedFormulaLaws.length > 0 && (
+                  <div className="mt-3 border-t border-slate-200/80 pt-3 dark:border-slate-800">
+                    <div className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Algebraic Formula Laws ({synthesizedFormulaLaws.length})
+                    </div>
+                    <div className="space-y-1.5">
+                      {synthesizedFormulaLaws.map((law, lIdx) => {
+                        const targetDisp = formatAttrDisplay(law.targetAttr, law.language);
+                        const bindings = law.inputBindings
+                          .map((b) => `${formatAttrDisplay(b.attr, law.language)}=${b.varName}`)
+                          .join(', ');
+                        return (
+                          <div
+                            key={`${law.id ?? 'IRFL'}-${lIdx}`}
+                            className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-900/60"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+                                {law.id ?? `IRFL-${lIdx + 1}`}
+                              </span>
+                              <span className="shrink-0 rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:border-sky-900/70 dark:bg-sky-950/50 dark:text-sky-300">
+                                FORMULA LAW
+                              </span>
+                            </div>
+                            <div className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                              <BidiText
+                                text={`${law.entityTypeDisplay ? `${law.entityTypeDisplay}: ` : ''}${targetDisp} = ${law.expression} (${bindings})`}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Plug-and-Play Modern AI Markdown (.md / .mdc) Skills Card */}
               <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/60">
                 <div className="flex flex-wrap items-center justify-between gap-2">

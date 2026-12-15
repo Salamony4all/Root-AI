@@ -24,6 +24,7 @@
 
 import { ArabicOntologyPack, DEFAULT_ARABIC_ONTOLOGY, getSubsumptionChain } from './arabicOntology';
 import { canonicalStringify, sha256Hex } from './proof';
+import type { ProofCertificate } from './proofCertificate';
 import { stripDiacritics } from './unzipper';
 
 export type FluencyLanguage = 'EN' | 'AR';
@@ -170,6 +171,8 @@ export interface FluencySourceContext {
   };
   nextSuggestions?: string[];
   ontology?: ArabicOntologyPack;
+  /** Read-only TCB certificate when realizing an already-proven graph; fluencyLoop can NEVER mint one */
+  proofCertificate?: ProofCertificate;
   targetScore?: number;
   maxIterations?: number;
   elevatedStyle?: boolean;
@@ -1297,9 +1300,9 @@ function composeBridgeProseEn(ctx: FluencySourceContext, includeDepth: boolean, 
         cleanBDef
       );
     if (isRedundantEcho) {
-      parts.push(
-        `${nameA} and ${nameBLow} connect directly through ${bridgeTitle.toLowerCase()} across verified root relations.`
-      );
+      // Non-negotiable Kernel Invariant #1: Never fabricate tautological "verified" relational prose
+      // when no grounded extract or ProofCertificate substantiates the bridge.
+      return '';
     } else if (startsWithVerb) {
       parts.push(
         `${nameA} and ${nameBLow} connect through ${bridgeTitle.toLowerCase()}, which ${cleanBDef[0].toLowerCase()}${cleanBDef.slice(1)}.`
@@ -1326,9 +1329,9 @@ function composeBridgeProseEn(ctx: FluencySourceContext, includeDepth: boolean, 
       `${nameA} connects directly to ${nameBLow}, where ${extractB[0].toLowerCase()}${extractB.slice(1)}`
     );
   } else {
-    parts.push(
-      `${nameA} and ${nameBLow} connect through the Arabic root network (${a.root} and ${b.root}).`
-    );
+    // Non-negotiable Kernel Invariant #1: Never fabricate tautological relational links
+    // when no grounded bridge or verified extracts substantiate the connection.
+    return '';
   }
 
   // Sentence 2: Ontological Unification + Root Expansion + Properties
@@ -1378,14 +1381,12 @@ function composeBridgeProseEn(ctx: FluencySourceContext, includeDepth: boolean, 
       detailClauses.push(`sharing context around ${cleanSharedTerms.join(' and ')}`);
     }
 
-    if (detailClauses.length > 0) {
+    if (detailClauses.length > 0 && roots) {
       parts.push(
         `${connective} ${detailClauses.join(', ')}, uniting the Arabic roots ${roots}.`
       );
-    } else {
-      parts.push(
-        `${connective} they unite the Classical Arabic roots ${roots} through a verified logical link.`
-      );
+    } else if (detailClauses.length > 0) {
+      parts.push(`${connective} ${detailClauses.join(', ')}.`);
     }
   }
 
@@ -1596,7 +1597,8 @@ function applyCohesionAndAnaphoraTransform(
     return applySurfaceGrammarPolish(text, ctx.language);
   }
 
-  const isAr = ctx.language === 'AR';
+  const textHasArabicLead = /^[\s«"'(]*[\u0600-\u06FF]/.test(text);
+  const isAr = ctx.language === 'AR' || textHasArabicLead;
   const result: string[] = [sentences[0]];
   const alreadyHasConnective = isAr
     ? AR_CONNECTIVES_RE.test(text)
@@ -1608,6 +1610,7 @@ function applyCohesionAndAnaphoraTransform(
 
   for (let i = 1; i < sentences.length; i++) {
     let curr = sentences[i];
+    const currHasArabic = /[\u0600-\u06FF]/.test(curr);
     const prevLeadMatch = sentences[i - 1].match(/^(?:the\s+|a\s+|an\s+)?([a-zA-Z]{3,}|[\u0600-\u06FF]{3,})/i);
     const currLeadMatch = curr.match(/^(?:the\s+|a\s+|an\s+)?([a-zA-Z]{3,}|[\u0600-\u06FF]{3,})/i);
 
@@ -1620,7 +1623,7 @@ function applyCohesionAndAnaphoraTransform(
       if (isAr) {
         const pron = isArabicFeminineSurface(currLeadMatch[1]) ? 'وهي' : 'وهو';
         curr = `${pron}${curr.slice(currLeadMatch[0].length)}`;
-      } else {
+      } else if (!currHasArabic) {
         const isPlural = currLeadMatch[1].toLowerCase().endsWith('s') && !currLeadMatch[1].toLowerCase().endsWith('ss');
         const pron = ctx.primaryConcept
           ? capitalizeFirst(inferEnglishPronounForConcept(ctx.primaryConcept).subj)
@@ -1632,8 +1635,10 @@ function applyCohesionAndAnaphoraTransform(
     }
 
     if (!insertedConnective) {
-      if (isAr) {
-        curr = `كما أنّ ${curr}`;
+      if (isAr || currHasArabic) {
+        if (!/^[\s(«"']/.test(curr)) {
+          curr = `كما أنّ ${curr}`;
+        }
       } else {
         const conn = i === sentences.length - 1 ? 'Moreover,' : 'Specifically,';
         const lowered = /^[A-Z][a-z]/.test(curr) && !/^(?:I|Musa|Isa|Salma|Ali|Zayd|Zaid|Khalid|Tariq|Salim|Amr|Saeed|Yusuf|Hasan|Hind|Zaynab|Noura|Aisha|Layla|Fatima|Maryam|Umar|Omar|Farid|Arabic|Mīzān)\b/.test(curr)

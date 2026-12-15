@@ -271,8 +271,46 @@ export const EXTENDED_PROPER_AND_COMMON_NOUNS: ProperNounEntry[] = [
   { surface: 'تُفَّاحَة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], category: 'common', gloss: 'apple' },
   { surface: 'جِهَاز', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ج-ه-ز', category: 'common', gloss: 'device' },
   { surface: 'بَطَّارِيَّة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], category: 'common', gloss: 'battery' },
+  { surface: 'وَلَد', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'و-ل-د', category: 'common', gloss: 'boy / child' },
   { surface: 'لَوْحَة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ل-و-ح', category: 'common', gloss: 'painting' },
   { surface: 'سِرّ', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'س-ر-ر', category: 'common', gloss: 'secret' },
+  // Core Classical/MSA everyday & academic vocalized common nouns for disambiguation attestation
+  { surface: 'نُور', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ن-و-ر', category: 'common', gloss: 'light' },
+  { surface: 'سُوق', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'س-و-ق', category: 'common', gloss: 'market' },
+  { surface: 'أَرْض', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'أ-ر-ض', category: 'common', gloss: 'land / earth' },
+  { surface: 'قَمْح', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ق-م-ح', category: 'common', gloss: 'wheat' },
+  { surface: 'فَلَّاح', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ف-ل-ح', category: 'common', gloss: 'farmer' },
+  { surface: 'سُؤَال', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'س-أ-ل', category: 'common', gloss: 'question' },
+  { surface: 'مَسْأَلَة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'س-أ-ل', category: 'common', gloss: 'issue / problem' },
+  { surface: 'جَوَاب', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ج-و-ب', category: 'common', gloss: 'answer' },
+  { surface: 'بَحْر', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ب-ح-ر', category: 'common', gloss: 'sea' },
+  { surface: 'شَمْس', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ش-م-س', category: 'common', gloss: 'sun' },
+  { surface: 'قَمَر', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ق-م-ر', category: 'common', gloss: 'moon' },
+  { surface: 'نَهْر', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ن-ه-ر', category: 'common', gloss: 'river' },
+  { surface: 'جَبَل', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ج-ب-ل', category: 'common', gloss: 'mountain' },
+  { surface: 'شَجَرَة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ش-ج-ر', category: 'common', gloss: 'tree' },
+  { surface: 'وَرْدَة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'و-ر-د', category: 'common', gloss: 'rose / flower' },
+  { surface: 'طَعَام', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ط-ع-م', category: 'common', gloss: 'food' },
+  { surface: 'خُبْز', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'خ-ب-ز', category: 'common', gloss: 'bread' },
+  { surface: 'قَلَم', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ق-ل-م', category: 'common', gloss: 'pen' },
+  { surface: 'فَصْل', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ف-ص-ل', category: 'common', gloss: 'classroom / chapter / season' },
+  { surface: 'مَدِينَة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'م-د-ن', category: 'common', gloss: 'city' },
+  { surface: 'قَرْيَة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ق-ر-ي', category: 'common', gloss: 'village' },
+  { surface: 'مَكْتَبَة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ك-ت-ب', category: 'common', gloss: 'library / bookstore' },
+  { surface: 'حَدِيقَة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ح-د-ق', category: 'common', gloss: 'garden / park' },
+  { surface: 'مَسْجِد', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'س-ج-د', category: 'common', gloss: 'mosque' },
+  { surface: 'طَرِيق', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ط-ر-ق', category: 'common', gloss: 'road / path' },
+  { surface: 'صَوْت', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ص-و-ت', category: 'common', gloss: 'voice / sound' },
+  { surface: 'كَلَام', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ك-ل-م', category: 'common', gloss: 'speech' },
+  { surface: 'فَتَى', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ف-ت-ي', category: 'common', gloss: 'youth / young man' },
+  { surface: 'مَعْنَى', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ع-ن-ي', category: 'common', gloss: 'meaning' },
+  { surface: 'مَبْنَى', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ب-ن-ي', category: 'common', gloss: 'building' },
+  { surface: 'جَائِزَة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ج-و-ز', category: 'common', gloss: 'prize / award' },
+  { surface: 'بِنْت', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ب-ن-ي', category: 'common', gloss: 'girl / daughter' },
+  { surface: 'طِفْل', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ط-ف-ل', category: 'common', gloss: 'child' },
+  { surface: 'مَلِك', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'م-ل-ك', category: 'common', gloss: 'king' },
+  { surface: 'قِطَار', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ق-ط-ر', category: 'common', gloss: 'train' },
+  { surface: 'طَائِرَة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ط-ي-ر', category: 'common', gloss: 'airplane' },
 ];
 
 /**
@@ -324,6 +362,16 @@ export const EXPANDED_BILINGUAL_VERBS: BilingualVerbEntry[] = [
   { root: 'أ-ك-ل', englishForms: ['ate', 'eat', 'eats'], egressPast: 'ate', egressPresent: 'eats', egressBase: 'eat', agentNoun: 'eater', patientNoun: 'eaten food' },
   { root: 'ش-ر-ب', englishForms: ['drank', 'drink', 'drinks'], egressPast: 'drank', egressPresent: 'drinks', egressBase: 'drink', agentNoun: 'drinker', patientNoun: 'beverage' },
   { root: 'ق-ت-ل', englishForms: ['killed', 'kill', 'kills'], egressPast: 'killed', egressPresent: 'kills', egressBase: 'kill', agentNoun: 'killer', patientNoun: 'killed one' },
+  { root: 'و-ص-ل', englishForms: ['conduct', 'conducts', 'conducted', 'connect', 'connects', 'connected'], egressPast: 'conducted', egressPresent: 'conducts', egressBase: 'conduct', agentNoun: 'conductor', patientNoun: 'conducted' },
+  { root: 'ط-ي-ر', englishForms: ['fly', 'flies', 'flew'], egressPast: 'flew', egressPresent: 'flies', egressBase: 'fly', agentNoun: 'flyer', patientNoun: 'flown' },
+  { root: 'م-ط-ر', englishForms: ['rain', 'rains', 'rained'], egressPast: 'rained', egressPresent: 'rains', egressBase: 'rain', agentNoun: 'rain', patientNoun: 'rained' },
+  { root: 'س-ب-ح', englishForms: ['swim', 'swims', 'swam'], egressPast: 'swam', egressPresent: 'swims', egressBase: 'swim', agentNoun: 'swimmer', patientNoun: 'swum' },
+  { root: 'ذ-و-ب', englishForms: ['melt', 'melts', 'melted'], egressPast: 'melted', egressPresent: 'melts', egressBase: 'melt', agentNoun: 'melter', patientNoun: 'melted' },
+  { root: 'ج-م-د', englishForms: ['freeze', 'freezes', 'froze'], egressPast: 'froze', egressPresent: 'freezes', egressBase: 'freeze', agentNoun: 'freezer', patientNoun: 'frozen' },
+  { root: 'غ-ل-ي', englishForms: ['boil', 'boils', 'boiled'], egressPast: 'boiled', egressPresent: 'boils', egressBase: 'boil', agentNoun: 'boiler', patientNoun: 'boiled' },
+  { root: 'ن-ت-ج', englishForms: ['produce', 'produces', 'produced'], egressPast: 'produced', egressPresent: 'produces', egressBase: 'produce', agentNoun: 'producer', patientNoun: 'product' },
+  { root: 'ع-ي-ش', englishForms: ['live', 'lives', 'lived'], egressPast: 'lived', egressPresent: 'lives', egressBase: 'live', agentNoun: 'living', patientNoun: 'lived' },
+  { root: 'ن-م-و', englishForms: ['grow', 'grows', 'grew'], egressPast: 'grew', egressPresent: 'grows', egressBase: 'grow', agentNoun: 'grower', patientNoun: 'grown' },
 ];
 
 /**
@@ -394,6 +442,42 @@ export const EXPANDED_BILINGUAL_ENTITIES: BilingualEntityEntry[] = [
   { id: 'battery', englishAliases: ['battery', 'the battery', 'a battery'], egressLabel: 'the battery', egressIndefinite: 'a battery', gender: 'F', definite: true, properSurface: 'بَطَّارِيَّة', isCommon: true },
   { id: 'painting', englishAliases: ['painting', 'the painting', 'a painting', 'picture', 'the picture'], egressLabel: 'the painting', egressIndefinite: 'a painting', gender: 'F', definite: true, properSurface: 'لَوْحَة', isCommon: true },
   { id: 'secret', englishAliases: ['secret', 'the secret', 'a secret'], egressLabel: 'the secret', egressIndefinite: 'a secret', gender: 'M', definite: true, properSurface: 'سِرّ', isCommon: true },
+  { id: 'metal', englishAliases: ['metal', 'metals', 'the metal', 'a metal'], egressLabel: 'the metal', egressIndefinite: 'a metal', gender: 'M', definite: true, properSurface: 'مَعْدِن', isCommon: true },
+  { id: 'copper', englishAliases: ['copper', 'the copper'], egressLabel: 'copper', egressIndefinite: 'copper', gender: 'M', definite: true, properSurface: 'نُحَاس', isCommon: true },
+  { id: 'gold', englishAliases: ['gold', 'the gold'], egressLabel: 'gold', egressIndefinite: 'gold', gender: 'M', definite: true, properSurface: 'ذَهَب', isCommon: true },
+  { id: 'silver', englishAliases: ['silver', 'the silver'], egressLabel: 'silver', egressIndefinite: 'silver', gender: 'F', definite: true, properSurface: 'فِضَّة', isCommon: true },
+  { id: 'iron', englishAliases: ['iron', 'the iron'], egressLabel: 'iron', egressIndefinite: 'iron', gender: 'M', definite: true, properSurface: 'حَدِيد', isCommon: true },
+  { id: 'electricity', englishAliases: ['electricity', 'the electricity'], egressLabel: 'electricity', egressIndefinite: 'electricity', gender: 'F', definite: true, properSurface: 'كَهْرَبَاء', isCommon: true },
+  { id: 'bird', englishAliases: ['bird', 'birds', 'the bird', 'a bird'], egressLabel: 'the bird', egressIndefinite: 'a bird', gender: 'M', definite: true, properSurface: 'طَائِر', isCommon: true },
+  { id: 'eagle', englishAliases: ['eagle', 'eagles', 'the eagle', 'an eagle'], egressLabel: 'the eagle', egressIndefinite: 'an eagle', gender: 'M', definite: true, properSurface: 'نَسْر', isCommon: true },
+  { id: 'hawk', englishAliases: ['hawk', 'falcon', 'the hawk', 'a hawk'], egressLabel: 'the hawk', egressIndefinite: 'a hawk', gender: 'M', definite: true, properSurface: 'صَقْر', isCommon: true },
+  { id: 'fish', englishAliases: ['fish', 'fishes', 'the fish', 'a fish'], egressLabel: 'the fish', egressIndefinite: 'a fish', gender: 'F', definite: true, properSurface: 'سَمَكَة', isCommon: true },
+  { id: 'whale', englishAliases: ['whale', 'whales', 'the whale', 'a whale'], egressLabel: 'the whale', egressIndefinite: 'a whale', gender: 'M', definite: true, properSurface: 'حُوت', isCommon: true },
+  { id: 'mammal', englishAliases: ['mammal', 'mammals', 'the mammal', 'a mammal'], egressLabel: 'the mammal', egressIndefinite: 'a mammal', gender: 'M', definite: true, properSurface: 'ثَدْيِي', isCommon: true },
+  { id: 'animal', englishAliases: ['animal', 'animals', 'the animal', 'an animal'], egressLabel: 'the animal', egressIndefinite: 'an animal', gender: 'M', definite: true, properSurface: 'حَيَوَان', isCommon: true },
+  { id: 'plant', englishAliases: ['plant', 'plants', 'the plant', 'a plant'], egressLabel: 'the plant', egressIndefinite: 'a plant', gender: 'M', definite: true, properSurface: 'نَبَات', isCommon: true },
+  { id: 'tree', englishAliases: ['tree', 'trees', 'the tree', 'a tree'], egressLabel: 'the tree', egressIndefinite: 'a tree', gender: 'F', definite: true, properSurface: 'شَجَرَة', isCommon: true },
+  { id: 'planet', englishAliases: ['planet', 'planets', 'the planet', 'a planet'], egressLabel: 'the planet', egressIndefinite: 'a planet', gender: 'M', definite: true, properSurface: 'كَوْكَب', isCommon: true },
+  { id: 'mars', englishAliases: ['mars'], egressLabel: 'Mars', gender: 'M', definite: true, properSurface: 'الْمِرِّيخ' },
+  { id: 'star', englishAliases: ['star', 'stars', 'the star', 'a star'], egressLabel: 'the star', egressIndefinite: 'a star', gender: 'M', definite: true, properSurface: 'نَجْم', isCommon: true },
+  { id: 'sun', englishAliases: ['sun', 'the sun'], egressLabel: 'the sun', egressIndefinite: 'a sun', gender: 'F', definite: true, properSurface: 'شَمْس', isCommon: true },
+  { id: 'moon', englishAliases: ['moon', 'the moon'], egressLabel: 'the moon', egressIndefinite: 'a moon', gender: 'M', definite: true, properSurface: 'قَمَر', isCommon: true },
+  { id: 'earth', englishAliases: ['earth', 'the earth'], egressLabel: 'the earth', egressIndefinite: 'earth', gender: 'F', definite: true, properSurface: 'أَرْض', isCommon: true },
+  { id: 'water', englishAliases: ['water', 'the water'], egressLabel: 'water', egressIndefinite: 'water', gender: 'M', definite: true, properSurface: 'مَاء', isCommon: true },
+  { id: 'fire', englishAliases: ['fire', 'the fire'], egressLabel: 'fire', egressIndefinite: 'fire', gender: 'F', definite: true, properSurface: 'نَار', isCommon: true },
+  { id: 'ice', englishAliases: ['ice', 'the ice'], egressLabel: 'ice', egressIndefinite: 'ice', gender: 'M', definite: true, properSurface: 'جَلِيد', isCommon: true },
+  { id: 'rain', englishAliases: ['rain', 'the rain'], egressLabel: 'rain', egressIndefinite: 'rain', gender: 'M', definite: true, properSurface: 'مَطَر', isCommon: true },
+  { id: 'street', englishAliases: ['street', 'streets', 'the street', 'a street'], egressLabel: 'the street', egressIndefinite: 'a street', gender: 'M', definite: true, properSurface: 'شَارِع', isCommon: true },
+  { id: 'road', englishAliases: ['road', 'roads', 'the road', 'a road'], egressLabel: 'the road', egressIndefinite: 'a road', gender: 'M', definite: true, properSurface: 'طَرِيق', isCommon: true },
+  { id: 'oxygen', englishAliases: ['oxygen', 'the oxygen'], egressLabel: 'oxygen', egressIndefinite: 'oxygen', gender: 'M', definite: true, properSurface: 'أُكْسُجِين', isCommon: true },
+  { id: 'heat', englishAliases: ['heat', 'the heat'], egressLabel: 'heat', egressIndefinite: 'heat', gender: 'F', definite: true, properSurface: 'حَرَارَة', isCommon: true },
+  { id: 'light', englishAliases: ['light', 'the light'], egressLabel: 'light', egressIndefinite: 'light', gender: 'M', definite: true, properSurface: 'ضَوْء', isCommon: true },
+  { id: 'reptile', englishAliases: ['reptile', 'reptiles', 'the reptile', 'a reptile'], egressLabel: 'the reptile', egressIndefinite: 'a reptile', gender: 'M', definite: true, properSurface: 'زَاحِف', isCommon: true },
+  { id: 'snake', englishAliases: ['snake', 'snakes', 'the snake', 'a snake'], egressLabel: 'the snake', egressIndefinite: 'a snake', gender: 'M', definite: true, properSurface: 'ثُعْبَان', isCommon: true },
+  { id: 'lion', englishAliases: ['lion', 'lions', 'the lion', 'a lion'], egressLabel: 'the lion', egressIndefinite: 'a lion', gender: 'M', definite: true, properSurface: 'أَسَد', isCommon: true },
+  { id: 'cat', englishAliases: ['cat', 'cats', 'the cat', 'a cat'], egressLabel: 'the cat', egressIndefinite: 'a cat', gender: 'M', definite: true, properSurface: 'قِطّ', isCommon: true },
+  { id: 'dog', englishAliases: ['dog', 'dogs', 'the dog', 'a dog'], egressLabel: 'the dog', egressIndefinite: 'a dog', gender: 'M', definite: true, properSurface: 'كَلْب', isCommon: true },
+  { id: 'horse', englishAliases: ['horse', 'horses', 'the horse', 'a horse'], egressLabel: 'the horse', egressIndefinite: 'a horse', gender: 'M', definite: true, properSurface: 'حِصَان', isCommon: true },
 ];
 
 /**
@@ -659,27 +743,50 @@ export function runDictionaryLookup(
     // 1. Check direct root syntax (e.g. ك-ت-ب)
     const rootEntryDirect = corpus.roots.find((r) => r.root === term);
     // 2. Check dictionary entries by normalized surface
-    const dictMatches = AR_TO_ENTRIES.get(normAr(term)) ?? [];
+    const termNorm = normAr(term);
+    const termBareNorm = termNorm.replace(/^ال/, '');
+    const dictMatches = AR_TO_ENTRIES.get(termNorm) ?? AR_TO_ENTRIES.get(termBareNorm) ?? [];
+    const expandedEntityMatch = EXPANDED_BILINGUAL_ENTITIES.find(
+      (e) =>
+        Boolean(e.properSurface) &&
+        (normAr(e.properSurface!) === termNorm ||
+          normAr(e.properSurface!).replace(/^ال/, '') === termBareNorm)
+    );
+    const expandedVerbByRootDirect = rootEntryDirect
+      ? EXPANDED_BILINGUAL_VERBS.find((v) => v.root === rootEntryDirect.root)
+      : EXPANDED_BILINGUAL_VERBS.find((v) => v.root === term.trim());
     // 3. Run Bidirectional FST upward analysis
     const fstAnalyses = rootEntryDirect ? [] : fstAnalyze(term, corpus);
     const primaryFst = fstAnalyses[0];
 
     const resolvedRoot =
       rootEntryDirect?.root ??
+      expandedVerbByRootDirect?.root ??
       dictMatches[0]?.root ??
+      expandedEntityMatch?.root ??
       (primaryFst && primaryFst.root.includes('-') ? primaryFst.root : undefined);
+
+    const expandedVerbMatch =
+      expandedVerbByRootDirect ??
+      (resolvedRoot ? EXPANDED_BILINGUAL_VERBS.find((v) => v.root === resolvedRoot) : undefined);
 
     const rootObj = resolvedRoot ? corpus.roots.find((r) => r.root === resolvedRoot) : undefined;
     const rootDictEntries = resolvedRoot ? ROOT_TO_ENTRIES.get(resolvedRoot) ?? [] : [];
 
     // Check proper / common nouns in corpus
     const nounMatch = corpus.proper_nouns.find(
-      (p) => normAr(p.surface) === normAr(term) || normAr(`ال${p.surface}`) === normAr(term)
+      (p) => normAr(p.surface) === termNorm || normAr(`ال${p.surface}`) === termNorm
     );
 
     const englishSet = new Set<string>();
     for (const d of [...dictMatches, ...rootDictEntries]) {
       for (const g of d.englishGlosses) englishSet.add(g);
+    }
+    if (expandedEntityMatch) {
+      for (const alias of expandedEntityMatch.englishAliases) englishSet.add(alias);
+    }
+    if (expandedVerbMatch) {
+      for (const form of expandedVerbMatch.englishForms) englishSet.add(form);
     }
     if (nounMatch?.gloss) englishSet.add(nounMatch.gloss);
     if (rootObj?.core_meaning) {
@@ -701,8 +808,20 @@ export function runDictionaryLookup(
       .slice(0, 2)
       .map((d) => ({ arabic: d.exampleArabic!, english: d.exampleEnglish! }));
 
-    const found = Boolean(resolvedRoot || nounMatch || dictMatches.length > 0 || fstAnalyses.length > 0);
-    const vocalized = dictMatches[0]?.arabicSurface ?? nounMatch?.surface ?? primaryFst?.surface ?? term;
+    const found = Boolean(
+      resolvedRoot ||
+      nounMatch ||
+      dictMatches.length > 0 ||
+      expandedEntityMatch ||
+      expandedVerbMatch ||
+      fstAnalyses.length > 0
+    );
+    const vocalized =
+      dictMatches[0]?.arabicSurface ??
+      expandedEntityMatch?.properSurface ??
+      nounMatch?.surface ??
+      primaryFst?.surface ??
+      term;
 
     if (!found) {
       return {
@@ -782,7 +901,7 @@ export function runDictionaryLookup(
     (e) => e.englishAliases.includes(lower) || e.englishAliases.includes(cleanEn)
   );
   const rootMeaningMatches = corpus.roots.filter((r) =>
-    r.core_meaning
+    (r.core_meaning ?? '')
       .toLowerCase()
       .split(/[/,;\s]+/)
       .some((tok) => tok === cleanEn || (cleanEn.length >= 4 && tok.startsWith(cleanEn)))

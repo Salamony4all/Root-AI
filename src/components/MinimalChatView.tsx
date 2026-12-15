@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Braces, Check, ChevronRight, Copy, CornerDownRight, FileUp } from 'lucide-react';
+import { ArrowUp, Braces, Check, ChevronRight, Copy, CornerDownRight, FileUp, Globe, Search } from 'lucide-react';
 import { DialogueMessage, DiscourseState } from '../engine/dialogue';
+import { shouldShowArabicSurfaceHeader } from '../engine/crossLingual';
 import type { DrawerSection } from './MinimalHeader';
 import { ThinkingTraceDisclosure } from './ThinkingTraceDisclosure';
 import { CraftArtifactCard } from './CraftArtifactCard';
@@ -70,12 +71,11 @@ interface StarterChipItem {
 const CAPABILITY_CARDS: ReadonlyArray<CapabilityCardItem> = [
   {
     id: 'cap-syntax',
-    domain: 'Arabic Core',
-    title: 'Syntactic & Semantic Deduction',
-    description: 'Unzip roots morphologically, enforce case & agreement, and deduce entailed facts.',
-    prompt: 'كَانَ الطَّالِبُ مُجْتَهِدًا',
-    previewLabel: 'كَانَ الطَّالِبُ مُجْتَهِدًا',
-    isArabic: true,
+    domain: 'Cross-Lingual Spec Core',
+    title: 'Deductive Verification & Inference',
+    description: 'Compile English or Arabic claims into root-pattern mathematical specs, enforce agreement, and deduce entailed facts.',
+    prompt: 'The student wrote the lesson',
+    previewLabel: 'The student wrote the lesson',
   },
   {
     id: 'cap-code',
@@ -220,7 +220,11 @@ export function MinimalChatView({
     window.setTimeout(() => setCopiedMsgId(null), 1600);
   };
 
-  const activeSkillCount = (discourseState.installedSkills ?? []).filter((s) => s.enabled).length;
+  const activeSkillCount =
+    (discourseState.installedSkills ?? []).filter((s) => s.enabled).length +
+    (discourseState.situationState?.learnedSkills?.length ?? 0) +
+    (discourseState.situationState?.irRules ?? []).filter((r) => (r.id ?? '').startsWith('IRR-IND-')).length +
+    (discourseState.situationState?.irFormulaLaws?.length ?? 0);
   const inputIsArabic = /[\u0600-\u06FF]/.test(input);
 
   return (
@@ -241,11 +245,12 @@ export function MinimalChatView({
                     مِيزَان
                   </div>
                   <h1 className="mt-2 [text-wrap:balance] text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl dark:text-slate-100">
-                    Deterministic Arabic-Core Reasoning
+                    Cross-Lingual Mathematical Spec Engine
                   </h1>
                   <p className="mx-auto mt-2 max-w-xl text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                    Verify syntax, compile skill-grounded code, run CPU Root-Graph Neural passes,
-                    and seal every answer with Horn-clause Datalog and SHA-256 proofs.
+                    Uses Arabic root-pattern algebra as an internal mathematical specification
+                    processor—reason across languages with tropical-semiring verification,
+                    Horn-clause Datalog, and SHA-256 proofs.
                   </p>
                 </div>
 
@@ -255,13 +260,13 @@ export function MinimalChatView({
                     <div>
                       <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                         <Braces className="h-3.5 w-3.5 shrink-0" />
-                        <span>Unified Arabic Algebra · Structured JSON Output &amp; Tool Calling</span>
+                        <span>Arabic Spec Algebra · Cross-Lingual JSON Output &amp; Tool Calling</span>
                       </div>
                       <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                        One core pipeline — project any response or custom{' '}
+                        One mathematical IR — project any English or Arabic prompt or custom{' '}
                         <code className="font-mono text-[11px]">schema &#123;...&#125;</code> into{' '}
                         <code className="font-mono text-[11px]">tool_calls</code>,{' '}
-                        <code className="font-mono text-[11px]">structured_output</code>, and FST Arabic synthesis.
+                        <code className="font-mono text-[11px]">structured_output</code>, and sealed proofs.
                       </p>
                     </div>
                   </div>
@@ -331,7 +336,7 @@ export function MinimalChatView({
             </div>
           ) : (
             <div className="mx-auto w-full max-w-3xl space-y-6 pb-4">
-              {messages.map((msg) => {
+              {messages.map((msg, msgIdx) => {
                 if (msg.role === 'user') {
                   const isAr = isPrimarilyArabic(msg.text);
                   return (
@@ -351,6 +356,11 @@ export function MinimalChatView({
                   );
                 }
 
+                const prevUserText =
+                  msgIdx > 0 && messages[msgIdx - 1]?.role === 'user'
+                    ? messages[msgIdx - 1].text
+                    : msg.thinkingTrace?.step1IngressIR.rawInput;
+
                 const showFollowUpQuery =
                   msg.status === 'VERIFIED' &&
                   msg.arabicIR === 'كَتَبَ الطَّالِبُ الدَّرْسَ' &&
@@ -366,7 +376,8 @@ export function MinimalChatView({
                 const isRedundantArabicHeader =
                   Boolean(normalizedArabicHeader) &&
                   (normalizedArabicHeader === normalizedBodyText ||
-                    normalizeDedup(normalizedArabicHeader) === normalizeDedup(normalizedBodyText));
+                    normalizeDedup(normalizedArabicHeader) === normalizeDedup(normalizedBodyText) ||
+                    normalizedBodyText.includes(normalizedArabicHeader));
                 const isParagraphBody = normalizedBodyText.startsWith('Paragraph Execution (');
                 const bodyLines = normalizedBodyText.split('\n');
 
@@ -389,6 +400,12 @@ export function MinimalChatView({
                 const suppressFragmentArHeader =
                   msg.structuredArtifact?.language === 'EN' &&
                   msg.structuredArtifact.kind === 'KNOWLEDGE_GROWTH';
+                const allowArabicSurfaceHeader = shouldShowArabicSurfaceHeader({
+                  userInput: prevUserText,
+                  traceLanguage: msg.thinkingTrace?.step1IngressIR.language,
+                  arabicText: msg.arabicText,
+                  bodyText: normalizedBodyText,
+                });
 
                 return (
                   <div key={msg.id} className="flex justify-start">
@@ -402,6 +419,7 @@ export function MinimalChatView({
 
                         {!showImmediateJsonCard &&
                           !suppressFragmentArHeader &&
+                          allowArabicSurfaceHeader &&
                           msg.arabicText &&
                           !isRedundantArabicHeader &&
                           !isParagraphBody && (() => {
@@ -749,6 +767,70 @@ export function MinimalChatView({
                           </div>
                         )}
 
+                        {msg.autoResearched && (
+                          <div className="flex items-center gap-1.5 pt-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                            <Globe className="h-3 w-3 shrink-0" />
+                            <span>
+                              {isPrimarilyArabic(msg.text)
+                                ? 'موثّق تلقائيًا من الويب وأُعيد البرهان'
+                                : 'Auto-grounded via verified Web SOT & re-proved'}
+                            </span>
+                          </div>
+                        )}
+
+                        {msg.disambiguationOptions && msg.disambiguationOptions.length > 0 && (
+                          <div
+                            className="space-y-1.5 pt-1"
+                            aria-label="Entity disambiguation choices"
+                          >
+                            <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                              {isPrimarilyArabic(msg.text)
+                                ? 'اختر المقصود لتوثيقه وإعادة البرهان:'
+                                : 'Select the intended entity to verify & re-prove:'}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {msg.disambiguationOptions.map((opt) => (
+                                <button
+                                  key={`${msg.id}-${opt.qid}`}
+                                  type="button"
+                                  disabled={sending}
+                                  aria-label={`Choose ${opt.label}${opt.description ? ` (${opt.description})` : ''} [${opt.qid}]`}
+                                  onClick={() => void submitPrompt(opt.command)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50/80 px-3 py-1.5 text-left text-xs font-medium text-amber-950 transition-colors hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100 dark:hover:bg-amber-950/70"
+                                >
+                                  <Globe className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
+                                  <span>
+                                    {opt.label}
+                                    {opt.description ? ` — ${opt.description}` : ''}
+                                    {opt.value !== undefined
+                                      ? ` (${opt.value}${opt.unit ? ` ${opt.unit}` : ''})`
+                                      : ''}
+                                  </span>
+                                  <span className="font-mono text-[10px] opacity-70">{opt.qid}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {msg.abductiveGapAction && (
+                          <div className="pt-1">
+                            <button
+                              type="button"
+                              disabled={sending}
+                              onClick={() => void submitPrompt(msg.abductiveGapAction!.command)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50/80 px-3 py-1.5 text-xs font-medium text-emerald-900 transition-colors hover:bg-emerald-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-950/80"
+                            >
+                              <Search className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                              <span>
+                                {isPrimarilyArabic(msg.text)
+                                  ? msg.abductiveGapAction.labelAr
+                                  : msg.abductiveGapAction.labelEn}
+                              </span>
+                            </button>
+                          </div>
+                        )}
+
                         {showFollowUpQuery && (
                           <div className="pt-1">
                             <button
@@ -898,7 +980,7 @@ export function MinimalChatView({
 
                 <button
                   type="button"
-                  onClick={() => onOpenDrawer(activeSkillCount === 0 ? 'skills' : 'kb')}
+                  onClick={() => onOpenDrawer(factCount === 0 ? 'skills' : 'kb')}
                   className="hidden truncate whitespace-nowrap font-mono text-[11px] tabular-nums text-slate-400 transition-colors hover:text-slate-700 sm:inline-block dark:text-slate-500 dark:hover:text-slate-300"
                 >
                   {factCount} fact{factCount === 1 ? '' : 's'} · {activeSkillCount} active skill

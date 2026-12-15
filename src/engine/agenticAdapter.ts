@@ -1432,7 +1432,9 @@ function synthesizeTopicCodeModule(params: {
       ``,
       `@dataclass(frozen=True)`,
       `class ${className}Input:`,
-      ...domainParams.map((p) => {
+      ...[...domainParams]
+        .sort((a, b) => Number(b.required) - Number(a.required))
+        .map((p) => {
         const pyType =
           p.type === 'integer'
             ? 'int'

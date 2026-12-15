@@ -7,3 +7,4 @@ coverage/
 .env*
 !.env.example
 .mizan-memory.json
+.mizan-sessions/

@@ -1438,7 +1438,7 @@ export function growSeedFromWebDocument(params: {
   sourceSha256: string;
   store: SeedKnowledgeStore;
 }): { nextStore: SeedKnowledgeStore; concept: GrownSeedConcept } {
-  const root = params.root && splitRootRadicals(params.root) ? params.root : 'ع-ل-م';
+  const root = params.root && splitRootRadicals(params.root) ? params.root : '';
   const summaryTerms = params.extract
     .replace(/[^a-zA-Z\u0600-\u06FF\s]/g, ' ')
     .split(/\s+/)
@@ -1466,7 +1466,7 @@ export function growSeedFromWebDocument(params: {
   );
 
   const newEdges: SeedRelationEdge[] = [];
-  if (root !== 'ع-ل-م') {
+  if (root && root !== 'ع-ل-م') {
     newEdges.push({ fromRoot: root, relation: 'ENTAILS', toRoot: 'ع-ل-م', weight: 1.0 });
   }
 
@@ -1756,10 +1756,10 @@ const CLASSICAL_ARABIC_ROOT_OVERRIDES: Readonly<Record<string, string>> = {
 export function deriveTriliteralRootFromArabicSurface(
   arabicWord: string,
   corpus: LexiconCorpus
-): { root: string; method: 'FST' | 'DICTIONARY' | 'SKELETON' } {
+): { root: string; method: 'FST' | 'DICTIONARY' | 'SKELETON' | 'UNGROUNDED' } {
   const firstWord = arabicWord.trim().split(/\s+/)[0] ?? arabicWord.trim();
   if (!/[\u0600-\u06FF]/.test(firstWord)) {
-    return { root: 'ع-ل-م', method: 'SKELETON' };
+    return { root: '', method: 'UNGROUNDED' };
   }
 
   // Check maddah-preserving forms FIRST so `آلة` / `الآلة` is never mis-stripped as `الـ`!
@@ -1833,7 +1833,7 @@ export function deriveTriliteralRootFromArabicSurface(
     // Doubled/geminate triliteral skeleton (e.g. ح-د -> ح-د-د)
     return { root: `${pick[0]}-${pick[1]}-${pick[1]}`, method: 'SKELETON' };
   }
-  return { root: 'ع-ل-م', method: 'SKELETON' };
+  return { root: '', method: 'UNGROUNDED' };
 }
 
 /**
@@ -1846,7 +1846,7 @@ export function synthesizeGrownConceptFromSeeds(params: {
   language: 'AR' | 'EN';
   arabicSurface: string;
   derivedRoot: string;
-  rootMethod: 'FST' | 'DICTIONARY' | 'SKELETON';
+  rootMethod: 'FST' | 'DICTIONARY' | 'SKELETON' | 'UNGROUNDED';
   isACategories: Array<{ en: string; ar: string; root: string }>;
   properties: string[];
   verifiedArabicClause?: string;

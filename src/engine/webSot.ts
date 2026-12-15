@@ -9,6 +9,7 @@ import {
 } from './proof';
 import { stripDiacritics } from './unzipper';
 import { compileEnglishToArabicIR } from './uxBridge';
+import { mizanApiFetch } from './apiSession';
 
 export interface WebSotDocument {
   ok: true;
@@ -831,7 +832,7 @@ export async function fetchWebSotLookup(
     if (aspect && aspect.trim()) {
       params.set('aspect', aspect.trim());
     }
-    const res = await fetch(`/api/web-sot/lookup?${params.toString()}`);
+    const res = await mizanApiFetch(`/api/web-sot/lookup?${params.toString()}`);
     const data = (await res.json()) as WebSotFetchResponse;
     return data;
   } catch (err) {
@@ -847,7 +848,7 @@ export async function fetchWebSotLookup(
  */
 export async function fetchWebSotUrl(url: string): Promise<WebSotFetchResponse> {
   try {
-    const res = await fetch('/api/web-sot/fetch', {
+    const res = await mizanApiFetch('/api/web-sot/fetch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url: url.trim() }),

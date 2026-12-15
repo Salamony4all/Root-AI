@@ -15,7 +15,7 @@ import { QuantitativeTriggerRule } from './quantTemporal';
 import { encodeFormsBitmask, registerDynamicRootBitmask } from './rootMatrix';
 import { sealRuleList } from './ruleCompiler';
 
-export type DomainPackId = 'general' | 'contracts' | 'engineering';
+export type DomainPackId = 'general' | 'contracts' | 'engineering' | 'physics' | 'biology';
 
 export interface DomainOntologyPack {
   id: DomainPackId;
@@ -210,10 +210,40 @@ export const ENGINEERING_DOMAIN_PACK: DomainOntologyPack = {
   ],
 };
 
+export const PHYSICS_DOMAIN_PACK: DomainOntologyPack = {
+  id: 'physics',
+  name: 'Physics & Hydrostatics',
+  arabicName: 'الْفِيزْيَاءُ وَتَوَازُنُ السَّوَائِلِ',
+  description: 'Opt-in Archimedes buoyancy and density-comparison axioms with verified physical constants.',
+  version: '1.0.0',
+  roots: [],
+  properNouns: [],
+  subsumptions: [],
+  verbBridges: [],
+  hornRules: [],
+  quantRules: [],
+};
+
+export const BIOLOGY_DOMAIN_PACK: DomainOntologyPack = {
+  id: 'biology',
+  name: 'Biology & Defeasible Taxonomy',
+  arabicName: 'عِلْمُ الْأَحْيَاءِ وَالتَّصْنِيفُ الِاسْتِثْنَائِيُّ',
+  description: 'Opt-in defeasible biological taxonomy with s(CASP) defaults and specificity exceptions.',
+  version: '1.0.0',
+  roots: [],
+  properNouns: [],
+  subsumptions: [],
+  verbBridges: [],
+  hornRules: [],
+  quantRules: [],
+};
+
 export const DOMAIN_PACK_CATALOG: Record<DomainPackId, DomainOntologyPack> = {
   general: GENERAL_DOMAIN_PACK,
   contracts: CONTRACTS_DOMAIN_PACK,
   engineering: ENGINEERING_DOMAIN_PACK,
+  physics: PHYSICS_DOMAIN_PACK,
+  biology: BIOLOGY_DOMAIN_PACK,
 };
 
 export interface ApplyDomainPacksResult {

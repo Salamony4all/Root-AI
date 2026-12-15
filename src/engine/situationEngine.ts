@@ -1,5 +1,6 @@
 import { canonicalStringify, sha256Hex } from './proof';
 import { VerbFormId } from './phonology';
+import type { LearnedEquivalenceLink, LearnedLexicalEntry } from './selfResearch';
 import {
   decomposeArabicParticiple,
   decomposeArabicVerb,
@@ -35,6 +36,9 @@ import {
 } from './canonicalEntity';
 import type { ExtractedRouteSpec } from './losslessFrontend';
 import type { UnifiedPropertyAssertion } from './worldClosure';
+import type { IRAttrFactNode, IRFactNode, IRFormulaLawNode, IRRuleNode } from './canonicalIR';
+import type { AxiomPackId } from './domainAxiomPacks';
+import type { LearnedLambdaSkill } from './lambdaLogicCore';
 
 /**
  * Deterministic Situation Calculus, Comparative Order DAG & Partition Conservation Engine
@@ -919,6 +923,21 @@ export interface SituationWorldState {
   routeSpecs?: ExtractedRouteSpec[];
   /** Phase 9: Dependency graph (`ruleId -> derived atom/state keys`) for belief revision */
   ruleDependencyGraph?: Record<string, string[]>;
+  /** Unified Spine Canonical IR Facts, Numeric Attributes, Universal/Defeasible Rules, Algebraic Formula Laws & Active Axiom Packs */
+  irFacts?: IRFactNode[];
+  irAttrFacts?: IRAttrFactNode[];
+  irRules?: IRRuleNode[];
+  irFormulaLaws?: IRFormulaLawNode[];
+  activeAxiomPacks?: AxiomPackId[];
+  /** FST-verified & Web-SOT-grounded dynamic CCG lexicon and bilingual E-Graph equivalence links */
+  learnedLexicon?: LearnedLexicalEntry[];
+  learnedEquivalences?: LearnedEquivalenceLink[];
+  /** Cross-turn stateful linear algebraic constraints (e.g. "x + y = 10", "x - y = 2") */
+  algebraicConstraints?: string[];
+  /** Phase 2 DreamCoder-style verified functional skills & wake-sleep abstracted templates */
+  learnedSkills?: LearnedLambdaSkill[];
+  /** Rolling history of TCB-verified Lambda-Logic program texts for Stitch cross-task sleep compression */
+  verifiedLambdaHistory?: string[];
   eventLog: Array<{
     step: number;
     kind: string;
@@ -951,6 +970,16 @@ export function createEmptySituationState(): SituationWorldState {
     unifiedProperties: [],
     routeSpecs: [],
     ruleDependencyGraph: {},
+    irFacts: [],
+    irAttrFacts: [],
+    irRules: [],
+    irFormulaLaws: [],
+    activeAxiomPacks: [],
+    learnedLexicon: [],
+    learnedEquivalences: [],
+    algebraicConstraints: [],
+    learnedSkills: [],
+    verifiedLambdaHistory: [],
     eventLog: [],
   };
 }
@@ -966,7 +995,15 @@ export function hasSituationKnowledge(state?: SituationWorldState | null): boole
     (state.unitRates?.length ?? 0) > 0 ||
     (state.unifiedLaws?.length ?? 0) > 0 ||
     (state.unifiedProperties?.length ?? 0) > 0 ||
-    (state.routeSpecs?.length ?? 0) > 0
+    (state.routeSpecs?.length ?? 0) > 0 ||
+    (state.irFacts?.length ?? 0) > 0 ||
+    (state.irAttrFacts?.length ?? 0) > 0 ||
+    (state.irRules?.length ?? 0) > 0 ||
+    (state.irFormulaLaws?.length ?? 0) > 0 ||
+    (state.learnedLexicon?.length ?? 0) > 0 ||
+    (state.learnedEquivalences?.length ?? 0) > 0 ||
+    (state.algebraicConstraints?.length ?? 0) > 0 ||
+    (state.learnedSkills?.length ?? 0) > 0
   );
 }
 
@@ -1369,6 +1406,28 @@ function cloneState(state: SituationWorldState): SituationWorldState {
     ruleDependencyGraph: Object.fromEntries(
       Object.entries(state.ruleDependencyGraph ?? {}).map(([k, v]) => [k, [...v]])
     ),
+    irFacts: (state.irFacts ?? []).map((f) => ({ ...f, atoms: [...f.atoms] })),
+    irAttrFacts: (state.irAttrFacts ?? []).map((a) => ({ ...a })),
+    irRules: (state.irRules ?? []).map((r) => ({
+      ...r,
+      forallVars: [...r.forallVars],
+      premises: [...r.premises],
+      ...(r.attrConstraints ? { attrConstraints: r.attrConstraints.map((c) => ({ ...c })) } : {}),
+    })),
+    irFormulaLaws: (state.irFormulaLaws ?? []).map((fl) => ({
+      ...fl,
+      inputBindings: fl.inputBindings.map((b) => ({ ...b })),
+    })),
+    activeAxiomPacks: [...(state.activeAxiomPacks ?? [])],
+    learnedLexicon: (state.learnedLexicon ?? []).map((l) => ({ ...l })),
+    learnedEquivalences: (state.learnedEquivalences ?? []).map((e) => ({ ...e })),
+    algebraicConstraints: [...(state.algebraicConstraints ?? [])],
+    learnedSkills: (state.learnedSkills ?? []).map((s) => ({
+      ...s,
+      params: [...s.params],
+      ...(s.templateTokens ? { templateTokens: [...s.templateTokens] } : {}),
+    })),
+    verifiedLambdaHistory: [...(state.verifiedLambdaHistory ?? [])],
     eventLog: [...state.eventLog],
   };
 }
@@ -1472,6 +1531,7 @@ export type ParsedSituationStatement =
       recipient?: string;
       itemRaw: string;
       delta: bigint;
+      fraction?: { num: bigint; den: bigint; label: string };
     }
   | {
       kind: 'STATE_ASSIGN';
@@ -1933,6 +1993,126 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
         };
       }
     }
+
+    // Fractional / percentage inventory transfers & consumption (EN & AR)
+    // e.g. "She gives half to Ali", "Sara gives half of her apples to Ali", "Sara gives 25% of them to Ali",
+    //      "Sara eats a quarter of her apples", "أعطت سارة نصفها لعلي", "أعطى علي ربع التفاح لسارة"
+    const parseFractionOrPercent = (rawFrac: string): { num: bigint; den: bigint; label: string } | null => {
+      const f = rawFrac.trim().toLowerCase().replace(/\s+/g, ' ');
+      if (/^(?:a\s+|one\s+)?half$/.test(f)) return { num: 1n, den: 2n, label: '1/2' };
+      if (/^(?:a\s+|one\s+)?third$/.test(f)) return { num: 1n, den: 3n, label: '1/3' };
+      if (/^two\s+thirds$/.test(f)) return { num: 2n, den: 3n, label: '2/3' };
+      if (/^(?:a\s+|one\s+)?(?:quarter|fourth)$/.test(f)) return { num: 1n, den: 4n, label: '1/4' };
+      if (/^three\s+(?:quarters|fourths)$/.test(f)) return { num: 3n, den: 4n, label: '3/4' };
+      if (/^(?:a\s+|one\s+)?fifth$/.test(f)) return { num: 1n, den: 5n, label: '1/5' };
+      if (/^(?:a\s+|one\s+)?tenth$/.test(f)) return { num: 1n, den: 10n, label: '1/10' };
+      const pct = f.match(/^(\d{1,3})\s*(?:%|percent|بالمئة|بالمائة|في\s+المئة)$/);
+      if (pct) {
+        const pVal = BigInt(pct[1]);
+        if (pVal > 0n && pVal <= 100n) return { num: pVal, den: 100n, label: `${pVal.toString()}%` };
+      }
+      const slash = f.match(/^(\d{1,4})\s*\/\s*(\d{1,4})$/);
+      if (slash) {
+        const num = BigInt(slash[1]);
+        const den = BigInt(slash[2]);
+        if (num > 0n && den > 0n && num <= den) return { num, den, label: `${num.toString()}/${den.toString()}` };
+      }
+      const arBare = rawFrac.trim().replace(/[\u064B-\u065F\u0670]/g, '').replace(/(?:ها|هم|هن|ه)$/, '');
+      if (arBare === 'نصف' || arBare === 'نص') return { num: 1n, den: 2n, label: '1/2' };
+      if (arBare === 'ثلث') return { num: 1n, den: 3n, label: '1/3' };
+      if (arBare === 'ثلثي' || arBare === 'ثلثين') return { num: 2n, den: 3n, label: '2/3' };
+      if (arBare === 'ربع') return { num: 1n, den: 4n, label: '1/4' };
+      if (/^ثلاثة\s+[أا]رباع$/.test(arBare)) return { num: 3n, den: 4n, label: '3/4' };
+      if (arBare === 'خمس') return { num: 1n, den: 5n, label: '1/5' };
+      return null;
+    };
+
+    const EN_FRAC_PAT = '((?:(?:a|one|two|three)\\s+)?(?:half|thirds?|quarters?|fourths?|fifths?|tenths?)|\\d{1,3}\\s*(?:%|percent)|\\d{1,4}\\/\\d{1,4})';
+    const mEnFracGive = input.match(
+      new RegExp(
+        `^([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\\s+${EN_TRANSFER_VERBS.replace('(?:', '(')}\\s+${EN_FRAC_PAT}(?:\\s+of\\s+(?:(?:her|his|their|the)\\s+)?([A-Za-z]+))?\\s+to\\s+([A-Za-z][A-Za-z0-9 _'-]{0,25})$`,
+        'i'
+      )
+    );
+    if (mEnFracGive) {
+      const frac = parseFractionOrPercent(mEnFracGive[3]);
+      if (frac) {
+        const itemCand = mEnFracGive[4] && !/^(?:them|it|those|these)$/i.test(mEnFracGive[4]) ? cleanDisplay(mEnFracGive[4]) : '__IMPLICIT__';
+        const vLow = mEnFracGive[2].toLowerCase();
+        return {
+          kind: 'INVENTORY_DELTA',
+          verbClass: vLow.startsWith('sell') || vLow === 'sold' ? 'sell' : 'transfer',
+          actor: cleanDisplay(mEnFracGive[1]),
+          recipient: cleanDisplay(mEnFracGive[5]),
+          itemRaw: itemCand,
+          delta: 0n,
+          fraction: frac,
+        };
+      }
+    }
+    const mEnFracAct = input.match(
+      new RegExp(
+        `^([A-Za-z][A-Za-z0-9 _'-]{0,25}?)\\s+${EN_ACT_VERBS}\\s+${EN_FRAC_PAT}(?:\\s+of\\s+(?:(?:her|his|their|the)\\s+)?([A-Za-z]+))?$`,
+        'i'
+      )
+    );
+    if (mEnFracAct) {
+      const frac = parseFractionOrPercent(mEnFracAct[3]);
+      if (frac) {
+        const vWord = mEnFracAct[2].toLowerCase();
+        const vc: 'acquire' | 'lose' | 'consume' =
+          /^(?:lose|loses|lost|drop|drops|dropped|remove|removes|removed)$/.test(vWord)
+            ? 'lose'
+            : /^(?:eat|eats|ate|consume|consumes|consumed|spend|spends|spent|use|uses|used)$/.test(vWord)
+              ? 'consume'
+              : 'acquire';
+        const itemCand = mEnFracAct[4] && !/^(?:them|it|those|these)$/i.test(mEnFracAct[4]) ? cleanDisplay(mEnFracAct[4]) : '__IMPLICIT__';
+        return {
+          kind: 'INVENTORY_DELTA',
+          verbClass: vc,
+          actor: cleanDisplay(mEnFracAct[1]),
+          itemRaw: itemCand,
+          delta: 0n,
+          fraction: frac,
+        };
+      }
+    }
+    // Arabic fractional transfer / consume: "أعطت سارة نصفها لعلي" / "أعطى علي ربع التفاح لسارة" / "أكلت سارة نصف التفاح"
+    const mArFracGive = input.match(
+      /^(?:أعطى|اعطى|أعطت|اعطت|باع|باعت|منح|منحت)\s+([\u0621-\u064A]{2,})\s+(نصفها|نصفهم|نصفه|نصف|ربعها|ربعه|ربع|ثلثها|ثلثه|ثلث|خمسها|خمسه|خمس|\d{1,3}%)(?:\s+([\u0621-\u064A]{2,}))?\s+(?:ل|إلى\s+|الى\s+)([\u0621-\u064A]{2,})$/
+    );
+    if (mArFracGive) {
+      const frac = parseFractionOrPercent(mArFracGive[2]);
+      if (frac) {
+        const isSell = input.startsWith('باع');
+        return {
+          kind: 'INVENTORY_DELTA',
+          verbClass: isSell ? 'sell' : 'transfer',
+          actor: cleanDisplay(mArFracGive[1]),
+          recipient: cleanDisplay(mArFracGive[4]),
+          itemRaw: mArFracGive[3] ? cleanDisplay(mArFracGive[3]) : '__IMPLICIT__',
+          delta: 0n,
+          fraction: frac,
+        };
+      }
+    }
+    const mArFracAct = input.match(
+      /^(?:أكل|اكل|أكلت|اكلت|فقد|فقدت|خسر|خسرت|أنفق|انفق|أنفقت|انفقت)\s+([\u0621-\u064A]{2,})\s+(نصفها|نصفهم|نصفه|نصف|ربعها|ربعه|ربع|ثلثها|ثلثه|ثلث|خمسها|خمسه|خمس|\d{1,3}%)(?:\s+([\u0621-\u064A]{2,}))?$/
+    );
+    if (mArFracAct) {
+      const frac = parseFractionOrPercent(mArFracAct[2]);
+      if (frac) {
+        const isLose = /^(?:فقد|خسر)/.test(input);
+        return {
+          kind: 'INVENTORY_DELTA',
+          verbClass: isLose ? 'lose' : 'consume',
+          actor: cleanDisplay(mArFracAct[1]),
+          itemRaw: mArFracAct[3] ? cleanDisplay(mArFracAct[3]) : '__IMPLICIT__',
+          delta: 0n,
+          fraction: frac,
+        };
+      }
+    }
   }
 
   // 8. ARABIC STATE ASSIGNMENT:
@@ -2045,6 +2225,35 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
     }
   }
 
+  // 8B. STANDALONE ARABIC ROOM LOCATION: "علي في المطبخ" (positive only, disjoint house rooms,
+  //     leaving negated "علي ليس في المطبخ" to Disjunctive Syllogism in unifiedBrain)
+  {
+    const mArLoc = input.match(/^([\u0621-\u064A]{2,})\s+(?:في|داخل)\s+((?:ال)?[\u0621-\u064A]{2,})$/);
+    if (mArLoc) {
+      const subjRaw = cleanDisplay(mArLoc[1]);
+      const subjBare = subjRaw.replace(/[\u064B-\u065F\u0670]/g, '');
+      const placeRaw = cleanDisplay(mArLoc[2]);
+      const placeBare = placeRaw
+        .replace(/[\u064B-\u065F\u0670]/g, '')
+        .replace(/^ال/, '')
+        .replace(/ة$/, 'ه')
+        .replace(/[أإآ]/g, 'ا');
+      const isRoom = V7_DISJOINT_PLACE_GROUPS.house_parts.includes(placeBare);
+      if (
+        isRoom &&
+        !/^(?:هل|من|أين|اين|في|ليس|ليست|كل|جميع|إما|اما|كان|كانت|ما|لا|لم|لن)$/.test(subjBare)
+      ) {
+        return {
+          kind: 'FRAME_EVENT',
+          verbClass: 'stay',
+          negated: false,
+          agent: subjRaw,
+          place: placeRaw,
+        };
+      }
+    }
+  }
+
   // 9. ARABIC VERB FRAME EVENTS (VSO + Negated VSO + SVO):
   //    Handles:
   //      "دخل موسى المطبخ"
@@ -2141,10 +2350,21 @@ export function parseSituationStatement(rawInput: string): ParsedSituationStatem
       const VERB_IDAFAH_HOMOGRAPHS = new Set([
         'علم', 'درس', 'عمل', 'حكم', 'طلب', 'فهم', 'كتب', 'ضرب', 'قتل', 'شرب', 'اكل',
       ]);
+      const MODAL_VOLITIVE_VERBS = new Set([
+        'اريد', 'نريد', 'تريد', 'يريد', 'احب', 'نحب', 'استطيع', 'نستطيع',
+        'اقدر', 'نقدر', 'يمكن', 'يجب', 'ينبغي', 'اتمنى', 'اود', 'ابغى', 'ابي', 'بدي', 'عايز', 'عاوز',
+      ]);
       const vowelMarkedTokens = tokens.filter((t) => /[\u064E-\u0650\u064B-\u064D]/.test(t)).length;
       const hasLatinOrDigit = /[A-Za-z0-9/\\=]/.test(input);
       const hasMalformedArticle = tokens.some((t) => stripArabicDiacritics(t).startsWith('الال'));
-      if (vowelMarkedTokens < 2 && !hasLatinOrDigit && !hasMalformedArticle && tokens.length >= 2 && tokens.length <= 4) {
+      if (
+        !MODAL_VOLITIVE_VERBS.has(v0Norm) &&
+        vowelMarkedTokens < 2 &&
+        !hasLatinOrDigit &&
+        !hasMalformedArticle &&
+        tokens.length >= 2 &&
+        tokens.length <= 4
+      ) {
         const decomp = decomposeArabicVerb(tokens[0], { jussiveContext: negated });
         if (decomp && !tokens.slice(1).some((t) => ['ان', 'بان', 'لان', 'اذا', 'لو'].includes(normalizeVerbToken(t)))) {
           const subjTok = tokens[1];
@@ -2424,6 +2644,27 @@ function parseEnglishFrameEvent(input: string): ParsedSituationStatement | null 
 
   m = tryMatch(new RegExp(`${prefix}(?:stayed|stay|remained|remain)\\s+in\\s+(?:the\\s+)?([A-Za-z][A-Za-z0-9 _'-]{1,30})$`, 'i'));
   if (m) return { kind: 'FRAME_EVENT', verbClass: 'stay', negated, agent: actorOf(m), place: cleanDisplay(g(m, 2)) };
+
+  // Standalone positive spatial location for canonical disjoint rooms ("Ali is in the kitchen")
+  // Note: negated "Ali is not in the kitchen" is left to Disjunctive Syllogism in unifiedBrain.
+  const mLoc = input.match(/^([A-Za-z\u0600-\u06FF][A-Za-z\u0600-\u06FF0-9 _'-]{0,25}?)\s+(?:is|was)\s+(?:in|inside|at)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 _'-]{1,30})$/i);
+  if (mLoc) {
+    const subjRaw = cleanDisplay(mLoc[1]);
+    const placeRaw = cleanDisplay(mLoc[2]);
+    const placeNorm = placeRaw.toLowerCase().trim();
+    if (
+      V7_DISJOINT_PLACE_GROUPS.house_parts.includes(placeNorm) &&
+      !/^(?:either|neither|if|when|where|who|what|is|are|was|were|all|every|no|someone|anyone|nobody)\b/i.test(subjRaw)
+    ) {
+      return {
+        kind: 'FRAME_EVENT',
+        verbClass: 'stay',
+        negated: false,
+        agent: subjRaw,
+        place: placeRaw,
+      };
+    }
+  }
 
   // Put / drop in place
   m = tryMatch(new RegExp(`${prefix}(?:put|placed|place|dropped|drop|left|leave)\\s+(?:the\\s+|a\\s+)?([A-Za-z][A-Za-z0-9 _'-]{1,25}?)\\s+(?:in|into|on|at)\\s+(?:the\\s+)?([A-Za-z][A-Za-z0-9 _'-]{1,25})$`, 'i'));
@@ -3605,22 +3846,58 @@ export async function applySituationStatement(
     }
 
     const isOutflow = parsed.verbClass === 'transfer' || parsed.verbClass === 'sell' || parsed.verbClass === 'lose' || parsed.verbClass === 'consume';
-    const signedDelta = isOutflow ? -parsed.delta : parsed.delta;
-
     const existingActorLedger = next.inventories[actorKey]?.[itemInfo.key];
     const currentActorBal = existingActorLedger ? BigInt(existingActorLedger.count) : 0n;
+
+    let effectiveDelta = parsed.delta;
+    let fracNote = '';
+    if (parsed.fraction) {
+      if (!existingActorLedger) {
+        return {
+          status: 'IGNORED',
+          nextState: prevState,
+          explanation: `Cannot compute ${parsed.fraction.label} of "${getDisplay(next, actorKey)}"'s ${itemInfo.display}: no verified balance exists yet.`,
+          arabicSummary: `لا يمكن حساب (${parsed.fraction.label}) من رصيد «${getDisplay(next, actorKey)}» قبل إثبات الرصيد الابتدائي.`,
+          proofSteps: [],
+          proofHash: await seal({ kind: 'INVENTORY_FRACTION_UNBOUND', actorKey, itemKey: itemInfo.key, fraction: parsed.fraction.label }),
+        };
+      }
+      const scaled = currentActorBal * parsed.fraction.num;
+      if (scaled % parsed.fraction.den !== 0n) {
+        const h = await seal({
+          halt: 'INVENTORY_NON_INTEGER_FRACTION',
+          actorKey,
+          itemKey: itemInfo.key,
+          have: currentActorBal.toString(),
+          fraction: parsed.fraction.label,
+        });
+        return {
+          status: 'CONTRADICTION_HALT',
+          nextState: prevState,
+          explanation: `CONTRADICTION HALT: ${parsed.fraction.label} of ${currentActorBal.toString()} ${itemInfo.display} (${scaled.toString()}/${parsed.fraction.den.toString()}) is not an exact whole number of discrete items.`,
+          arabicSummary: `توقّف حسابي: (${parsed.fraction.label}) من ${currentActorBal.toString()} لا يساوي عدداً صحيحاً من الوحدات.`,
+          proofSteps: [`${currentActorBal.toString()} × ${parsed.fraction.num.toString()} / ${parsed.fraction.den.toString()} is non-integer`],
+          proofHash: h,
+          contradictionWitness: `${currentActorBal.toString()} * ${parsed.fraction.label} ∉ ℤ`,
+        };
+      }
+      effectiveDelta = scaled / parsed.fraction.den;
+      fracNote = ` (${parsed.fraction.label} of ${currentActorBal.toString()} = ${effectiveDelta.toString()})`;
+    }
+
+    const signedDelta = isOutflow ? -effectiveDelta : effectiveDelta;
     const newActorBal = currentActorBal + signedDelta;
 
     if (isOutflow && existingActorLedger && newActorBal < 0n) {
-      const h = await seal({ halt: 'INVENTORY_UNDERFLOW', actorKey, itemKey: itemInfo.key, have: currentActorBal.toString(), delta: parsed.delta.toString() });
+      const h = await seal({ halt: 'INVENTORY_UNDERFLOW', actorKey, itemKey: itemInfo.key, have: currentActorBal.toString(), delta: effectiveDelta.toString() });
       return {
         status: 'CONTRADICTION_HALT',
         nextState: prevState,
-        explanation: `CONTRADICTION HALT: Inventory underflow — "${getDisplay(next, actorKey)}" holds ${currentActorBal.toString()} ${itemInfo.display} and cannot give/lose ${parsed.delta.toString()}.`,
-        arabicSummary: `توقّف تناقض في الرصيد: مع «${getDisplay(next, actorKey)}» ${currentActorBal.toString()} فقط ولا يمكنه إخراج ${parsed.delta.toString()}.`,
-        proofSteps: [`Current balance = ${currentActorBal.toString()}`, `Requested outflow = ${parsed.delta.toString()} → ${newActorBal.toString()} < 0`],
+        explanation: `CONTRADICTION HALT: Inventory underflow — "${getDisplay(next, actorKey)}" holds ${currentActorBal.toString()} ${itemInfo.display} and cannot give/lose ${effectiveDelta.toString()}.`,
+        arabicSummary: `توقّف تناقض في الرصيد: مع «${getDisplay(next, actorKey)}» ${currentActorBal.toString()} فقط ولا يمكنه إخراج ${effectiveDelta.toString()}.`,
+        proofSteps: [`Current balance = ${currentActorBal.toString()}`, `Requested outflow = ${effectiveDelta.toString()} → ${newActorBal.toString()} < 0`],
         proofHash: h,
-        contradictionWitness: `${currentActorBal.toString()} - ${parsed.delta.toString()} < 0`,
+        contradictionWitness: `${currentActorBal.toString()} - ${effectiveDelta.toString()} < 0`,
       };
     }
 
@@ -3639,14 +3916,14 @@ export async function applySituationStatement(
       proofHash,
     };
 
-    const steps = [`${getDisplay(next, actorKey)}: ${currentActorBal.toString()} ${signedDelta >= 0n ? '+' : ''}${signedDelta.toString()} = ${newActorBal.toString()} (${itemInfo.key})`];
+    const steps = [`${getDisplay(next, actorKey)}: ${currentActorBal.toString()} ${signedDelta >= 0n ? '+' : ''}${signedDelta.toString()}${fracNote} = ${newActorBal.toString()} (${itemInfo.key})`];
 
     if (parsed.recipient) {
       const recKey = resolveKnownEntityKey(parsed.recipient, next);
       recordDisplay(next, recKey, parsed.recipient);
       const existingRec = next.inventories[recKey]?.[itemInfo.key];
       const curRecBal = existingRec ? BigInt(existingRec.count) : 0n;
-      const newRecBal = curRecBal + parsed.delta;
+      const newRecBal = curRecBal + effectiveDelta;
       if (!next.inventories[recKey]) next.inventories[recKey] = {};
       next.inventories[recKey][itemInfo.key] = {
         ownerKey: recKey,
@@ -3656,11 +3933,11 @@ export async function applySituationStatement(
         count: newRecBal.toString(),
         history: [
           ...(existingRec?.history ?? []),
-          { step, delta: `+${parsed.delta.toString()}`, balance: newRecBal.toString(), premise },
+          { step, delta: `+${effectiveDelta.toString()}`, balance: newRecBal.toString(), premise },
         ],
         proofHash,
       };
-      steps.push(`${getDisplay(next, recKey)}: ${curRecBal.toString()} + ${parsed.delta.toString()} = ${newRecBal.toString()} (${itemInfo.key})`);
+      steps.push(`${getDisplay(next, recKey)}: ${curRecBal.toString()} + ${effectiveDelta.toString()} = ${newRecBal.toString()} (${itemInfo.key})`);
     }
 
     next.eventLog.push({ step, kind: 'INVENTORY_DELTA', premise, summary: steps.join(' | '), proofHash });

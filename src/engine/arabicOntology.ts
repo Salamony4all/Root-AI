@@ -273,7 +273,7 @@ export const DEFAULT_ARABIC_ONTOLOGY: ArabicOntologyPack = {
 const PROTECTED_AN_STEMS = new Set(['انسان', 'عمان', 'سلطان', 'بنيان', 'برهان', 'لسان', 'مكان', 'زمان']);
 const SHORT_VOWELS_ONT = new Set(['\u064E', '\u064F', '\u0650', '\u0652', '\u064B', '\u064C', '\u064D']);
 
-function normalizeBareNominal(surface: string): string {
+export function normalizeBareNominal(surface: string): string {
   const withoutAccAlif = surface.trim().replace(/(?:\u064Bا|ا\u064B)$/, '');
   const base = stripDiacritics(withoutAccAlif)
     .replace(/[أإآٱ]/g, 'ا')
@@ -290,7 +290,7 @@ function normalizeBareNominal(surface: string): string {
  * is phonologically compatible with a vocalized ontology concept (e.g. كِتَاب vs كُتَّاب,
  * طُلَّاب vs طِلَاب). Unvoweled surfaces remain compatible with any matching skeleton.
  */
-function isVocalizedStemCompatible(surface: string, conceptArabic: string): boolean {
+export function isVocalizedStemCompatible(surface: string, conceptArabic: string): boolean {
   const extractSlots = (word: string) => {
     // Strip leading definite article الـ (with optional sukun/sun-letter shadda handled below)
     // and trailing accusative tanwīn orthographic alif (ـًا / اً)

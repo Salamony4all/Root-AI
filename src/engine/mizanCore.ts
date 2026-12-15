@@ -16,16 +16,20 @@ import {
   StructuredArtifactOutput,
 } from './dialogue';
 import { WebSotFetchResponse } from './webSot';
+import type { AutoformalizerProvider } from './certifiedAutoformalizer';
 import { applyDomainPacks, DomainPackId } from './domainPacks';
 import { VerifiedFact, VerifiedFactStore } from './factStore';
 import { DEFAULT_HORN_RULES, HornRule } from './generalReasoner';
 import { DEFAULT_LEXICON, LexiconCorpus } from './lexicon';
 import { createEmptyMultiClauseMemory, MultiClauseMemory } from './multiClause';
 import { canonicalStringify, ProofCache, sha256Hex } from './proof';
+import { isValidProofCertificate, ProofCertificate } from './proofCertificate';
 import { createEmptyQuantTemporalStore, QuantTemporalStore } from './quantTemporal';
+import { createEmptySituationState } from './situationEngine';
+import { applyVerifiableAxiomPackToSituationState } from './unifiedSpine';
 
 export { computeMerkleRoot, splitArabicParagraph };
-export type { ParagraphSentenceSummary };
+export type { ParagraphSentenceSummary, ProofCertificate };
 
 // =========================================================================
 // HEADLESS ENGINE API CONTRACT (ZERO REACT / ZERO DOM DEPENDENCIES)
@@ -52,6 +56,14 @@ export interface MizanRunResult {
   trace: ArabicCoreThinkingTrace | null;
   newState: MizanEngineState;
   proofHash: string;
+  /** TCB-minted cryptographic proof certificate backing VERIFIED/DEDUCED responses */
+  proofCertificate?: ProofCertificate;
+  /** Structured HALT category (e.g. UNGROUNDED_PREDICATE) when status === 'HALT' */
+  haltCategory?: string;
+  /** Exact ungrounded token(s) when halting on UNGROUNDED_PREDICATE */
+  ungroundedTokens?: readonly string[];
+  /** True when output came from a quarantined sandbox tool (e.g. /neural) outside the TCB */
+  quarantined?: boolean;
   paragraphResults?: ParagraphSentenceSummary[];
   correspondenceDraft?: CorrespondenceDraft;
   structuredArtifact?: StructuredArtifactOutput;
@@ -97,13 +109,22 @@ export async function createMizanEngineState(
   const quantStore = createEmptyQuantTemporalStore();
   quantStore.quantRules = [...applied.quantRules];
 
+  let discourseState = createInitialDiscourseState();
+  let sitState = discourseState.situationState ?? createEmptySituationState();
+  for (const pid of applied.activePacks) {
+    if (pid === 'physics' || pid === 'biology') {
+      sitState = applyVerifiableAxiomPackToSituationState(sitState, pid);
+    }
+  }
+  discourseState = { ...discourseState, situationState: sitState };
+
   return {
     activePacks: applied.activePacks,
     corpus: applied.corpus,
     ontology: applied.ontology,
     facts: [],
     rules: compiledRules,
-    discourseState: createInitialDiscourseState(),
+    discourseState,
     quantStore,
     multiClauseMemory: createEmptyMultiClauseMemory(),
     proofChain: [],
@@ -133,6 +154,13 @@ export async function applyPacksToMizanState(
     quantRules: [...applied.quantRules],
   };
 
+  let sitState = state.discourseState.situationState ?? createEmptySituationState();
+  for (const pid of applied.activePacks) {
+    if (pid === 'physics' || pid === 'biology') {
+      sitState = applyVerifiableAxiomPackToSituationState(sitState, pid);
+    }
+  }
+
   return {
     valid: true,
     errors: [],
@@ -142,6 +170,7 @@ export async function applyPacksToMizanState(
       corpus: applied.corpus,
       ontology: applied.ontology,
       rules: compiledRules,
+      discourseState: { ...state.discourseState, situationState: sitState },
       quantStore: nextQuantStore,
     },
   };
@@ -177,7 +206,10 @@ function mapMessageStatusToCoreStatus(msg: DialogueMessage): MizanRunStatus {
 export async function runMizan(
   input: string,
   state?: MizanEngineState,
-  options?: { webSotFetcher?: (queryOrUrl: string) => Promise<WebSotFetchResponse> }
+  options?: {
+    webSotFetcher?: (queryOrUrl: string) => Promise<WebSotFetchResponse>;
+    autoformalizerProvider?: AutoformalizerProvider;
+  }
 ): Promise<MizanRunResult> {
   const baseState = state ?? (await createMizanEngineState(['general']));
   const factStore = hydrateFactStore(baseState.facts);
@@ -200,6 +232,7 @@ export async function runMizan(
     quantStore: nextQuantStore,
     multiClauseMemory: nextMultiMem,
     webSotFetcher: options?.webSotFetcher,
+    autoformalizerProvider: options?.autoformalizerProvider,
     onCommitVerifiedRun: (run, provenance) => {
       const res = factStore.commit(run, provenance);
       nextFacts = factStore.getAll();
@@ -246,13 +279,32 @@ export async function runMizan(
     proofChain: [...baseState.proofChain, proofHash],
   };
 
+  const rawStatus = mapMessageStatusToCoreStatus(turn.assistantMessage);
+  const validCertificate = isValidProofCertificate(turn.assistantMessage.proofCertificate)
+    ? turn.assistantMessage.proofCertificate
+    : undefined;
+  // TCB Invariant: non-quarantined reasoning verdicts of VERIFIED/DEDUCED must carry a valid ProofCertificate
+  const enforcedStatus: MizanRunStatus =
+    (rawStatus === 'VERIFIED' || rawStatus === 'DEDUCED') &&
+    !validCertificate &&
+    !turn.assistantMessage.quarantined &&
+    turn.assistantMessage.speechAct !== 'TOOL_COMMAND'
+      ? 'HALT'
+      : rawStatus;
+
   return {
-    status: mapMessageStatusToCoreStatus(turn.assistantMessage),
+    status: enforcedStatus,
     restoredArabic: turn.assistantMessage.arabicText ?? turn.assistantMessage.arabicIR ?? null,
     answer: turn.assistantMessage.text,
     trace: turn.assistantMessage.thinkingTrace ?? null,
     newState,
     proofHash,
+    proofCertificate: validCertificate,
+    haltCategory:
+      turn.assistantMessage.haltCategory ??
+      (enforcedStatus === 'HALT' && rawStatus !== 'HALT' ? 'MISSING_PROOF_CERTIFICATE' : undefined),
+    ungroundedTokens: turn.assistantMessage.ungroundedTokens,
+    quarantined: turn.assistantMessage.quarantined,
     paragraphResults: turn.paragraphResults,
     correspondenceDraft: turn.assistantMessage.correspondenceDraft,
     structuredArtifact: turn.assistantMessage.structuredArtifact,

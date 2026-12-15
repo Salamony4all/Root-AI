@@ -7,9 +7,10 @@ import {
   LexiconCorpus,
   PartOfSpeech,
   PatternEntry,
+  ProperNounEntry,
   RootEntry,
 } from './lexicon';
-import { CliticSegmentation } from './clitics';
+import { CliticSegmentation, peelCliticHypotheses } from './clitics';
 import { deriveHumannessFromOntology } from './arabicOntology';
 import { analyzeTokenMorphology, GrammaticalNumber } from './morphology';
 import { PhonologyRuleTrace, VerbFormId } from './phonology';
@@ -37,8 +38,10 @@ export interface CandidateTuple {
   hasTanwin?: boolean;
   /** Arabic Verb Form I–X when derived via morphological engine */
   verbForm?: VerbFormId;
-  /** Case-flipping nominal operator family (KANA / INNA) */
-  operatorFamily?: 'KANA' | 'INNA';
+  /** Arabic verbal mood (past / indicative / jussive / subjunctive) */
+  mood?: 'past' | 'indicative' | 'jussive' | 'subjunctive';
+  /** Case-flipping nominal, relative, demonstrative, or conjunction operator family */
+  operatorFamily?: 'KANA' | 'INNA' | 'REL' | 'DEM' | 'CONJ';
   /** Attached proclitics & enclitic pronoun metadata */
   clitics?: CliticSegmentation;
   /** Step-by-step phonological rewrite trace (iʿlāl / ibdāl / idghām) */
@@ -345,14 +348,31 @@ interface ClassicIndexedEntry {
   targetUnits: ArabicCharUnit[];
 }
 
+interface ClassicProperNounEntry {
+  pn: ProperNounEntry;
+  targetUnits: ArabicCharUnit[];
+  bareNorm: string;
+  isHuman: boolean;
+  isMaqsur: boolean;
+}
+
 interface ClassicPatternIndex {
   signature: string;
   verbBySkeleton: Map<string, ClassicIndexedEntry[]>;
   nounBySkeleton: Map<string, ClassicIndexedEntry[]>;
   maqsurBySkeleton: Map<string, ClassicIndexedEntry[]>;
+  properBySkeleton: Map<string, ClassicProperNounEntry[]>;
 }
 
+const COMMON_HUMAN_BARE_SET = new Set([
+  'إنسان', 'انسان', 'رجل', 'امرأة', 'مرأة', 'ولد', 'بنت', 'طفل', 'فتى',
+  'فلاح', 'ملك', 'طبيب', 'طالب', 'معلم', 'مدير', 'مهندس', 'موظف', 'صديق', 'مسافر', 'عميل',
+]);
+
 let cachedClassicIndex: ClassicPatternIndex | null = null;
+let unzipMemoSignature = '';
+const unzipMemoCache = new Map<string, UnzippedToken>();
+const UNZIP_MEMO_MAX = 4096;
 
 function pushClassicEntry(
   map: Map<string, ClassicIndexedEntry[]>,
@@ -369,6 +389,31 @@ function pushClassicEntry(
 
 export function clearClassicPatternIndexCache(): void {
   cachedClassicIndex = null;
+  unzipMemoSignature = '';
+  unzipMemoCache.clear();
+}
+
+function deriveProductiveFeminineProperEntry(
+  entry: ClassicProperNounEntry
+): ClassicProperNounEntry | null {
+  if (entry.pn.category !== 'common' || entry.pn.gender !== 'M') return null;
+  if (!/[\u064E-\u0650\u0652]/.test(entry.pn.surface)) return null;
+  if (entry.bareNorm.endsWith('ة') || entry.bareNorm.endsWith('ى')) return null;
+  const baseSurf = entry.pn.surface.replace(/[\u064B-\u0650\u0652]+$/, '');
+  const femSurface = `${baseSurf}\u064Eة`;
+  const femPn: ProperNounEntry = {
+    ...entry.pn,
+    surface: femSurface,
+    gender: 'F',
+    gloss: entry.pn.gloss ? `${entry.pn.gloss} (fem.)` : femSurface,
+  };
+  return {
+    pn: femPn,
+    targetUnits: parseArabicUnits(femSurface),
+    bareNorm: `${entry.bareNorm}ة`,
+    isHuman: entry.isHuman,
+    isMaqsur: false,
+  };
 }
 
 export function getOrBuildClassicPatternIndex(corpus: LexiconCorpus): ClassicPatternIndex {
@@ -380,6 +425,7 @@ export function getOrBuildClassicPatternIndex(corpus: LexiconCorpus): ClassicPat
   const verbBySkeleton = new Map<string, ClassicIndexedEntry[]>();
   const nounBySkeleton = new Map<string, ClassicIndexedEntry[]>();
   const maqsurBySkeleton = new Map<string, ClassicIndexedEntry[]>();
+  const properBySkeleton = new Map<string, ClassicProperNounEntry[]>();
 
   for (const rootEntry of corpus.roots) {
     for (const patternEntry of corpus.patterns) {
@@ -397,11 +443,31 @@ export function getOrBuildClassicPatternIndex(corpus: LexiconCorpus): ClassicPat
     }
   }
 
+  for (const pn of corpus.proper_nouns) {
+    const targetUnits = parseArabicUnits(pn.surface);
+    const skeleton = targetUnits.map((u) => u.letter).join('');
+    const bareNorm = stripDiacritics(pn.surface);
+    const entry: ClassicProperNounEntry = {
+      pn,
+      targetUnits,
+      bareNorm,
+      isHuman: pn.category === 'proper' || COMMON_HUMAN_BARE_SET.has(bareNorm),
+      isMaqsur: pn.surface.endsWith('ى'),
+    };
+    const list = properBySkeleton.get(skeleton);
+    if (list) {
+      list.push(entry);
+    } else {
+      properBySkeleton.set(skeleton, [entry]);
+    }
+  }
+
   cachedClassicIndex = {
     signature: sig,
     verbBySkeleton,
     nounBySkeleton,
     maqsurBySkeleton,
+    properBySkeleton,
   };
   return cachedClassicIndex;
 }
@@ -412,6 +478,19 @@ export function getOrBuildClassicPatternIndex(corpus: LexiconCorpus): ClassicPat
  */
 export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken {
   const cleanSurface = surface.trim();
+  const classicIdx = getOrBuildClassicPatternIndex(corpus);
+  if (unzipMemoSignature !== classicIdx.signature) {
+    unzipMemoSignature = classicIdx.signature;
+    unzipMemoCache.clear();
+  }
+  const cachedMemo = unzipMemoCache.get(cleanSurface);
+  if (cachedMemo) {
+    return {
+      ...cachedMemo,
+      candidates: cachedMemo.candidates.slice(),
+    };
+  }
+
   const rawUnits = parseArabicUnits(cleanSurface);
   const { stemUnits: afterDefinite, definite } = peelDefiniteArticle(rawUnits);
   const isMaqsurSurface =
@@ -423,7 +502,7 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
   const registerCandidate = (candidate: CandidateTuple, preferReplace = false) => {
     // Deduplicate structurally identical syntactic tuples (e.g. سَلْمَى matching both
     // proper_noun entry and root س-ل-م + pattern فَعْلَى) to avoid spurious equal-cost ties.
-    const key = `${candidate.pos}|${candidate.gender}|${candidate.case}|${candidate.case_type}`;
+    const key = `${candidate.pos}|${candidate.gender}|${candidate.case}|${candidate.case_type}|${candidate.mood ?? ''}|${candidate.operatorFamily ?? ''}`;
     const existingIdx = seenKeys.get(key);
     if (existingIdx === undefined) {
       seenKeys.set(key, candidates.length);
@@ -465,6 +544,110 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
     ليت: { root: 'LAYTA', gloss: 'Layta (ليت — Inna sister: Acc subj, Nom pred)' },
   };
 
+  const RELATIVE_PRONOUNS: Record<
+    string,
+    { gender: Gender; number: GrammaticalNumber; case: GrammaticalCase; gloss: string }
+  > = {
+    الذي: { gender: 'M', number: 'SG', case: 'None', gloss: 'Relative pronoun m.sg (الَّذِي — who/which)' },
+    التي: { gender: 'F', number: 'SG', case: 'None', gloss: 'Relative pronoun f.sg (الَّتِي — who/which)' },
+    الذين: { gender: 'M', number: 'PL', case: 'None', gloss: 'Relative pronoun m.pl (الَّذِينَ — who)' },
+    اللواتي: { gender: 'F', number: 'PL', case: 'None', gloss: 'Relative pronoun f.pl (اللَّوَاتِي — who)' },
+    اللاتي: { gender: 'F', number: 'PL', case: 'None', gloss: 'Relative pronoun f.pl (اللَّاتِي — who)' },
+    اللذان: { gender: 'M', number: 'DU', case: 'Nom', gloss: 'Relative pronoun m.du Nom (اللَّذَانِ — who)' },
+    اللذين: { gender: 'M', number: 'DU', case: 'Acc', gloss: 'Relative pronoun m.du Acc/Gen (اللَّذَيْنِ — who)' },
+    اللتان: { gender: 'F', number: 'DU', case: 'Nom', gloss: 'Relative pronoun f.du Nom (اللَّتَانِ — who)' },
+    اللتين: { gender: 'F', number: 'DU', case: 'Acc', gloss: 'Relative pronoun f.du Acc/Gen (اللَّتَيْنِ — who)' },
+  };
+
+  if (normalizedBareOp in RELATIVE_PRONOUNS) {
+    const rel = RELATIVE_PRONOUNS[normalizedBareOp];
+    const relCases: GrammaticalCase[] =
+      rel.case === 'Acc' ? ['Acc', 'Gen'] : [rel.case];
+    for (const rc of relCases) {
+      registerCandidate({
+        surface: cleanSurface,
+        root: 'REL',
+        pattern: 'REL_PRON',
+        pos: 'OP',
+        gender: rel.gender,
+        number: rel.number,
+        case: rc,
+        case_type: rc === 'None' ? 'unmarked' : 'explicit',
+        definite: true,
+        role: 'relative_pronoun',
+        gloss: rel.gloss,
+        operatorFamily: 'REL',
+      });
+    }
+    return {
+      index: 0,
+      surface: cleanSurface,
+      strippedDefinite: false,
+      isMaqsurSurface: false,
+      candidates,
+    };
+  }
+
+  const DEMONSTRATIVES: Record<
+    string,
+    { gender: Gender; number: GrammaticalNumber; gloss: string }
+  > = {
+    هذا: { gender: 'M', number: 'SG', gloss: 'Demonstrative m.sg (هَذَا — this)' },
+    هذه: { gender: 'F', number: 'SG', gloss: 'Demonstrative f.sg (هَذِهِ — this)' },
+    ذلك: { gender: 'M', number: 'SG', gloss: 'Demonstrative m.sg distal (ذَلِكَ — that)' },
+    تلك: { gender: 'F', number: 'SG', gloss: 'Demonstrative f.sg distal (تِلْكَ — that)' },
+    هؤلاء: { gender: 'M', number: 'PL', gloss: 'Demonstrative pl (هَؤُلَاءِ — these)' },
+  };
+
+  if (!definite && normalizedBareOp in DEMONSTRATIVES) {
+    const dem = DEMONSTRATIVES[normalizedBareOp];
+    registerCandidate({
+      surface: cleanSurface,
+      root: 'DEM',
+      pattern: 'DEM_PRON',
+      pos: 'OP',
+      gender: dem.gender,
+      number: dem.number,
+      case: 'None',
+      case_type: 'taqdiri',
+      definite: true,
+      role: 'demonstrative',
+      gloss: dem.gloss,
+      operatorFamily: 'DEM',
+    });
+    return {
+      index: 0,
+      surface: cleanSurface,
+      strippedDefinite: false,
+      isMaqsurSurface: false,
+      candidates,
+    };
+  }
+
+  if (!definite && (strippedRaw === 'ثم' || strippedRaw === 'و')) {
+    registerCandidate({
+      surface: cleanSurface,
+      root: strippedRaw === 'ثم' ? 'THEN' : 'AND',
+      pattern: 'CONJ',
+      pos: 'OP',
+      gender: 'M',
+      number: 'SG',
+      case: 'None',
+      case_type: 'unmarked',
+      definite: false,
+      role: 'conjunction',
+      gloss: strippedRaw === 'ثم' ? 'Sequential conjunction (ثُمَّ — then)' : 'Coordinating conjunction (وَ — and)',
+      operatorFamily: 'CONJ',
+    });
+    return {
+      index: 0,
+      surface: cleanSurface,
+      strippedDefinite: false,
+      isMaqsurSurface: false,
+      candidates,
+    };
+  }
+
   if (!definite && normalizedBareOp in STANDALONE_PREPS) {
     // Disambiguate مِنْ (preposition) vs مَنْ (interrogative) when fatha is explicit
     if (!(normalizedBareOp === 'من' && cleanSurface.includes('\u064E'))) {
@@ -482,10 +665,10 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
         gloss: prep.gloss,
       });
     }
-  } else if (!definite && (strippedRaw === 'لم' || strippedRaw === 'لا')) {
+  } else if (!definite && (strippedRaw === 'لم' || strippedRaw === 'لا' || strippedRaw === 'لن' || strippedRaw === 'ما')) {
     registerCandidate({
       surface: cleanSurface,
-      root: 'NOT',
+      root: strippedRaw === 'لن' ? 'NOT_FUTURE' : strippedRaw === 'ما' ? 'NOT_PAST' : 'NOT',
       pattern: 'NEG_PARTICLE',
       pos: 'NEG',
       gender: 'M',
@@ -493,7 +676,14 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
       case_type: 'unmarked',
       definite: false,
       role: 'negation',
-      gloss: strippedRaw === 'لم' ? 'Jussive negation particle (لَمْ)' : 'Negation particle (لَا)',
+      gloss:
+        strippedRaw === 'لم'
+          ? 'Jussive negation particle (لَمْ)'
+          : strippedRaw === 'لن'
+            ? 'Subjunctive future negation particle (لَنْ)'
+            : strippedRaw === 'ما'
+              ? 'Past-tense negation particle (مَا)'
+              : 'Negation particle (لَا)',
     });
   } else if (!definite && normalizedBareOp in KANA_SISTERS) {
     const k = KANA_SISTERS[normalizedBareOp];
@@ -541,13 +731,54 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
     }
   }
 
-  // 1. Check Non-Derived, Maqsur, Diptote Location, & Common Nouns
+  // 1. O(1) Skeleton-Indexed Non-Derived, Maqsur, Diptote Location, Common Nouns & Productive Feminine (ـة)
   const peeledNoun = peelNounCaseEnding(afterDefinite);
+  const stemSkel = peeledNoun.stemUnits.map((u) => u.letter).join('');
+  const rawSkelForProper = rawUnits.map((u) => u.letter).join('');
 
-  for (const pn of corpus.proper_nouns) {
-    const targetUnits = parseArabicUnits(pn.surface);
+  const canTryBareAccAlif =
+    !definite &&
+    peeledNoun.grammaticalCase === 'None' &&
+    afterDefinite.length >= 4 &&
+    afterDefinite[afterDefinite.length - 1].letter === 'ا' &&
+    (afterDefinite[afterDefinite.length - 1].vowel === null ||
+      afterDefinite[afterDefinite.length - 1].vowel === '\u064E') &&
+    (afterDefinite[afterDefinite.length - 2].vowel === null ||
+      afterDefinite[afterDefinite.length - 2].vowel === '\u064E');
+  const bareAccStem = canTryBareAccAlif ? afterDefinite.slice(0, -1) : null;
+  const bareAccSkel = bareAccStem ? bareAccStem.map((u) => u.letter).join('') : null;
 
-    // Common triptote nouns (e.g. إِنْسَانٌ / الإِنْسَانُ) allow الـ and explicit Nom/Acc/Gen case endings
+  const lookupProperBucketWithFem = (skel: string): ClassicProperNounEntry[] => {
+    const direct = classicIdx.properBySkeleton.get(skel) ?? [];
+    if (skel.endsWith('ة') && skel.length >= 4) {
+      const mascBase = classicIdx.properBySkeleton.get(skel.slice(0, -1));
+      if (mascBase && mascBase.length > 0) {
+        const derivedFem: ClassicProperNounEntry[] = [];
+        for (const m of mascBase) {
+          const fem = deriveProductiveFeminineProperEntry(m);
+          if (fem) derivedFem.push(fem);
+        }
+        if (derivedFem.length > 0) {
+          return [...direct, ...derivedFem];
+        }
+      }
+    }
+    return direct;
+  };
+
+  const properCandidatesSet = new Set<ClassicProperNounEntry>();
+  for (const item of lookupProperBucketWithFem(stemSkel)) properCandidatesSet.add(item);
+  if (rawSkelForProper !== stemSkel) {
+    for (const item of lookupProperBucketWithFem(rawSkelForProper)) properCandidatesSet.add(item);
+  }
+  if (bareAccSkel) {
+    for (const item of lookupProperBucketWithFem(bareAccSkel)) properCandidatesSet.add(item);
+  }
+
+  for (const item of properCandidatesSet) {
+    const { pn, targetUnits, isHuman: pnIsHuman, isMaqsur: pnIsMaqsur } = item;
+
+    // Common triptote nouns (e.g. إِنْسَانٌ / الإِنْسَانُ / الْمُهَنْدِسَةُ) allow الـ and explicit Nom/Acc/Gen case endings
     if (pn.category === 'common') {
       if (unitsCompatible(peeledNoun.stemUnits, targetUnits)) {
         if (peeledNoun.grammaticalCase !== 'None') {
@@ -563,6 +794,7 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
             role: 'common_noun',
             gloss: pn.gloss ?? pn.surface,
             number: 'SG',
+            isHuman: pnIsHuman,
             hasTanwin: peeledNoun.hasTanwin,
           });
         } else {
@@ -570,7 +802,7 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
             registerCandidate({
               surface: cleanSurface,
               root: pn.root ?? 'NON-DERIVED',
-              pattern: 'COMMON_NOUN',
+              pattern: isMaqsurSurface ? 'MAQSUR' : 'COMMON_NOUN',
               pos: 'N',
               gender: pn.gender,
               case: implicitCase,
@@ -578,9 +810,26 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
               definite,
               role: 'common_noun',
               gloss: pn.gloss ?? pn.surface,
+              isHuman: pnIsHuman,
             });
           }
         }
+      } else if (bareAccStem && unitsCompatible(bareAccStem, targetUnits)) {
+        registerCandidate({
+          surface: cleanSurface,
+          root: pn.root ?? 'NON-DERIVED',
+          pattern: 'COMMON_NOUN',
+          pos: 'N',
+          gender: pn.gender,
+          case: 'Acc',
+          case_type: 'explicit',
+          definite: false,
+          role: 'common_noun',
+          gloss: pn.gloss ?? pn.surface,
+          number: 'SG',
+          isHuman: pnIsHuman,
+          hasTanwin: true,
+        });
       }
       continue;
     }
@@ -602,7 +851,6 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
             gloss: pn.gloss ?? pn.surface,
           });
         } else if (peeledNoun.grammaticalCase === 'Acc') {
-          // Classical Arabic diptote: fatha َ marks BOTH Accusative and Genitive!
           for (const dipCase of ['Acc', 'Gen'] as GrammaticalCase[]) {
             registerCandidate({
               surface: cleanSurface,
@@ -652,7 +900,6 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
 
     // Standard Maqsur / Proper Nouns (cannot take الـ)
     if (!definite) {
-      const pnIsMaqsur = pn.surface.endsWith('ى');
       if (!pnIsMaqsur && peeledNoun.grammaticalCase !== 'None' && unitsCompatible(peeledNoun.stemUnits, targetUnits)) {
         registerCandidate({
           surface: cleanSurface,
@@ -686,8 +933,62 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
     }
   }
 
+  // 1b. O(1) Enclitic/Proclitic-attached common & proper nouns (e.g. مَدْرَسَتِهِ، كِتَابُهُ، مُهَنْدِسَتُهُ، بِمَدْرَسَتِهِ)
+  if (!definite && candidates.length === 0) {
+    const cliticHyps = peelCliticHypotheses(cleanSurface).filter(
+      (h) => h.enclitic !== null || h.hasPrepositionProclitic || h.proclitics.some((p) => p.kind === 'CONJ')
+    );
+    if (cliticHyps.length > 0) {
+      for (const hyp of cliticHyps) {
+        const hypStemUnits = parseArabicUnits(hyp.stem);
+        const hypPeeled = peelNounCaseEnding(hypStemUnits);
+        const tryStemUnits = hypPeeled.stemUnits;
+        const tryBare = tryStemUnits.map((u) => u.letter).join('');
+        const restoredTaUnits =
+          tryBare.endsWith('ت') && hyp.enclitic
+            ? [...tryStemUnits.slice(0, -1), { ...tryStemUnits[tryStemUnits.length - 1], letter: 'ة' }]
+            : null;
+        const restoredBare = restoredTaUnits ? `${tryBare.slice(0, -1)}ة` : null;
+        const cliticBucket = [
+          ...lookupProperBucketWithFem(tryBare),
+          ...(restoredBare ? lookupProperBucketWithFem(restoredBare) : []),
+        ];
+        for (const item of cliticBucket) {
+          const { pn, targetUnits, isHuman } = item;
+          const matched =
+            unitsCompatible(tryStemUnits, targetUnits) ||
+            (restoredTaUnits !== null && unitsCompatible(restoredTaUnits, targetUnits));
+          if (!matched) continue;
+          const casesToEmit: GrammaticalCase[] =
+            hypPeeled.grammaticalCase !== 'None'
+              ? [hypPeeled.grammaticalCase]
+              : hyp.hasPrepositionProclitic
+                ? ['Gen']
+                : ['Nom', 'Acc', 'Gen'];
+          for (const gCase of casesToEmit) {
+            if (hyp.hasPrepositionProclitic && gCase !== 'Gen') continue;
+            registerCandidate({
+              surface: cleanSurface,
+              root: pn.root ?? 'NON-DERIVED',
+              pattern: pn.category === 'location' ? 'LOCATION_NOUN' : 'COMMON_NOUN',
+              pos: 'N',
+              gender: pn.gender,
+              case: gCase,
+              case_type: hypPeeled.grammaticalCase !== 'None' ? 'explicit' : 'taqdiri',
+              definite: Boolean(hyp.enclitic) || hyp.hasDefiniteArticle || pn.category === 'proper',
+              role: pn.category === 'location' ? 'location' : 'common_noun',
+              gloss: pn.gloss ?? pn.surface,
+              number: 'SG',
+              clitics: hyp,
+              isHuman,
+            });
+          }
+        }
+      }
+    }
+  }
+
   // 2. O(1) Consonant-Skeleton Indexed Root × Pattern Morphological Unzipping
-  const classicIdx = getOrBuildClassicPatternIndex(corpus);
 
   if (!definite && !peeledNoun.hasTanwin) {
     const rawSkeleton = rawUnits.map((u) => u.letter).join('');
@@ -695,6 +996,9 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
     if (verbEntries) {
       for (const item of verbEntries) {
         if (unitsCompatible(rawUnits, item.targetUnits)) {
+          const classicMood: CandidateTuple['mood'] = item.patternEntry.role.startsWith('jussive_verb')
+            ? 'jussive'
+            : 'past';
           registerCandidate({
             surface: cleanSurface,
             root: item.rootEntry.root,
@@ -706,6 +1010,7 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
             definite: false,
             role: item.patternEntry.role,
             gloss: item.synth.structural_meaning,
+            mood: classicMood,
           });
         }
       }
@@ -763,9 +1068,13 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
   }
 
   // 3. Extended Sprint 1–2 Morphological Engine (Forms I–X, Clitics, Weak/Doubled Phonology, Dual/Plural)
-  // Triggered whenever classic Step 0–2 produced no candidates, preserving 100% exact candidate counts
-  // for existing VSO/VOS/Maqsur benchmarks while seamlessly resolving all extended Classical/MSA forms.
-  if (candidates.length === 0) {
+  // Triggered whenever classic Step 0–2 produced no candidates, OR when a non-definite enclitic token
+  // only matched a bulk noun and still needs its V+ObjClitic analysis (e.g. قَرَأَهُ / كَتَبَهُ).
+  const needsEncliticVerbAnalysis =
+    !definite &&
+    !candidates.some((c) => c.pos === 'V') &&
+    peelCliticHypotheses(cleanSurface).some((h) => h.enclitic !== null);
+  if (candidates.length === 0 || needsEncliticVerbAnalysis) {
     const extendedAnalyses = analyzeTokenMorphology(cleanSurface, corpus);
     for (const m of extendedAnalyses) {
       const extKey = [
@@ -794,6 +1103,16 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
                 rootHumanHint: m.isHuman,
               })
             : undefined;
+        const extMood: CandidateTuple['mood'] | undefined =
+          m.pos === 'V'
+            ? m.slot.includes('jussive')
+              ? 'jussive'
+              : m.slot.includes('subjunctive')
+                ? 'subjunctive'
+                : m.slot.startsWith('present_')
+                  ? 'indicative'
+                  : 'past'
+            : undefined;
         candidates.push({
           surface: cleanSurface,
           root: m.root,
@@ -808,6 +1127,7 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
           number: m.number,
           hasTanwin: m.hasTanwin,
           verbForm: m.verbForm,
+          ...(extMood ? { mood: extMood } : {}),
           clitics: m.clitics,
           ...(m.phonologyTrace.length > 0 ? { phonologyTrace: m.phonologyTrace } : {}),
           ...(m.isBrokenPlural ? { isBrokenPlural: true } : {}),
@@ -817,12 +1137,21 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
     }
   }
 
-  return {
+  const result: UnzippedToken = {
     index: 0,
     surface: cleanSurface,
     strippedDefinite: definite || candidates.some((c) => c.clitics?.hasDefiniteArticle),
     isMaqsurSurface,
     candidates,
+  };
+  if (unzipMemoCache.size >= UNZIP_MEMO_MAX) {
+    const oldestKey = unzipMemoCache.keys().next().value;
+    if (oldestKey !== undefined) unzipMemoCache.delete(oldestKey);
+  }
+  unzipMemoCache.set(cleanSurface, result);
+  return {
+    ...result,
+    candidates: result.candidates.slice(),
   };
 }
 

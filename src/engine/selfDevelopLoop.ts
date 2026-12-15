@@ -38,6 +38,13 @@ import {
   InstalledMarkdownSkill,
 } from './skillMdAdapter';
 import { buildMasterDistillationCorpus } from './curriculumTrainer';
+import {
+  CriticalBalanceRegime,
+  CriticalControlAction,
+  evaluateCriticalBalance,
+  inducePrimeLawsByGcd,
+  stabilizeTowardsCriticalLine,
+} from './criticalBalance';
 
 export interface SelfDevelopRequest {
   cycles: number;
@@ -58,6 +65,13 @@ export interface SelfDevelopCycleRecord {
   meanFluencyAfter: number;
   reinforcedExamplesAdded: number;
   rolledBack: boolean;
+  /** Al-Mīzān critical-line governance telemetry for this cycle */
+  mizanSigmaBefore?: number;
+  mizanSigmaAfter?: number;
+  mizanDefectAfter?: number;
+  mizanRegime?: CriticalBalanceRegime;
+  mizanAction?: CriticalControlAction;
+  rulesPruned?: number;
   cycleSha256: string;
 }
 
@@ -76,6 +90,11 @@ export interface SelfDevelopLoopTrace {
   rollbacksTriggered: number;
   activeVocabSize: number;
   parameterCount: number;
+  /** Al-Mīzān critical-line trajectory across self-development cycles */
+  initialSigma?: number;
+  finalSigma?: number;
+  mizanDefectDelta?: number;
+  totalRulesPruned?: number;
   cycleHistory: SelfDevelopCycleRecord[];
   minedRuleNotations: string[];
   modelSha256: string;
@@ -293,84 +312,141 @@ export async function runSelfDevelopmentLoop(params: {
   let totalNewRulesMined = 0;
   let totalNewEdgesGrown = 0;
   let totalSelfPlayReinforced = 0;
+  let totalRulesPruned = 0;
   let rollbacksTriggered = 0;
   let lastGenResult: Awaited<ReturnType<RootGraphNeuralTransformer['generateVerifiedOutput']>> | null =
     null;
 
+  const initialBalanceReport = evaluateCriticalBalance({
+    corpus: enriched,
+    facts: params.facts,
+    rules: workingRules,
+  });
+
   for (let c = 1; c <= numCycles; c++) {
     const preCycleSnapshot = workingModel.exportSnapshot();
 
-    // 1. Symbolic Knowledge Discovery (Inductive Rule Mining + Safe Seed Graph Bridges)
-    let newRulesThisCycle = 0;
-    const minedCandidates = await discoverInductiveRules(
-      params.facts,
-      workingRules,
-      enriched,
-      2
-    );
-    for (const cand of minedCandidates) {
-      if (cand.gatekeeper.status !== 'ACCEPTED' || !cand.gatekeeper.rule) continue;
-      const sealedRule = cand.gatekeeper.rule;
-      const alreadyExists = workingRules.some(
-        (r) =>
-          r.premiseRoot === cand.premiseRoot &&
-          r.consequentRoot === cand.consequentRoot &&
-          r.kind === sealedRule.kind
-      );
-      if (!alreadyExists) {
-        workingRules.push(sealedRule);
-        discoveredRules.push(sealedRule);
-        minedRuleNotations.push(cand.formalNotation);
-        newRulesThisCycle++;
-        totalNewRulesMined++;
-      }
-    }
+    // 0. Al-Mīzān Critical-Line Governor: evaluate σ before symbolic expansion/compression
+    const balanceBefore = evaluateCriticalBalance({
+      corpus: enriched,
+      facts: params.facts,
+      rules: workingRules,
+    });
+    const mizanAction = balanceBefore.policy.action;
 
-    // Grow up to 2 safe relational edges per cycle between co-occurring roots
-    const edgesBefore = workingSeedStore.dynamicEdges.length;
-    const docRoots = Array.from(
-      new Set(
-        baseCurriculum
-          .flatMap((doc) => workingModel.encodeText(doc, enriched, false, false))
-          .map((id) => workingModel.getVocabulary()[id] ?? '')
-          .filter(Boolean)
-          .map((tok) => {
-            const ids = workingModel.encodeText(tok, enriched, false, false);
-            return ids[0] !== undefined ? tok : '';
-          })
-      )
-    );
-    void docRoots; // keep reference clean; inspect workingModel.tokenRoots via bridge scan
-    const activeVocabRoots = Array.from(
-      new Set(
-        baseCurriculum
-          .slice(0, 4)
-          .flatMap((doc) =>
-            doc
-              .split(/\s+/)
-              .map((w) => {
-                const hit = ontology.verbBridges.find((b) =>
-                  b.name.toLowerCase().includes(w.toLowerCase())
-                );
-                return hit?.fromRoot ?? null;
-              })
-              .filter((r): r is string => Boolean(r))
-          )
-      )
-    );
-    if (activeVocabRoots.length >= 2) {
-      const rA = activeVocabRoots[0];
-      const rB = activeVocabRoots[1];
-      if (!isOpposedPair(rA, rB, ontology)) {
-        workingSeedStore = addRelationalBridgeToSeedStore({
-          rootA: rA,
-          rootB: rB,
-          store: workingSeedStore,
-        });
+    // 1. Symbolic Knowledge Discovery OR Homeostatic Prime-Basis Compression
+    let newRulesThisCycle = 0;
+    let newEdgesThisCycle = 0;
+    let rulesPrunedThisCycle = 0;
+
+    if (mizanAction === 'COMPRESS_AND_PRUNE') {
+      // System drifted into EXPLOSION (σ > 0.62): prune prime-equivalent/subsumed redundant rules
+      // and suppress speculative expansion until equilibrium returns to σ* = 0.5
+      const rebal = await stabilizeTowardsCriticalLine({
+        corpus: enriched,
+        facts: params.facts,
+        rules: workingRules,
+      });
+      workingRules = [...rebal.nextRules];
+      rulesPrunedThisCycle = rebal.prunedHornRuleIds.length;
+      totalRulesPruned += rulesPrunedThisCycle;
+    } else {
+      // minSupport = 2 on COLLAPSE/CRITICAL_BALANCE; tighten to 3 when drifting near EXPLOSION (σ > 0.56)
+      const minSupport = balanceBefore.sigma > 0.56 ? 3 : 2;
+      const minedCandidates = await discoverInductiveRules(
+        params.facts,
+        workingRules,
+        enriched,
+        minSupport
+      );
+      for (const cand of minedCandidates) {
+        if (cand.gatekeeper.status !== 'ACCEPTED' || !cand.gatekeeper.rule) continue;
+        const sealedRule = cand.gatekeeper.rule;
+        const alreadyExists = workingRules.some(
+          (r) =>
+            r.premiseRoot === cand.premiseRoot &&
+            r.consequentRoot === cand.consequentRoot &&
+            r.kind === sealedRule.kind
+        );
+        if (!alreadyExists) {
+          workingRules.push(sealedRule);
+          discoveredRules.push(sealedRule);
+          minedRuleNotations.push(cand.formalNotation);
+          newRulesThisCycle++;
+          totalNewRulesMined++;
+        }
       }
+
+      // Also factor out shared Arabic-root prime laws via exact BigInt GCD (Riemann–Al-Mīzān governed)
+      const gcdRes = await inducePrimeLawsByGcd({
+        corpus: enriched,
+        facts: params.facts,
+        rules: workingRules,
+        minSupport,
+        maxNewLaws: 2,
+      });
+      for (const gcdRule of gcdRes.inducedHornRules) {
+        const alreadyExists = workingRules.some(
+          (r) =>
+            r.premiseRoot === gcdRule.premiseRoot &&
+            r.consequentRoot === gcdRule.consequentRoot &&
+            r.kind === gcdRule.kind
+        );
+        if (!alreadyExists) {
+          workingRules.push(gcdRule);
+          discoveredRules.push(gcdRule);
+          minedRuleNotations.push(gcdRule.formalNotation);
+          newRulesThisCycle++;
+          totalNewRulesMined++;
+        }
+      }
+
+      // Grow up to 2 safe relational edges per cycle between co-occurring roots
+      const edgesBefore = workingSeedStore.dynamicEdges.length;
+      const docRoots = Array.from(
+        new Set(
+          baseCurriculum
+            .flatMap((doc) => workingModel.encodeText(doc, enriched, false, false))
+            .map((id) => workingModel.getVocabulary()[id] ?? '')
+            .filter(Boolean)
+            .map((tok) => {
+              const ids = workingModel.encodeText(tok, enriched, false, false);
+              return ids[0] !== undefined ? tok : '';
+            })
+        )
+      );
+      void docRoots; // keep reference clean; inspect workingModel.tokenRoots via bridge scan
+      const activeVocabRoots = Array.from(
+        new Set(
+          baseCurriculum
+            .slice(0, 4)
+            .flatMap((doc) =>
+              doc
+                .split(/\s+/)
+                .map((w) => {
+                  const hit = ontology.verbBridges.find((b) =>
+                    b.name.toLowerCase().includes(w.toLowerCase())
+                  );
+                  return hit?.fromRoot ?? null;
+                })
+                .filter((r): r is string => Boolean(r))
+            )
+        )
+      );
+      if (activeVocabRoots.length >= 2) {
+        const rA = activeVocabRoots[0];
+        const rB = activeVocabRoots[1];
+        if (!isOpposedPair(rA, rB, ontology)) {
+          workingSeedStore = addRelationalBridgeToSeedStore({
+            rootA: rA,
+            rootB: rB,
+            store: workingSeedStore,
+          });
+        }
+      }
+      newEdgesThisCycle = Math.max(0, workingSeedStore.dynamicEdges.length - edgesBefore);
+      totalNewEdgesGrown += newEdgesThisCycle;
     }
-    const newEdgesThisCycle = Math.max(0, workingSeedStore.dynamicEdges.length - edgesBefore);
-    totalNewEdgesGrown += newEdgesThisCycle;
 
     // 2. Neural Self-Training Epoch on CPU
     const cycleDocs = [...baseCurriculum, ...reinforcedSelfPlayBuffer.slice(-4)].slice(0, 14);
@@ -463,6 +539,12 @@ export async function runSelfDevelopmentLoop(params: {
     if (c === 1) initialFluency = meanFluencyBefore;
     finalFluency = meanFluencyAfter;
 
+    const balanceAfter = evaluateCriticalBalance({
+      corpus: enriched,
+      facts: params.facts,
+      rules: workingRules,
+    });
+
     const cycleSha256 = await sha256Hex(
       canonicalStringify({
         cycle: c,
@@ -471,6 +553,8 @@ export async function runSelfDevelopmentLoop(params: {
         perplexityAfter,
         newRulesThisCycle,
         newEdgesThisCycle,
+        rulesPrunedThisCycle,
+        mizanSigmaAfter: balanceAfter.sigma,
         meanFluencyAfter,
         rolledBack,
       })
@@ -490,9 +574,24 @@ export async function runSelfDevelopmentLoop(params: {
       meanFluencyAfter,
       reinforcedExamplesAdded: reinforcedAdded,
       rolledBack,
+      mizanSigmaBefore: balanceBefore.sigma,
+      mizanSigmaAfter: balanceAfter.sigma,
+      mizanDefectAfter: balanceAfter.defect,
+      mizanRegime: balanceAfter.regime,
+      mizanAction,
+      rulesPruned: rulesPrunedThisCycle,
       cycleSha256,
     });
   }
+
+  const finalBalanceReport = evaluateCriticalBalance({
+    corpus: enriched,
+    facts: params.facts,
+    rules: workingRules,
+  });
+  const mizanDefectDelta = Number(
+    (finalBalanceReport.defect - initialBalanceReport.defect).toFixed(4)
+  );
 
   const finalSnapshot = workingModel.exportSnapshot();
   const finalLoss = cycleHistory[cycleHistory.length - 1]?.lossAfter ?? workingModel.lastTrainingLoss;
@@ -514,8 +613,10 @@ export async function runSelfDevelopmentLoop(params: {
       finalLoss,
       totalNewRulesMined,
       totalNewEdgesGrown,
+      totalRulesPruned,
       totalSelfPlayReinforced,
       rollbacksTriggered,
+      finalSigma: finalBalanceReport.sigma,
       modelSha256,
     })
   );
@@ -535,6 +636,10 @@ export async function runSelfDevelopmentLoop(params: {
     rollbacksTriggered,
     activeVocabSize: workingModel.activeVocabSize,
     parameterCount: workingModel.totalParams,
+    initialSigma: initialBalanceReport.sigma,
+    finalSigma: finalBalanceReport.sigma,
+    mizanDefectDelta,
+    totalRulesPruned,
     cycleHistory,
     minedRuleNotations,
     modelSha256,

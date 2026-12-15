@@ -66,6 +66,7 @@ import {
   toArabicEntitySurface,
   toEnglishEntitySurface,
 } from './canonicalEntity';
+import { scoreCandidateOnCriticalLine } from './criticalBalance';
 
 // ============================================================================
 // 1. NON-LAUNDERABLE ABDUCTIVE HYPOTHESIS SCHEMA
@@ -109,6 +110,16 @@ export interface AbductiveHypothesis {
   disambiguatedRoot?: string;
   /** Optional morphological form/role label for single-word lexical disambiguation */
   disambiguatedRole?: string;
+  /** Al-Mīzān Critical-Line structural intelligence score M ∈ [0, 1] */
+  mizanScore?: number;
+  /** Al-Mīzān Critical-Line coordinate σ ∈ (0, 1) */
+  mizanSigma?: number;
+  /** Al-Mīzān distance from exact balance Δ = |σ - 0.5| */
+  mizanDefect?: number;
+  /** Irreducible prime generator count ω(h) introduced by this hypothesis */
+  primeComplexity?: number;
+  /** Arabic root-algebra projection of this hypothesis's balance */
+  arabicAlgebraExpr?: string;
   /** Invariant: must receive explicit user confirmation before entering live state */
   requiresUserConfirmation: true;
 }
@@ -119,13 +130,22 @@ export interface PrunedAbductiveCandidate {
   prunedBy: 'CONTRADICTION_HALT' | 'SOUNDNESS_GUARD' | 'DID_NOT_RESOLVE' | 'VERIFIER_HALT';
 }
 
+export interface MizanAbductionGovernance {
+  readonly governedBy: 'AL_MIZAN_CRITICAL_LINE';
+  readonly candidatesEvaluated: number;
+  readonly bestMizanScore: number;
+  readonly bestSigma: number;
+}
+
 export interface BoundedAbductionReport {
   /** Original deductive status — preserved verbatim, NEVER laundered */
   originalStatus: 'INSUFFICIENT_EVIDENCE' | 'AMBIGUOUS_TIE' | 'UNKNOWN';
-  /** Surviving minimal consistent proposals (guaranteed length <= 3) */
+  /** Surviving minimal consistent proposals (guaranteed length <= 3, ranked by Al-Mīzān) */
   abductiveHypotheses: AbductiveHypothesis[];
   /** Candidates tested in sandbox and pruned for contradiction / soundness / non-resolution */
   prunedCandidates: PrunedAbductiveCandidate[];
+  /** Al-Mīzān critical-line governance audit for hypothesis ranking */
+  mizanGovernance?: MizanAbductionGovernance;
   /** SHA-256 of live state before abduction */
   liveStateHashBefore: string;
   /** SHA-256 of live state after abduction (invariant: === liveStateHashBefore) */
@@ -148,6 +168,43 @@ function clampMaxCandidates(maxCandidates?: number): number {
     return MAX_ABDUCTIVE_HYPOTHESES;
   }
   return Math.max(1, Math.min(Math.floor(maxCandidates), MAX_ABDUCTIVE_HYPOTHESES));
+}
+
+/**
+ * Ranks surviving sandbox-verified abductive hypotheses by Al-Mīzān Critical-Line
+ * objective (highest M = 4σ(1-σ)·shadowLeverage·invariance, then smallest defect Δ,
+ * then leanest prime basis ω, preserving deterministic discovery order on exact ties).
+ */
+function rankHypothesesByAlMizan(
+  pool: AbductiveHypothesis[],
+  maxK: number
+): { ranked: AbductiveHypothesis[]; governance: MizanAbductionGovernance } {
+  const indexed = pool.map((h, idx) => ({ h, idx }));
+  indexed.sort((a, b) => {
+    const scoreDiff = (b.h.mizanScore ?? 0) - (a.h.mizanScore ?? 0);
+    if (Math.abs(scoreDiff) > 1e-6) return scoreDiff;
+    const defectDiff = (a.h.mizanDefect ?? 0.5) - (b.h.mizanDefect ?? 0.5);
+    if (Math.abs(defectDiff) > 1e-6) return defectDiff;
+    const primeDiff = (a.h.primeComplexity ?? 99) - (b.h.primeComplexity ?? 99);
+    if (primeDiff !== 0) return primeDiff;
+    return a.idx - b.idx;
+  });
+
+  const ranked = indexed.slice(0, maxK).map((entry, idx) => ({
+    ...entry.h,
+    rank: idx + 1,
+  }));
+
+  const best = ranked[0];
+  return {
+    ranked,
+    governance: {
+      governedBy: 'AL_MIZAN_CRITICAL_LINE',
+      candidatesEvaluated: pool.length,
+      bestMizanScore: best?.mizanScore ?? 0,
+      bestSigma: best?.mizanSigma ?? 0.5,
+    },
+  };
 }
 
 // ============================================================================
@@ -546,12 +603,15 @@ export async function abduceSituationQuery(
     ...generateSituationCandidates(rawQuery, baseResult, liveState),
   ];
 
-  const abductiveHypotheses: AbductiveHypothesis[] = [];
+  const candidatePool: AbductiveHypothesis[] = [];
   const prunedCandidates: PrunedAbductiveCandidate[] = [];
   const seenTested = new Set<string>();
+  const maxPool = Math.max(maxK * 3, 6);
+  const basePrimeMass = Object.keys(liveState.entityDisplays ?? {}).length + (liveState.irRules?.length ?? 0);
+  const baseShadowMass = (liveState.irFacts?.length ?? 0) + (liveState.learnedEquivalences?.length ?? 0);
 
   for (const cand of rawCandidates) {
-    if (abductiveHypotheses.length >= maxK) break;
+    if (candidatePool.length >= maxPool) break;
     const normPrem = cand.premiseAr.trim().replace(/\s+/g, ' ');
     if (seenTested.has(normPrem)) continue;
     seenTested.add(normPrem);
@@ -589,7 +649,15 @@ export async function abduceSituationQuery(
       continue;
     }
 
-    const rank = abductiveHypotheses.length + 1;
+    const mizanEval = scoreCandidateOnCriticalLine({
+      premiseText: normPrem,
+      resolvedShadowGain: Math.max(1, check.proofSteps.length),
+      contradictionCount: 0,
+      basePrimeMass,
+      baseShadowMass,
+    });
+
+    const rank = candidatePool.length + 1;
     const proposalHash = await sha256Hex(
       canonicalStringify({
         kind: 'ABDUCTIVE_HYPOTHESIS',
@@ -601,7 +669,7 @@ export async function abduceSituationQuery(
       })
     );
 
-    abductiveHypotheses.push({
+    candidatePool.push({
       rank,
       kind: 'ABDUCTIVE_HYPOTHESIS',
       status: 'UNPROVEN_HYPOTHESIS',
@@ -612,9 +680,19 @@ export async function abduceSituationQuery(
       sandboxOutcome: check.value ? `${check.status}:${check.value}` : check.status,
       sandboxProofSteps: [...upd.proofSteps, ...check.proofSteps],
       proposalHash,
+      mizanScore: mizanEval.balanceScore,
+      mizanSigma: mizanEval.sigma,
+      mizanDefect: mizanEval.defect,
+      primeComplexity: mizanEval.primeComplexity,
+      arabicAlgebraExpr: mizanEval.arabicAlgebraExpr,
       requiresUserConfirmation: true,
     });
   }
+
+  const { ranked: abductiveHypotheses, governance: mizanGovernance } = rankHypothesesByAlMizan(
+    candidatePool,
+    maxK
+  );
 
   const liveStateHashAfter = await sha256Hex(canonicalStringify(liveState));
 
@@ -622,6 +700,7 @@ export async function abduceSituationQuery(
     originalStatus,
     abductiveHypotheses,
     prunedCandidates,
+    mizanGovernance,
     liveStateHashBefore,
     liveStateHashAfter,
   };
@@ -751,6 +830,14 @@ export async function abduceUnvoweledBeamTie(params: {
       })
     );
 
+    const mizanEval = scoreCandidateOnCriticalLine({
+      premiseText: sentence,
+      resolvedShadowGain: 1,
+      contradictionCount: 0,
+      ambiguityCost: reading.totalCost ?? 0,
+      basePrimeMass: params.liveFacts.length,
+    });
+
     abductiveHypotheses.push({
       rank,
       kind: 'ABDUCTIVE_HYPOTHESIS',
@@ -767,16 +854,27 @@ export async function abduceUnvoweledBeamTie(params: {
         `Sandbox candidate #${rank}: "${displayAr}" (0 contradictions against ${params.liveFacts.length} live facts)`,
       ],
       proposalHash,
+      mizanScore: mizanEval.balanceScore,
+      mizanSigma: mizanEval.sigma,
+      mizanDefect: mizanEval.defect,
+      primeComplexity: mizanEval.primeComplexity,
+      arabicAlgebraExpr: mizanEval.arabicAlgebraExpr,
       requiresUserConfirmation: true,
     });
   }
+
+  const { ranked: rankedTieHyps, governance: mizanGovernance } = rankHypothesesByAlMizan(
+    abductiveHypotheses,
+    maxK
+  );
 
   const liveStateHashAfter = await sha256Hex(canonicalStringify(params.liveFacts));
 
   return {
     originalStatus: 'AMBIGUOUS_TIE',
-    abductiveHypotheses,
+    abductiveHypotheses: rankedTieHyps,
     prunedCandidates,
+    mizanGovernance,
     liveStateHashBefore,
     liveStateHashAfter,
   };
@@ -829,9 +927,10 @@ export async function abduceHornPreconditions(params: {
   const targetSubjKey = normalizeHornEntityKey(params.targetSubject);
   const targetObjKey = normalizeHornEntityKey(params.targetObject);
 
-  const abductiveHypotheses: AbductiveHypothesis[] = [];
+  const candidatePool: AbductiveHypothesis[] = [];
   const prunedCandidates: PrunedAbductiveCandidate[] = [];
   const seenSentences = new Set<string>();
+  const maxPool = Math.max(maxK * 3, 6);
 
   const candidateClauses: Array<{ sentence: string; rule: HornRule; rationale: string }> = [];
 
@@ -850,7 +949,7 @@ export async function abduceHornPreconditions(params: {
   }
 
   for (const cand of candidateClauses) {
-    if (abductiveHypotheses.length >= maxK) break;
+    if (candidatePool.length >= maxPool) break;
     if (seenSentences.has(cand.sentence)) continue;
     seenSentences.add(cand.sentence);
 
@@ -907,7 +1006,14 @@ export async function abduceHornPreconditions(params: {
       continue;
     }
 
-    const rank = abductiveHypotheses.length + 1;
+    const mizanEval = scoreCandidateOnCriticalLine({
+      premiseText: cand.sentence,
+      resolvedShadowGain: Math.max(1, closure.derivedFacts.length + closure.transitiveChains.length),
+      contradictionCount: 0,
+      basePrimeMass: params.liveFacts.length + params.rules.length,
+    });
+
+    const rank = candidatePool.length + 1;
     const proposalHash = await sha256Hex(
       canonicalStringify({
         kind: 'ABDUCTIVE_HYPOTHESIS',
@@ -919,7 +1025,7 @@ export async function abduceHornPreconditions(params: {
       })
     );
 
-    abductiveHypotheses.push({
+    candidatePool.push({
       rank,
       kind: 'ABDUCTIVE_HYPOTHESIS',
       status: 'UNPROVEN_HYPOTHESIS',
@@ -933,9 +1039,19 @@ export async function abduceHornPreconditions(params: {
         `Horn Rule ${cand.rule.id} fired ⇒ "${derivedHit.sentence}"`,
       ],
       proposalHash,
+      mizanScore: mizanEval.balanceScore,
+      mizanSigma: mizanEval.sigma,
+      mizanDefect: mizanEval.defect,
+      primeComplexity: mizanEval.primeComplexity,
+      arabicAlgebraExpr: mizanEval.arabicAlgebraExpr,
       requiresUserConfirmation: true,
     });
   }
+
+  const { ranked: abductiveHypotheses, governance: mizanGovernance } = rankHypothesesByAlMizan(
+    candidatePool,
+    maxK
+  );
 
   const liveStateHashAfter = await sha256Hex(canonicalStringify(params.liveFacts));
 
@@ -943,6 +1059,7 @@ export async function abduceHornPreconditions(params: {
     originalStatus: 'INSUFFICIENT_EVIDENCE',
     abductiveHypotheses,
     prunedCandidates,
+    mizanGovernance,
     liveStateHashBefore,
     liveStateHashAfter,
   };

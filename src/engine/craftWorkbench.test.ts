@@ -13,7 +13,11 @@ import {
   CRAFT_TOOL_REGISTRY,
   createEmptyCraftWorkspace,
   executeCraftCommand,
+  executeMcpToolCall,
+  hydrateCraftWorkspaceFromRpc,
+  ingestFileIntoCraftWorkspace,
   parseCraftCommandIntent,
+  serializeCraftWorkspaceForRpc,
 } from './craftRuntime';
 import {
   editSvgSceneGraph,
@@ -30,7 +34,7 @@ import {
   planNaturalLanguageCraftGoal,
 } from './craftPlanner';
 import { runTinyOcr } from './tinyOcr';
-import { handleCraftJsonRpcRequest } from './craftMcpBridge';
+import { handleCraftJsonRpcRequest, toMcpToolName } from './craftMcpBridge';
 import { bytesToBase64 } from './craftInspector';
 import { runIsolatedJsSandbox } from '../server/craftSandbox';
 import { createInitialDiscourseState, processDialogueTurn } from './dialogue';
@@ -311,7 +315,15 @@ test('CW-07: Storytold-standard Craft MCP JSON-RPC 2.0 bridge enforces [a-z0-9_]
     CRAFT_TOOL_REGISTRY
   );
   const servers = cfgRes.result?.mcpServers as Record<string, unknown>;
-  assert.ok(servers && 'photocraft' in servers && 'pdfcraft' in servers && 'mizan_craft_http' in servers);
+  assert.ok(servers && 'mizan_craft_http' in servers);
+  assert.equal('photocraft' in servers, false, 'Mock unconfigured CLI servers must not be advertised');
+
+  // Calling tools/call WITHOUT an execution handler must return JSON-RPC error -32603 (never a fake ok)
+  const unboundCallRes = await handleCraftJsonRpcRequest(
+    { jsonrpc: '2.0', id: 41, method: 'tools/call', params: { name: 'photo_create', arguments: {} } },
+    CRAFT_TOOL_REGISTRY
+  );
+  assert.ok(unboundCallRes.error && unboundCallRes.error.code === -32603);
 
   // Live tool dispatch via JSON-RPC tools/call
   const callRes = await handleCraftJsonRpcRequest(
@@ -455,7 +467,7 @@ test('CW-09: Vision-to-Knowledge grounder extracts claims and answers natural-la
   assert.match(turn3.assistantMessage.text, /q3-invoice\.pdf/);
 });
 
-test('CW-10: Live Craft MCP tool dispatcher (/craft mcp.call) executes tools/call and rejects bad names', async () => {
+test('CW-10: Live Craft MCP tool dispatcher (/craft mcp.call) executes real artifacts and halts honestly on missing inputs', async () => {
   const intent = parseCraftCommandIntent('/craft mcp.call svg_parse width=220 height=130 palette=cobalt');
   assert.ok(intent && intent.kind === 'MCP_CALL');
   assert.equal(intent.toolName, 'svg_parse');
@@ -463,9 +475,23 @@ test('CW-10: Live Craft MCP tool dispatcher (/craft mcp.call) executes tools/cal
 
   const out = await executeCraftCommand(intent, createEmptyCraftWorkspace());
   assert.equal(out.status, 'VERIFIED');
+  assert.equal(out.artifact?.category, 'VECTOR');
+  assert.ok(out.workspace.artifacts.some((a) => a.category === 'VECTOR'));
   assert.match(out.codePreview ?? '', /"jsonrpc": "2\.0"/);
   assert.match(out.codePreview ?? '', /"svg_parse"/);
   assert.match(out.codePreview ?? '', /"isError": false/);
+
+  // svg_parse on an empty workspace with NO synthesis dimensions must HALT instead of faking data
+  const emptySvgIntent = parseCraftCommandIntent('/craft mcp.call svg_parse');
+  assert.ok(emptySvgIntent && emptySvgIntent.kind === 'MCP_CALL');
+  const emptySvgOut = await executeCraftCommand(emptySvgIntent, createEmptyCraftWorkspace());
+  assert.equal(emptySvgOut.status, 'HALTED');
+
+  // vector.chart on an empty workspace must HALT instead of returning hardcoded numbers
+  const emptyChartIntent = parseCraftCommandIntent('/craft vector.chart');
+  assert.ok(emptyChartIntent && emptyChartIntent.kind === 'VECTOR_CHART');
+  const emptyChartOut = await executeCraftCommand(emptyChartIntent, createEmptyCraftWorkspace());
+  assert.equal(emptyChartOut.status, 'HALTED');
 
   const badIntent = parseCraftCommandIntent('/craft mcp.call bad.dotted.name');
   assert.ok(badIntent && badIntent.kind === 'MCP_CALL');
@@ -694,6 +720,101 @@ test('CW-14: Grounding a PDF or SVG compiles propositional sentences into the li
   assert.equal(t3.assistantMessage.status, 'DEDUCED');
   assert.match(t3.assistantMessage.text, /Yes/i);
 });
+
+test('CW-15: Every MCP tool in CRAFT_TOOL_REGISTRY executes real engine logic with zero mocks and preserves RPC workspace state', async () => {
+  const sandboxFetcher = async (code: string, input?: unknown) => runIsolatedJsSandbox(code, input);
+
+  // 1. Verify zero unknown/unwired tools across the entire 25-tool registry
+  for (const def of CRAFT_TOOL_REGISTRY) {
+    const mcpName = toMcpToolName(def.name);
+    const out = await executeMcpToolCall(mcpName, {}, createEmptyCraftWorkspace(), sandboxFetcher);
+    assert.equal(out.structured.unknown, undefined, `MCP tool "${mcpName}" must be wired in executeMcpToolCall`);
+    assert.ok(!/registered in the workspace session runtime/i.test(out.text), `Tool "${mcpName}" returned mock registration text`);
+    assert.ok(!/registered and ready/i.test(out.text), `Tool "${mcpName}" returned mock ready text`);
+  }
+
+  // 2. Stateful round-trip across RPC serialization/hydration
+  let ws = createEmptyCraftWorkspace();
+  const rPhoto = await executeMcpToolCall('photo_create', { width: 140, height: 90, palette: 'cobalt' }, ws, sandboxFetcher);
+  assert.equal(rPhoto.ok, true);
+  assert.equal(rPhoto.artifact?.category, 'IMAGE');
+  ws = hydrateCraftWorkspaceFromRpc(serializeCraftWorkspaceForRpc(rPhoto.nextWorkspace));
+  assert.ok(ws.artifacts[0]?.rgbaCache, 'Stored PNG RGBA should hydrate cleanly after RPC round-trip');
+
+  const rFilter = await executeMcpToolCall('photo_filter', { filter: 'invert' }, ws, sandboxFetcher);
+  assert.equal(rFilter.ok, true);
+  ws = rFilter.nextWorkspace;
+
+  const rHist = await executeMcpToolCall('photo_histogram', {}, ws, sandboxFetcher);
+  assert.equal(rHist.ok, true);
+  assert.match(rHist.text, /Average luminance/i);
+
+  const rSvg = await executeMcpToolCall('svg_parse', { colors: 5, maxNodes: 20, ocr: false }, ws, sandboxFetcher);
+  assert.equal(rSvg.ok, true);
+  assert.equal(rSvg.artifact?.category, 'VECTOR');
+  ws = rSvg.nextWorkspace;
+
+  const rEdit = await executeMcpToolCall('svg_edit', { op: 'recolor', color: '#D97706' }, ws, sandboxFetcher);
+  assert.equal(rEdit.ok, true);
+  assert.ok(rEdit.artifact?.svgScene?.paletteHex.includes('#D97706'));
+  ws = rEdit.nextWorkspace;
+
+  const rRaster = await executeMcpToolCall('svg_rasterize', { scale: 2 }, ws, sandboxFetcher);
+  assert.equal(rRaster.ok, true);
+  assert.equal(rRaster.artifact?.inspection.metadata.width, 280);
+  ws = rRaster.nextWorkspace;
+
+  const rChart = await executeMcpToolCall('vector_chart', { title: 'Audit', data: 'Alpha:15,Beta:45' }, ws, sandboxFetcher);
+  assert.equal(rChart.ok, true);
+  assert.equal(rChart.artifact?.category, 'VECTOR');
+  ws = rChart.nextWorkspace;
+
+  const rExec = await executeMcpToolCall('exec_js', { code: 'const xs = [2, 4, 6]; xs.reduce((a,b)=>a+b, 0);' }, ws, sandboxFetcher);
+  assert.equal(rExec.ok, true);
+  assert.equal(rExec.artifact?.execOutput?.resultPreview, '12');
+  ws = rExec.nextWorkspace;
+
+  const rPdf = await executeMcpToolCall('pdf_create', { title: 'MCP Real PDF', body: 'TOTAL: 900 USD' }, ws, sandboxFetcher);
+  assert.equal(rPdf.ok, true);
+  assert.equal(rPdf.artifact?.category, 'PDF');
+  ws = rPdf.nextWorkspace;
+
+  const rAudio = await executeMcpToolCall('audio_synthesize', { mode: 'sine', freq: 523, duration: 0.4 }, ws, sandboxFetcher);
+  assert.equal(rAudio.ok, true);
+  assert.equal(rAudio.artifact?.category, 'AUDIO');
+  ws = rAudio.nextWorkspace;
+
+  // CSV -> JSON grid_convert via MCP
+  const csvAdded = await ingestFileIntoCraftWorkspace(
+    ws,
+    'metrics.csv',
+    new TextEncoder().encode('item,amount\nCPU,100\nGPU,250\n'),
+    'test'
+  );
+  ws = csvAdded.workspace;
+  const rGrid = await executeMcpToolCall('grid_convert', { target: 'json' }, ws, sandboxFetcher);
+  assert.equal(rGrid.ok, true);
+  assert.equal(rGrid.artifact?.inspection.extension, 'json');
+  ws = rGrid.nextWorkspace;
+
+  // Ground + Zip packaging via MCP
+  const rGround = await executeMcpToolCall('craft_ground', {}, ws, sandboxFetcher);
+  assert.equal(rGround.ok, true);
+  ws = rGround.nextWorkspace;
+
+  const rZip = await executeMcpToolCall('doc_package_zip', {}, ws, sandboxFetcher);
+  assert.equal(rZip.ok, true);
+  assert.equal(rZip.artifact?.inspection.extension, 'zip');
+
+  // Honest error handling when required inputs are absent
+  const emptyChartMcp = await executeMcpToolCall('vector_chart', {}, createEmptyCraftWorkspace(), sandboxFetcher);
+  assert.equal(emptyChartMcp.ok, false);
+  const emptyFilterMcp = await executeMcpToolCall('photo_filter', { filter: 'sepia' }, createEmptyCraftWorkspace(), sandboxFetcher);
+  assert.equal(emptyFilterMcp.ok, false);
+  const recursiveMcp = await executeMcpToolCall('mcp_call', { name: 'photo_create' }, ws, sandboxFetcher);
+  assert.equal(recursiveMcp.ok, false);
+});
+
 
 
 

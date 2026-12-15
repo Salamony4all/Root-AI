@@ -42,7 +42,62 @@ import { runBottleneckStressSuite } from './stressSuite';
 import {
   disambiguateUnvoweledSentence,
   isUnvoweledOrPartiallyVoweled,
+  UnvoweledBeamResult,
 } from './unvoweledBeam';
+import {
+  alignBeamAndVerifierBeforeCommit,
+  detectInputLanguage,
+  formatCrossLingualAssertionReply,
+} from './crossLingual';
+import {
+  buildUngroundedPredicateHalt,
+  mintProofCertificate,
+  ProofCertificate,
+  ProofDerivationStep,
+} from './proofCertificate';
+import { normalizeToMizanIR } from './irNormalizer';
+import {
+  applyVerifiableAxiomPackToSituationState,
+  executeUnifiedSpineIR,
+} from './unifiedSpine';
+import { getVerifiableAxiomPack, VERIFIABLE_AXIOM_PACKS } from './domainAxiomPacks';
+import { AbductiveGap } from './defeasibleSolver';
+import {
+  evaluateAutoResearchEligibility,
+  MAX_AUTO_RESEARCH_HOPS,
+  MAX_AUTO_RESEARCH_TARGETS_PER_HOP,
+  MAX_FAILED_GAP_CACHE_ENTRIES,
+} from './autoResearchGuard';
+import {
+  BroadWebSearchProvider,
+  fetchServerBroadWebSearch,
+  fetchServerLexicalResearch,
+  fetchServerWikidataGraph,
+  LexicalResearchProvider,
+  verifyAndCompileSelfResearch,
+  WikidataGraphProvider,
+} from './selfResearch';
+import {
+  analyzePrimeShadow,
+  evaluateCriticalBalance,
+  formatPrimeFactorization,
+  formatRegimeLabel,
+  inducePrimeLawsByGcd,
+  parseStrictPositiveBigInt,
+  stabilizeTowardsCriticalLine,
+} from './criticalBalance';
+import {
+  discoverCriticalLineZeros,
+  evaluateRiemannMizan,
+  parseStrictRealNumber,
+} from './riemannMizan';
+import { runMizanVsUngovernedBenchmark } from './mizanBenchmark';
+import {
+  AutoformalizerProvider,
+  fetchServerAutoformalization,
+  isCausalWhyHallucinationTrap,
+  runCertifiedAutoformalizationLoop,
+} from './certifiedAutoformalizer';
 import {
   abduceLexicalAmbiguityTie,
   abduceSituationQuery,
@@ -382,6 +437,13 @@ export interface DiscourseState {
   } | null;
   lastWorldClosureHash?: string;
   lastClosureDependencyGraph?: Record<string, string[]>;
+  /** Actionable abductive gap(s) from the most recent halted IR query, ready for `/research gap` */
+  pendingResearchGap?: {
+    originalQuery: string;
+    gaps: readonly AbductiveGap[];
+  } | null;
+  /** Session-scoped negative cache of gap keys that returned empty, ambiguous, or rejected during auto-research */
+  failedResearchGapKeys?: string[];
 }
 
 export interface DialogueMessage {
@@ -398,6 +460,14 @@ export interface DialogueMessage {
   arabicIR?: string;
   toolUsed?: ToolName | 'code_synthesizer';
   proofHash?: string;
+  /** TCB-minted cryptographic ProofCertificate required for VERIFIED/DEDUCED responses */
+  proofCertificate?: ProofCertificate;
+  /** Structured HALT category (e.g. UNGROUNDED_PREDICATE) when halted */
+  haltCategory?: string;
+  /** Exact ungrounded predicate/token(s) when halting on UNGROUNDED_PREDICATE */
+  ungroundedTokens?: readonly string[];
+  /** True when output originates from a quarantined sandbox tool (e.g. /neural) outside the TCB */
+  quarantined?: boolean;
   parentFactHashes?: string[];
   status: 'OK' | 'VERIFIED' | 'DEDUCED' | 'AWAITING_FACT' | 'HALTED';
   codePreview?: string;
@@ -415,6 +485,24 @@ export interface DialogueMessage {
   thinkingTrace?: ArabicCoreThinkingTrace;
   /** Phase 4: Bounded (K<=3) unproven abductive hypotheses attached ONLY to INSUFFICIENT_EVIDENCE / AMBIGUOUS_TIE turns */
   abductiveHypotheses?: AbductiveHypothesis[];
+  /** One-click verified web-gap resolution command when Unified Spine halts with structured abductiveGaps */
+  abductiveGapAction?: {
+    readonly command: string;
+    readonly labelEn: string;
+    readonly labelAr: string;
+  };
+  /** One-click interactive Wikidata entity disambiguation choices when multiple real-world meanings conflict */
+  disambiguationOptions?: readonly {
+    readonly qid: string;
+    readonly term: string;
+    readonly label: string;
+    readonly description?: string;
+    readonly value?: number;
+    readonly unit?: string;
+    readonly command: string;
+  }[];
+  /** True when the Unified Spine automatically closed an abductive gap via allowlisted Web SOT and re-proved in the same turn */
+  autoResearched?: boolean;
   /** Phase 8: Explicit non-empty residue spans never silently dropped (100% input accountability) */
   unmappedSpans?: UnmappedSpanEntry[];
   /** Phase 8: Sealed summary of deterministic lossless normalization and spec compilation */
@@ -886,7 +974,11 @@ function expandClarificationReply(
     if (inMatch) {
       return { fullStatement: `${pending.targetEntityEn} is in ${inMatch[1].trim()}`, isArabic: false };
     }
-    if (!/\bis\b/i.test(trimmed)) {
+    const looksLikeFullClause =
+      /\b(?:is|was|are|were|went|entered|moved|walked|left|stayed|remained|arrived|returned|traveled)\b/i.test(trimmed) ||
+      (trimmed.split(/\s+/).length >= 3 &&
+        trimmed.toLowerCase().startsWith(pending.targetEntityEn.toLowerCase()));
+    if (!looksLikeFullClause) {
       return { fullStatement: `${pending.targetEntityEn} is in ${trimmed}`, isArabic: false };
     }
     return { fullStatement: trimmed, isArabic: false };
@@ -962,6 +1054,13 @@ export interface ProcessDialogueParams {
     ref?: string;
   }) => Promise<GithubFileApiResponse>;
   craftExecFetcher?: CraftExecFetcher;
+  lexicalResearchProvider?: LexicalResearchProvider;
+  broadWebSearchProvider?: BroadWebSearchProvider;
+  wikidataGraphProvider?: WikidataGraphProvider;
+  /** When true, automatically research eligible abductive gaps via allowlisted Web SOT and re-verify within the same turn */
+  autoResearchGaps?: boolean;
+  /** Optional Phase 3 certified autoformalizer proposer (strictly verified by TCB before accepting) */
+  autoformalizerProvider?: AutoformalizerProvider;
   attachedFile?: {
     fileName: string;
     bytes: Uint8Array;
@@ -1081,7 +1180,7 @@ async function attachTreeOfWords(
         ? msg.arabicIR
         : undefined;
 
-  if (candidateArabicClause && /[\u0600-\u06FF]/.test(candidateArabicClause)) {
+  if (candidateArabicClause && isArabicText(candidateArabicClause)) {
     const ver = verifySentence(candidateArabicClause, params.corpus);
     if (ver.winner) {
       activeRoot = ver.winner.verb.root;
@@ -1237,7 +1336,10 @@ export async function processDialogueTurn(
     effectiveInput.startsWith('/');
 
   if (!skipUniversalPolish && msg.text.trim().length > 0) {
-    const isArMsg = isArabicText(msg.text) && !/[a-zA-Z]{4,}/.test(msg.text);
+    const inputLang = detectInputLanguage(effectiveInput);
+    const isArMsg =
+      inputLang === 'ar' ||
+      (isArabicText(msg.text) && !/[a-zA-Z]{4,}/.test(msg.text));
     const universalCtx: FluencySourceContext = {
       language: isArMsg ? 'AR' : 'EN',
       intent:
@@ -1251,6 +1353,7 @@ export async function processDialogueTurn(
       userPrompt: effectiveInput,
       rawDraft: msg.text,
       ontology: params.ontology ?? DEFAULT_ARABIC_ONTOLOGY,
+      proofCertificate: msg.proofCertificate,
       maxIterations: 3,
     };
     const universalLoop = await runSealedFluencyLoop(universalCtx);
@@ -1267,6 +1370,65 @@ export async function processDialogueTurn(
         rawDraft: msg.text,
       },
     };
+  }
+
+  // Strict TCB Certificate Minting:
+  // Any non-quarantined VERIFIED/DEDUCED response backed by symbolic derivation steps or
+  // committed facts/rules/axioms receives a cryptographic ProofCertificate from the TCB kernel.
+  // Fluency/prose layers (`fluencyLoop.ts`) and quarantined neural tools can NEVER mint one.
+  if (
+    (msg.status === 'VERIFIED' || msg.status === 'DEDUCED') &&
+    !msg.proofCertificate &&
+    !msg.quarantined
+  ) {
+    const traceSteps = msg.thinkingTrace?.step4RootExpansionAndDeduction?.datalogSteps ?? [];
+    const detailSteps = msg.details ?? [];
+    const rawStepLines = traceSteps.length > 0 ? traceSteps : detailSteps;
+    const hasSymbolicGrounding =
+      rawStepLines.length > 0 ||
+      Boolean(msg.proofHash) ||
+      Boolean(msg.arabicIR) ||
+      Boolean(msg.toolUsed) ||
+      Boolean(msg.codePreview) ||
+      Boolean(msg.correspondenceDraft) ||
+      Boolean(msg.structuredArtifact);
+    if (hasSymbolicGrounding) {
+      const steps =
+        rawStepLines.length > 0
+          ? rawStepLines.slice(0, 8).map((line, idx) => ({
+              stepId: `tcb-${idx + 1}`,
+              rule: msg.status === 'DEDUCED' ? 'DEDUCTION_STEP' : 'VERIFICATION_STEP',
+              inputs: [effectiveInput],
+              output: line,
+            }))
+          : [
+              {
+                stepId: 'tcb-1',
+                rule: msg.toolUsed ? `TOOL(${msg.toolUsed})` : 'SYMBOLIC_VERIFICATION',
+                inputs: [effectiveInput],
+                output: msg.arabicIR ?? msg.arabicText ?? msg.text.slice(0, 160),
+              },
+            ];
+      const refs = Array.from(
+        new Set([
+          ...(msg.parentFactHashes ?? []).slice(0, 4),
+          ...(msg.proofHash ? [msg.proofHash] : []),
+          ...(msg.arabicIR ? [msg.arabicIR] : []),
+          ...(msg.toolUsed ? [`TOOL:${msg.toolUsed}`] : []),
+        ])
+      );
+      msg.proofCertificate = await mintProofCertificate({
+        kind:
+          msg.toolUsed === 'math_eval'
+            ? 'EXACT_MATH_EVAL'
+            : msg.status === 'DEDUCED'
+              ? 'HORN_DEDUCTION'
+              : 'SYNTACTIC_VERIFICATION',
+        derivationSteps: steps,
+        groundedReferences: refs.length > 0 ? refs : [effectiveInput],
+        existingDigest: msg.proofHash,
+      });
+    }
   }
 
   // Unified JSON Output Serialization Layer:
@@ -1334,7 +1496,7 @@ export async function processDialogueTurn(
           tool_call_id: defaultCalls[0].id,
           name: inferredToolName,
           status: msg.status === 'HALTED' ? 'HALTED' : 'VERIFIED',
-          arabic_root: combinedRoots[0] ?? 'ع-ل-م',
+          arabic_root: combinedRoots[0] ?? '',
           output: {
             arabic: msg.arabicText ?? msg.arabicIR ?? '',
             english: msg.text,
@@ -1350,7 +1512,7 @@ export async function processDialogueTurn(
         rawInput: originalTrimmed,
         language: msgHasAr && msgHasEn ? 'BILINGUAL' : msgHasAr ? 'AR' : 'EN',
         status: msg.status === 'HALTED' ? 'HALTED' : 'VERIFIED',
-        roots: combinedRoots.length > 0 ? combinedRoots : ['ع-ل-م'],
+        roots: combinedRoots,
         forms: formsUsed.length > 0 ? formsUsed : ['I'],
         roles,
         entities: extractEntitiesFromTurnText(effectiveInput, msg.arabicIR, params.facts),
@@ -2890,7 +3052,7 @@ async function processDialogueTurnCore(
             continue;
           }
           try {
-            if (/[\u0600-\u06FF]/.test(sent)) {
+            if (isArabicText(sent)) {
               const vRun = await runVerificationPipeline(sent, enrichedCorpus, params.proofCache);
               if (vRun.verification.status === 'VERIFIED') {
                 const cOut = params.onCommitVerifiedRun(vRun, {
@@ -3996,7 +4158,7 @@ async function processDialogueTurnCore(
           installedSkills: updatedSkills,
         };
         const ms = elapsedMs();
-        const text = `Installed Markdown skill "${parsedSkill.name}" (slug: ${parsedSkill.slug}, format: ${parsedSkill.format}) with ${parsedSkill.directives.length} rule directive(s) (${parsedSkill.directives.filter((d) => d.polarity === 'NEVER').length} NEVER, ${parsedSkill.directives.filter((d) => d.polarity === 'MUST').length} MUST), ${parsedSkill.checklistItems.length} checklist item(s), and ${parsedSkill.activeRoots.length} grounded Arabic root(s) (${parsedSkill.activeRoots.join(', ') || 'ع-ل-م'}). Now ${updatedSkills.filter((s) => s.enabled).length} skill(s) are active across code generation, /audit-code, and /loop develop.`;
+        const text = `Installed Markdown skill "${parsedSkill.name}" (slug: ${parsedSkill.slug}, format: ${parsedSkill.format}) with ${parsedSkill.directives.length} rule directive(s) (${parsedSkill.directives.filter((d) => d.polarity === 'NEVER').length} NEVER, ${parsedSkill.directives.filter((d) => d.polarity === 'MUST').length} MUST), ${parsedSkill.checklistItems.length} checklist item(s), and ${parsedSkill.activeRoots.length} grounded Arabic root(s)${parsedSkill.activeRoots.length > 0 ? ` (${parsedSkill.activeRoots.join(', ')})` : ''}. Now ${updatedSkills.filter((s) => s.enabled).length} skill(s) are active across code generation, /audit-code, and /loop develop.`;
         const trace = buildToolThinkingTrace({
           durationMs: ms,
           rawInput: originalRawInput,
@@ -4006,7 +4168,7 @@ async function processDialogueTurnCore(
           guardSummary: `Installed .md skill "${parsedSkill.slug}" (${parsedSkill.format}) · ${parsedSkill.directives.length} directives · SHA-256 ${parsedSkill.sha256.slice(0, 12)}…`,
           datalogSteps: [
             `Format: ${parsedSkill.format} · Enabled: ${parsedSkill.enabled}`,
-            `Grounded Roots: ${parsedSkill.activeRoots.map((r) => `(${r})`).join(' · ') || '(ع-ل-م)'}`,
+            `Grounded Roots: ${parsedSkill.activeRoots.map((r) => `(${r})`).join(' · ') || '(none)'}`,
             ...parsedSkill.directives.slice(0, 4).map((d) => `[${d.polarity}] ${d.text}`),
           ],
           parentHashes: parentFactHashes,
@@ -4018,7 +4180,9 @@ async function processDialogueTurnCore(
             id: `A-${turnNum}-${now}`,
             role: 'assistant',
             text,
-            arabicText: `تَثْبِيتُ مَهَارَةِ (${parsedSkill.activeRoots[0] ?? 'ع-ل-م'})`,
+            arabicText: parsedSkill.activeRoots[0]
+              ? `تَثْبِيتُ مَهَارَةِ (${parsedSkill.activeRoots[0]})`
+              : `تَثْبِيتُ مَهَارَةِ (${parsedSkill.slug})`,
             speechAct: 'TOOL_COMMAND',
             arabicIR: `SKILL_INSTALL(${parsedSkill.slug})`,
             proofHash: parsedSkill.sha256,
@@ -4285,7 +4449,7 @@ async function processDialogueTurnCore(
         agenticSpec = {
           kind: 'AGENT_WORKFLOW',
           topic: originalRawInput.trim().replace(/[.!?]+$/, ''),
-          language: /[\u0600-\u06FF]/.test(originalRawInput) ? 'AR' : 'EN',
+          language: isArabicText(originalRawInput) ? 'AR' : 'EN',
         };
       }
     }
@@ -4595,10 +4759,10 @@ async function processDialogueTurnCore(
         });
 
         const snapshot = model.exportSnapshot();
-        const isAr = /[\u0600-\u06FF]/.test(neuralReq.documents.join(' '));
+        const isAr = isArabicText(neuralReq.documents.join(' '));
         const rawDraft = isAr
-          ? `درّبتُ محوّل رسم الجذور العصبي (${report.parameterCount.toLocaleString()} معاملاً على المعالج) لمدة ${report.epochsRun} جولات على ${report.sequencesTrained} جملة، فانخفضت دالة الخسارة من ${report.initialLoss} إلى ${report.finalLoss} عبر الجذور ${report.extractedRoots.slice(0, 4).map((r) => `(${r})`).join('، ') || '(ع-ل-م)'}.`
-          : `I trained the Root-Graph Neural Transformer (${report.parameterCount.toLocaleString()} live CPU weights) for ${report.epochsRun} epochs across ${report.sequencesTrained} sequence(s), reducing cross-entropy loss from ${report.initialLoss} to ${report.finalLoss}. Specifically, active vocabulary expanded to ${report.activeVocabSize} tokens anchored in Classical Arabic roots ${report.extractedRoots.slice(0, 4).map((r) => `(${r})`).join(', ') || '(ع-ل-م)'}.`;
+          ? `درّبتُ محوّل رسم الجذور العصبي (${report.parameterCount.toLocaleString()} معاملاً على المعالج) لمدة ${report.epochsRun} جولات على ${report.sequencesTrained} جملة، فانخفضت دالة الخسارة من ${report.initialLoss} إلى ${report.finalLoss} عبر الجذور ${report.extractedRoots.slice(0, 4).map((r) => `(${r})`).join('، ') || '(غير محدّد)'}.`
+          : `I trained the Root-Graph Neural Transformer (${report.parameterCount.toLocaleString()} live CPU weights) for ${report.epochsRun} epochs across ${report.sequencesTrained} sequence(s), reducing cross-entropy loss from ${report.initialLoss} to ${report.finalLoss}. Specifically, active vocabulary expanded to ${report.activeVocabSize} tokens anchored in Classical Arabic roots ${report.extractedRoots.slice(0, 4).map((r) => `(${r})`).join(', ') || '(ungrounded)'}.`;
 
         const refineCtx: FluencySourceContext = {
           language: isAr ? 'AR' : 'EN',
@@ -4656,12 +4820,15 @@ async function processDialogueTurnCore(
             id: `A-${turnNum}-${now}`,
             role: 'assistant',
             text: sealedFluency.finalText,
-            arabicText: `تَدْرِيبُ الْمُحَوِّلِ الْعَصَبِيِّ (${report.extractedRoots[0] ?? 'ع-ل-م'})`,
+            arabicText: report.extractedRoots[0]
+              ? `تَدْرِيبُ الْمُحَوِّلِ الْعَصَبِيِّ (${report.extractedRoots[0]})`
+              : 'تَدْرِيبُ الْمُحَوِّلِ الْعَصَبِيِّ',
             speechAct: 'TOOL_COMMAND',
             arabicIR: 'تَدْرِيبُ مُحَوِّلِ رَسْمِ الْجُذُورِ الْعَصَبِيِّ',
             proofHash: report.modelSha256,
             parentFactHashes,
             status: 'VERIFIED',
+            quarantined: true,
             details: [
               `Parameters: ${report.parameterCount.toLocaleString()} Float32 weights`,
               `Loss Progression: ${report.initialLoss} → ${report.finalLoss}`,
@@ -4737,6 +4904,7 @@ async function processDialogueTurnCore(
             proofHash: genRes.proofHash,
             parentFactHashes,
             status: genRes.trace.gatekeeperStatus === 'HALTED' ? 'HALTED' : 'VERIFIED',
+            quarantined: true,
             details: [
               `Architecture: 2-Layer 4-Head Factored Root-Graph Causal Transformer (${genRes.trace.parameterCount.toLocaleString()} params)`,
               `Trained Epochs: ${genRes.trace.trainedEpochs} · Perplexity: ${genRes.trace.perplexity} · ${beamStepLabel}`,
@@ -4815,6 +4983,7 @@ async function processDialogueTurnCore(
           proofHash: statsHash,
           parentFactHashes,
           status: 'VERIFIED',
+          quarantined: true,
           thinkingTrace: trace,
           durationMs: ms,
           timestamp: Date.now(),
@@ -5329,7 +5498,7 @@ async function processDialogueTurnCore(
 
       const runWebSeedGrow = async (topicToGrow: string) => {
         try {
-          const isArTopic = /[\u0600-\u06FF]/.test(topicToGrow);
+          const isArTopic = isArabicText(topicToGrow);
           const doc = params.webSotFetcher
             ? await params.webSotFetcher(topicToGrow)
             : typeof fetch === 'function' && typeof window !== 'undefined'
@@ -5518,7 +5687,7 @@ async function processDialogueTurnCore(
 
     const fetchWebDocForTopic = async (topic: string): Promise<WebSotFetchResponse | null> => {
       try {
-        const isArTopic = /[\u0600-\u06FF]/.test(topic);
+        const isArTopic = isArabicText(topic);
         return params.webSotFetcher
           ? await params.webSotFetcher(topic)
           : typeof fetch === 'function' && typeof window !== 'undefined'
@@ -5582,7 +5751,7 @@ async function processDialogueTurnCore(
           params.onCorpusUpdated?.(workingCorpus);
         }
 
-        const arabicSurface = /[\u0600-\u06FF]/.test(openExt.titleAr)
+        const arabicSurface = isArabicText(openExt.titleAr)
           ? openExt.titleAr
           : dictHit.arabicVocalized ?? term;
         const derived = deriveTriliteralRootFromArabicSurface(arabicSurface, workingCorpus);
@@ -5602,7 +5771,7 @@ async function processDialogueTurnCore(
         }
 
         // Verify a Classical Arabic nominal fact for the newly grown node
-        if (openExt.isACategories.length > 0 && /[\u0600-\u06FF]/.test(arabicSurface)) {
+        if (openExt.isACategories.length > 0 && isArabicText(arabicSurface)) {
           const firstAr = arabicSurface.trim().split(/\s+/)[0] ?? arabicSurface.trim();
           const rawBareSubj = stripDiacritics(firstAr);
           const isImraa = rawBareSubj.replace(/[إأآٱ]/g, 'ا') === 'امراة';
@@ -5823,7 +5992,7 @@ async function processDialogueTurnCore(
       bridgeDoc.title.toLowerCase() !== resolvedB.node.term.toLowerCase()
     ) {
       const bridgeExt = extractOpenWorldClaimsFromWebDoc(bridgeDoc);
-      const bridgeAr = /[\u0600-\u06FF]/.test(bridgeExt.titleAr)
+      const bridgeAr = isArabicText(bridgeExt.titleAr)
         ? bridgeExt.titleAr
         : resolvedPred?.node.arabicSurface ?? bridgeDoc.title;
       const bridgeWords = bridgeAr.trim().split(/\s+/).filter(Boolean);
@@ -5894,35 +6063,83 @@ async function processDialogueTurnCore(
       bridgeSummaryTerms = resolvedPred.summaryTerms;
     }
 
-    // 4B. Epistemic Grounding Gate: Never stamp an ungrounded open-language echo as VERIFIED
+    // 4B. Strict Epistemic Grounding & Zero-Silent-Fallback Gate:
+    // Never stamp an ungrounded predicate or ungrounded open-language echo as VERIFIED.
+    const ungroundedPredTokens: string[] = [];
+    if (
+      resolvedPred &&
+      !resolvedPred.grounded &&
+      !(bridgeDoc && bridgeDoc.ok)
+    ) {
+      ungroundedPredTokens.push(resolvedPred.node.term);
+    }
+    const OPEN_GROWTH_NON_CONCEPTS = new Set([
+      'under', 'over', 'above', 'below', 'from', 'into', 'between', 'through',
+      'after', 'before', 'without', 'within', 'about', 'against', 'until', 'during',
+      'number', 'numbers', 'many', 'much', 'first', 'last',
+    ]);
+    const hasEmptyRootA = resolvedA.node.root.trim().length < 3;
+    const hasEmptyRootB = Boolean(spec.conceptB) && resolvedB.node.root.trim().length < 3;
+    const hasNonConceptEndpoint =
+      OPEN_GROWTH_NON_CONCEPTS.has(spec.conceptA.trim().toLowerCase()) ||
+      (Boolean(spec.conceptB) && OPEN_GROWTH_NON_CONCEPTS.has(spec.conceptB!.trim().toLowerCase()));
+    const isQuantitativePrompt = /[\d%]/.test(originalRawInput);
     const anyGrounded =
       resolvedA.grounded ||
       resolvedB.grounded ||
       Boolean(resolvedPred?.grounded) ||
       Boolean(bridgeDoc && bridgeDoc.ok);
-    if (spec.kind === 'OPEN_LANGUAGE_GROWTH' && !anyGrounded) {
+    const trimmedBareOrig = stripDiacritics(originalRawInput).trim().toLowerCase();
+    const isCausalWhyQuestion =
+      trimmedBareOrig.startsWith('لماذا ') || trimmedBareOrig.startsWith('why ');
+    const hasGroundedWebCausalBridge = Boolean(bridgeDoc && bridgeDoc.ok);
+    const shouldHaltUngroundedPredicate =
+      ungroundedPredTokens.length > 0 ||
+      (spec.kind === 'OPEN_LANGUAGE_GROWTH' &&
+        (!anyGrounded || hasEmptyRootA || hasEmptyRootB || hasNonConceptEndpoint || isQuantitativePrompt)) ||
+      (isCausalWhyQuestion && !hasGroundedWebCausalBridge);
+
+    if (shouldHaltUngroundedPredicate) {
+      const lang: 'AR' | 'EN' = isArabicText(originalRawInput) ? 'AR' : 'EN';
+      const tokensForHalt =
+        ungroundedPredTokens.length > 0
+          ? ungroundedPredTokens
+          : [spec.conceptA, spec.predicateSeed ?? '', spec.conceptB ?? ''].filter(Boolean);
+      const haltPayload = await buildUngroundedPredicateHalt(
+        tokensForHalt,
+        originalRawInput
+      );
       const abstain = buildUngroundedAbstention({
         rawInput: originalRawInput,
-        terms: [spec.conceptA, spec.predicateSeed ?? '', spec.conceptB ?? ''].filter(Boolean),
-        language: /[\u0600-\u06FF]/.test(originalRawInput) ? 'AR' : 'EN',
+        terms: tokensForHalt,
+        language: lang,
       });
       const proofHash = await sealDialogueTurn({
-        mode: 'EPISTEMIC_ABSTENTION',
-        category: abstain.category,
+        mode: 'UNGROUNDED_PREDICATE_HALT',
+        category: haltPayload.haltCategory,
         rawInput: originalRawInput,
-        terms: [spec.conceptA, spec.conceptB ?? ''],
+        ungroundedTokens: tokensForHalt,
       });
       const ms = elapsedMs();
+      const haltText =
+        lang === 'AR' && isCausalWhyQuestion
+          ? `توقّف استدلالي (نقص برهان سببي): لا توجد قاعدة أو حقيقة موثّقة تثبت سبب «${originalRawInput.trim()}».`
+          : `${haltPayload.reason}\n${abstain.explanationText}`;
       return {
         userMessage,
         assistantMessage: {
           id: `A-${turnNum}-${now}`,
           role: 'assistant',
-          text: abstain.explanationText,
-          arabicText: abstain.headlineAr,
+          text: haltText,
+          arabicText:
+            lang === 'AR' && isCausalWhyQuestion
+              ? haltText
+              : `تَوَقُّفٌ: مَحْمُولٌ غَيْرُ مُؤَسَّسٍ (${tokensForHalt.join('، ')})`,
           speechAct,
-          arabicIR: abstain.headlineAr,
+          arabicIR: `HALT(UNGROUNDED_PREDICATE: ${tokensForHalt.join(', ')})`,
           proofHash,
+          haltCategory: haltPayload.haltCategory,
+          ungroundedTokens: haltPayload.ungroundedTokens,
           parentFactHashes,
           status: 'HALTED',
           unmappedSpans:
@@ -5930,7 +6147,10 @@ async function processDialogueTurnCore(
               ? losslessFrontendPreview.unmappedSpans
               : undefined,
           losslessSummary: losslessSummaryPreview,
-          details: abstain.suggestedActions,
+          details: [
+            `HALT(${haltPayload.haltCategory}): ungrounded token(s) [${tokensForHalt.join(', ')}]`,
+            ...abstain.suggestedActions,
+          ],
           thinkingTrace: buildQueryThinkingTrace({
             durationMs: ms,
             rawInput: originalRawInput,
@@ -5938,10 +6158,10 @@ async function processDialogueTurnCore(
             language: abstain.language,
             halted: true,
             corpus: workingCorpus,
-            guardSummary: abstain.guardSummary,
+            guardSummary: `HALT(UNGROUNDED_PREDICATE): [${tokensForHalt.join(', ')}]`,
             datalogSteps: [
-              `Epistemic Gate: 0 verified KB, lexicon, or Web SOT sources found for [${[spec.conceptA, spec.conceptB].filter(Boolean).join(', ')}]`,
-              'Action: HALTED (refused to emit ungrounded VERIFIED relational bridge)',
+              `Epistemic Gate: ungrounded predicate/relation [${tokensForHalt.join(', ')}] with 0 verified KB/lexicon/Web SOT grounds`,
+              'Action: HALT(UNGROUNDED_PREDICATE) — refused silent root fallback and uncertified VERIFIED',
             ],
             action: 'HALT',
             parentHashes: parentFactHashes,
@@ -6021,6 +6241,69 @@ async function processDialogueTurnCore(
       ).slice(0, 6);
     }
 
+    // Epistemic Honesty Guard: if NEITHER concept is grounded (no extract, no web source,
+    // no bridge concept, and no grounded root), refuse to fabricate a VERIFIED comparison!
+    const bothUngroundedFallback =
+      !bridgeInfo &&
+      !resolvedA.node.extract &&
+      !resolvedB.node.extract &&
+      !resolvedA.node.sourceHost &&
+      !resolvedB.node.sourceHost &&
+      !resolvedA.node.root &&
+      !resolvedB.node.root;
+    if (bothUngroundedFallback) {
+      const haltPayload = await buildUngroundedPredicateHalt(
+        [resolvedA.node.term, resolvedB.node.term],
+        originalRawInput
+      );
+      const abstain = buildUngroundedAbstention({
+        rawInput: originalRawInput,
+        terms: [resolvedA.node.term, resolvedB.node.term],
+        language: spec.language,
+      });
+      const haltHash = await sealDialogueTurn({
+        mode: 'EPISTEMIC_ABSTENTION_BRIDGE',
+        seedA: resolvedA.node.term,
+        seedB: resolvedB.node.term,
+        prompt: originalRawInput,
+      });
+      const ms = elapsedMs();
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: `${haltPayload.reason}\n${abstain.explanationText}`,
+          speechAct: 'QUERY',
+          arabicIR: abstain.headlineAr,
+          proofHash: haltHash,
+          haltCategory: haltPayload.haltCategory,
+          ungroundedTokens: haltPayload.ungroundedTokens,
+          parentFactHashes,
+          status: 'HALTED',
+          details: [
+            `HALT(${haltPayload.haltCategory}): neither "${resolvedA.node.term}" nor "${resolvedB.node.term}" has a verified extract, web source, or domain root in the active KB.`,
+          ],
+          thinkingTrace: buildQueryThinkingTrace({
+            durationMs: ms,
+            rawInput: originalRawInput,
+            arabicIR: abstain.headlineAr,
+            language: spec.language,
+            halted: true,
+            corpus: params.corpus,
+            guardSummary: abstain.guardSummary,
+            datalogSteps: ['Zero verified extracts, bridges, or grounded roots for either concept.'],
+            action: 'HALT_AND_REPORT',
+            parentHashes: parentFactHashes,
+            outputHash: haltHash,
+          }),
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
     const rawHeadlineDraft = [artifact.titleEn, ...growthNotes].join('\n');
     const bridgeFluencyCtx: FluencySourceContext = {
       language: spec.language,
@@ -6063,6 +6346,57 @@ async function processDialogueTurnCore(
     };
     const bridgeFluency = await runSealedFluencyLoop(bridgeFluencyCtx);
 
+    // Proof-Gate: if fluency loop refused to fabricate tautological relational prose, HALT transparently!
+    if (!bridgeFluency.finalText.trim()) {
+      const missingTokens = [
+        spec.predicateSeed ?? '',
+        !resolvedA.grounded ? resolvedA.node.term : '',
+        !resolvedB.grounded ? resolvedB.node.term : '',
+      ].filter(Boolean);
+      const haltTokens = missingTokens.length > 0 ? missingTokens : [resolvedA.node.term, resolvedB.node.term];
+      const haltPayload = await buildUngroundedPredicateHalt(haltTokens, originalRawInput);
+      const haltHash = await sealDialogueTurn({
+        mode: 'UNGROUNDED_BRIDGE_PROSE_HALT',
+        tokens: haltTokens,
+        prompt: originalRawInput,
+      });
+      const ms = elapsedMs();
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: haltPayload.reason,
+          speechAct: 'QUERY',
+          arabicIR: 'تَوَقُّفٌ لِعَدَمِ ثُبُوتِ الْمَحْمُولِ',
+          proofHash: haltHash,
+          haltCategory: haltPayload.haltCategory,
+          ungroundedTokens: haltPayload.ungroundedTokens,
+          parentFactHashes,
+          status: 'HALTED',
+          details: [
+            `HALT(${haltPayload.haltCategory}): no verified grounded bridge relation exists for [${haltTokens.join(', ')}]`,
+          ],
+          thinkingTrace: buildQueryThinkingTrace({
+            durationMs: ms,
+            rawInput: originalRawInput,
+            arabicIR: 'تَوَقُّفٌ لِعَدَمِ ثُبُوتِ الْمَحْمُولِ',
+            language: spec.language,
+            halted: true,
+            corpus: workingCorpus,
+            guardSummary: `HALT(UNGROUNDED_PREDICATE): [${haltTokens.join(', ')}]`,
+            datalogSteps: ['Fluency layer blocked tautological relational prose; no grounded proof exists.'],
+            action: 'HALT',
+            parentHashes: parentFactHashes,
+            outputHash: haltHash,
+          }),
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
     // Unified Brain Sync: mirror grounded multi-seed concepts into the ONE live
     // SituationWorldState + EntitySalienceRegister so follow-up queries & pronouns share memory.
     // Sync secondary concept first so the primary topic (resolvedA) retains highest salience.
@@ -6097,7 +6431,7 @@ async function processDialogueTurnCore(
         rawDraft: bridgeFluency.finalText,
       },
     };
-    if (/[\u0600-\u06FF]/.test(resolvedA.node.arabicSurface)) {
+    if (isArabicText(resolvedA.node.arabicSurface)) {
       nextState = updateDiscourseFromEntity(
         nextState,
         resolvedA.node.arabicSurface,
@@ -6269,6 +6603,1631 @@ async function processDialogueTurnCore(
   };
 
   // ==========================================================================
+  // 0D-BALANCE. AL-MĪZĀN CRITICAL-LINE EQUILIBRIUM & PRIME-SHADOW ALGEBRA
+  //             (`/balance`, `/mizan`, `/ميزان`, `/balance 360`, `/balance stabilize`)
+  // ==========================================================================
+  {
+    const trimmedBal = originalRawInput.trim();
+    const lowerBal = trimmedBal.toLowerCase();
+    const isSlashBalance =
+      lowerBal === '/balance' ||
+      lowerBal.startsWith('/balance ') ||
+      lowerBal === '/mizan' ||
+      lowerBal.startsWith('/mizan ') ||
+      lowerBal === '/zeta' ||
+      lowerBal.startsWith('/zeta ') ||
+      lowerBal === '/riemann' ||
+      lowerBal.startsWith('/riemann ') ||
+      trimmedBal === '/ميزان' ||
+      trimmedBal.startsWith('/ميزان ');
+    const isNaturalBalance =
+      lowerBal.startsWith('analyze prime shadow') ||
+      lowerBal.startsWith('prime shadow of ') ||
+      lowerBal === 'mizan balance' ||
+      lowerBal === 'evaluate balance' ||
+      lowerBal === 'critical balance' ||
+      lowerBal === 'what is the mizan balance?' ||
+      lowerBal === 'what is the balance?' ||
+      trimmedBal.startsWith('ما حالة الميزان') ||
+      trimmedBal.startsWith('حالة الميزان') ||
+      trimmedBal.startsWith('ميزان الاتزان') ||
+      trimmedBal.startsWith('حلل الميزان الأولي') ||
+      trimmedBal.startsWith('الميزان الأولي');
+
+    if (isSlashBalance || isNaturalBalance) {
+      const isArBal = isArabicText(trimmedBal);
+      const rawTokens = trimmedBal
+        .split(' ')
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0);
+      // Strip trailing punctuation on last token (zero regex)
+      const stripTrailPunct = (tok: string): string => {
+        let end = tok.length;
+        while (end > 0) {
+          const ch = tok[end - 1];
+          if (ch === '?' || ch === '؟' || ch === '.' || ch === '!' || ch === ',' || ch === '،') {
+            end--;
+          } else {
+            break;
+          }
+        }
+        return tok.slice(0, end);
+      };
+      const cleanedTokens = rawTokens.map(stripTrailPunct);
+      const cmdHead = (cleanedTokens[0] ?? '').toLowerCase();
+      const argAfterCmd = isSlashBalance ? (cleanedTokens[1] ?? '').toLowerCase() : '';
+      const lastToken = cleanedTokens[cleanedTokens.length - 1] ?? '';
+
+      const isDirectRiemannSlash = cmdHead === '/zeta' || cmdHead === '/riemann';
+      const isRiemannQuery =
+        isDirectRiemannSlash ||
+        argAfterCmd === 'zeta' ||
+        argAfterCmd === 'riemann' ||
+        argAfterCmd === 'xi' ||
+        argAfterCmd === 'ريمان' ||
+        argAfterCmd === 'زيتا';
+
+      const isInduce =
+        argAfterCmd === 'induce' ||
+        argAfterCmd === 'gcd' ||
+        argAfterCmd === 'استقراء' ||
+        argAfterCmd === 'استنباط';
+
+      const isBenchmark =
+        argAfterCmd === 'benchmark' ||
+        argAfterCmd === 'bench' ||
+        argAfterCmd === 'compare' ||
+        argAfterCmd === 'قياس' ||
+        argAfterCmd === 'مقارنة';
+
+      const isStabilize =
+        argAfterCmd === 'stabilize' ||
+        argAfterCmd === 'rebalance' ||
+        argAfterCmd === 'compress' ||
+        argAfterCmd === 'موازنة' ||
+        argAfterCmd === 'توازن';
+
+      const numericCandidate =
+        !isRiemannQuery && !isInduce && !isBenchmark && !isStabilize
+          ? (parseStrictPositiveBigInt(argAfterCmd) ?? parseStrictPositiveBigInt(lastToken))
+          : null;
+
+      // Mode A0b: Live Head-to-Head Benchmark (`/balance benchmark` / `/ميزان قياس`)
+      if (isBenchmark) {
+        const bm = await runMizanVsUngovernedBenchmark();
+        const u = bm.ungoverned;
+        const g = bm.governed;
+        const d = bm.delta;
+
+        const lawsBlock =
+          bm.discoveredPrimeLaws.length > 0
+            ? bm.discoveredPrimeLaws.map((l) => `  - ${l}`).join('\n')
+            : '  - (none)';
+        const latentsBlock =
+          bm.inventedLatentDetails.length > 0
+            ? bm.inventedLatentDetails.map((l) => `  - ${l}`).join('\n')
+            : '  - (none)';
+
+        const text = isArBal
+          ? `اختبار الميزان المقارن الحي (المحكوم بالميزان وريمان مقابل غير المحكوم — ${bm.durationMs}ms):\n` +
+            `• البيانات: ${bm.datasetSummary.trainingArabicTriples} ثلاثية عربية + ${bm.datasetSummary.trainingIRTriples} ثلاثية منطقية · روابط مفقودة: ${bm.datasetSummary.missingTrainingLinks} · ضوضاء: ${bm.datasetSummary.injectedNoiseEdges} · أمثلة مضادة: ${bm.datasetSummary.injectedCounterexamples} · قواعد مكررة: ${bm.datasetSummary.injectedRedundantRules}\n` +
+            `• التعميم على استعلامات غير مرئية (2-hop + 3-hop): \u2066F1: ${u.f1Score.toFixed(4)} → ${g.f1Score.toFixed(4)} (+${d.f1Gain.toFixed(4)})\u2069 · استرجاع \u2066Recall: ${u.recall.toFixed(4)} → ${g.recall.toFixed(4)}\u2069\n` +
+            `• الإيجابيات الكاذبة والتناقضات: \u2066FP: ${u.falsePositives} → ${g.falsePositives}\u2069 · تناقضات الإغلاق \u2066${u.closureContradictions} → ${g.closureContradictions}\u2069 (فخاخ مرفوضة: ${g.rejectedCounterexampleLaws})\n` +
+            `• إيجاز النظرية الأولية: \u2066${u.totalRules} → ${g.totalRules}\u2069 قاعدة (ضغط \u2066${d.ruleCompressionRatio.toFixed(2)}×\u2069 · محذوف بالقسمة: ${g.prunedRedundantRules} · استرداد روابط مفقودة: ${g.faultTolerantRecoveries})\n` +
+            `• الخط الحرج واتزان ريمان: \u2066Δ: ${u.sigmaDefect.toFixed(4)} → ${g.sigmaDefect.toFixed(4)}\u2069 · \u2066B_χ: ${u.riemannReflectionBalance.toFixed(4)} → ${g.riemannReflectionBalance.toFixed(4)}\u2069 · \u2066M: ${u.balanceScore.toFixed(4)} → ${g.balanceScore.toFixed(4)}\u2069\n` +
+            `• الأصول الكامنة المخترعة (${g.inventedLatentPredicates}):\n${latentsBlock}\n` +
+            `• القوانين العلائقية المكتشفة (${g.inducedMultiHopLaws}):\n${lawsBlock}\n` +
+            `• الجبر الجذري: ${bm.arabicAlgebraExpr}`
+          : `Al-Mīzān Head-to-Head Live Benchmark (Incomplete 2-Hop + Countries-S3 3-Hop · ${bm.durationMs}ms):\n` +
+            `• Dataset: ${bm.datasetSummary.trainingArabicTriples} Arabic triples + ${bm.datasetSummary.trainingIRTriples} IR triples · ${bm.datasetSummary.missingTrainingLinks} missing links · ${bm.datasetSummary.injectedNoiseEdges} noise edges · ${bm.datasetSummary.injectedCounterexamples} counterexample traps · ${bm.datasetSummary.injectedRedundantRules} redundant rules\n` +
+            `• Held-Out Multi-Hop F1 (2-hop & 3-hop): Ungoverned ${u.f1Score.toFixed(4)} → Al-Mīzān ${g.f1Score.toFixed(4)} (+${d.f1Gain.toFixed(4)} · Recall ${u.recall.toFixed(4)} → ${g.recall.toFixed(4)})\n` +
+            `• False Positives & Contradictions: FP ${u.falsePositives} → ${g.falsePositives} · Closure contradictions ${u.closureContradictions} → ${g.closureContradictions} (${g.rejectedCounterexampleLaws} trap law(s) halted)\n` +
+            `• Prime Theory Compactness: ${u.totalRules} → ${g.totalRules} rules (${d.ruleCompressionRatio.toFixed(2)}× size · ${g.prunedRedundantRules} pruned by divisibility · ${g.faultTolerantRecoveries} missing-link recoveries)\n` +
+            `• Critical Line & Riemann Balance: Δ = ${u.sigmaDefect.toFixed(4)} → ${g.sigmaDefect.toFixed(4)} · B_χ = ${u.riemannReflectionBalance.toFixed(4)} → ${g.riemannReflectionBalance.toFixed(4)} · M = ${u.balanceScore.toFixed(4)} → ${g.balanceScore.toFixed(4)}\n` +
+            `• Invented Shared Latent Primes (${g.inventedLatentPredicates}):\n${latentsBlock}\n` +
+            `• Discovered Multi-Hop Prime Laws (${g.inducedMultiHopLaws}):\n${lawsBlock}\n` +
+            `• Root Algebra: ${bm.arabicAlgebraExpr}`;
+
+        const ms = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text,
+            arabicText: isArBal ? text : undefined,
+            arabicIR: bm.arabicAlgebraExpr,
+            speechAct: 'TOOL_COMMAND',
+            status: 'VERIFIED',
+            toolUsed: 'math_eval',
+            proofCertificate: bm.certificate,
+            proofHash: bm.certificate.digest,
+            details: bm.certificate.derivationSteps.map((s) => `${s.rule}: ${s.output}`),
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState: params.state,
+        };
+      }
+
+      // Mode A0: Exact Riemann Functional Equation & Hardy Z(t) Audit (`/balance zeta 14.1347`, `/ميزان ريمان 14.1347`)
+      if (isRiemannQuery) {
+        const paramStart = isDirectRiemannSlash ? 1 : 2;
+        const p1 = cleanedTokens[paramStart] !== undefined ? parseStrictRealNumber(cleanedTokens[paramStart]) : null;
+        const p2 = cleanedTokens[paramStart + 1] !== undefined ? parseStrictRealNumber(cleanedTokens[paramStart + 1]) : null;
+
+        let sigmaVal = 0.5;
+        let tVal = 14.134725;
+        if (p1 !== null && p2 !== null) {
+          sigmaVal = p1;
+          tVal = p2;
+        } else if (p1 !== null) {
+          tVal = p1;
+        }
+
+        const audit = evaluateRiemannMizan(sigmaVal, tVal);
+        const discoveredZeros =
+          p1 === null ? discoverCriticalLineZeros(10, 32, 0.25, 4) : (audit.nearestZeroT !== null ? [audit.nearestZeroT] : []);
+
+        const steps: ProofDerivationStep[] = [
+          {
+            stepId: 'riemann-zeta',
+            rule: 'BORWEIN_COMPLEX_ZETA',
+            inputs: [`s=${audit.sigma}+${audit.t}i`],
+            output: `ζ(s) = ${audit.zeta.re} + ${audit.zeta.im}i (|ζ(s)| = ${audit.zetaAbs})`,
+          },
+          {
+            stepId: 'riemann-functional',
+            rule: 'RIEMANN_FUNCTIONAL_EQUATION',
+            inputs: [`s=${audit.sigma}+${audit.t}i`, `1-s=${Number((1 - audit.sigma).toFixed(6))}-${audit.t}i`],
+            output: `|χ(s)|=${audit.chiAbs}, B_χ=${audit.reflectionBalance}, |ζ(s)−χ(s)ζ(1−s)|=${audit.functionalResidual}`,
+          },
+          {
+            stepId: 'riemann-hardy',
+            rule: 'HARDY_Z_CRITICAL_LINE',
+            inputs: [`t=${audit.t}`],
+            output: `Z(t)=${audit.hardyZValue}, nearZero=${audit.nearNontrivialZero}, discoveredZeros=[${discoveredZeros.join(', ')}]`,
+          },
+        ];
+
+        const cert = await mintProofCertificate({
+          kind: 'CRITICAL_BALANCE_PROOF',
+          derivationSteps: steps,
+          groundedReferences: [
+            `RIEMANN:S:${audit.sigma}+${audit.t}i`,
+            `RIEMANN:REFLECTION_BALANCE:${audit.reflectionBalance}`,
+            `RIEMANN:RESIDUAL:${audit.functionalResidual}`,
+          ],
+        });
+
+        const zerosStr = discoveredZeros.length > 0 ? discoveredZeros.join(', ') : '—';
+        const lineStatusAr = audit.onCriticalLine
+          ? 'على الخط الحرج تمامًا (اتزان انعكاسي تام)'
+          : audit.sigma < 0.5
+            ? 'يسار الخط الحرج (جهة الانكماش)'
+            : 'يمين الخط الحرج (جهة التمدد)';
+        const lineStatusEn = audit.onCriticalLine
+          ? 'ON CRITICAL LINE (exact reflection symmetry |χ| = 1)'
+          : audit.sigma < 0.5
+            ? 'LEFT OF CRITICAL LINE (Collapse side, |χ| > 1)'
+            : 'RIGHT OF CRITICAL LINE (Explosion side, |χ| < 1)';
+
+        const text = isArBal
+          ? `تدقيق معادلة ريمان والميزان الحرج:\n` +
+            `• النقطة المركبة: \u2066s = ${audit.sigma} + ${audit.t}i\u2069 · الوضع: ${lineStatusAr}\n` +
+            `• معادلة التناظر الدالي: \u2066|χ(s)| = ${audit.chiAbs.toFixed(4)}\u2069 · اتزان الانعكاس \u2066B_χ = ${audit.reflectionBalance.toFixed(4)}\u2069 · خطأ المعادلة \u2066|ζ(s)−χ(s)ζ(1−s)| = ${audit.functionalResidual}\u2069\n` +
+            `• دالة زيتا وهاردي: \u2066|ζ(s)| = ${audit.zetaAbs.toFixed(6)}\u2069 · \u2066Z(t) = ${audit.hardyZValue.toFixed(6)}\u2069${audit.nearNontrivialZero ? ' (قرب صفر غير تافه على الخط الحرج!)' : ''}\n` +
+            `• الأصفار المكتشفة خوارزميًا: \u2066γ ∈ [${zerosStr}]\u2069\n` +
+            `• الجبر الجذري: ${audit.arabicAlgebraExpr}`
+          : `Riemann Functional Equation & Al-Mīzān Critical-Line Audit:\n` +
+            `• Complex Point: s = ${audit.sigma} + ${audit.t}i · Status: ${lineStatusEn}\n` +
+            `• Functional Symmetry ξ(s) = ξ(1−s): |χ(s)| = ${audit.chiAbs.toFixed(4)} · Reflection Balance B_χ = ${audit.reflectionBalance.toFixed(4)} · Residual |ζ(s)−χ(s)ζ(1−s)| = ${audit.functionalResidual}\n` +
+            `• Zeta & Hardy Z(t): ζ(s) = ${audit.zeta.re} + ${audit.zeta.im}i (|ζ| = ${audit.zetaAbs.toFixed(6)}) · Z(t) = ${audit.hardyZValue.toFixed(6)}${audit.nearNontrivialZero ? ' [NEAR NONTRIVIAL ZERO]' : ''}\n` +
+            `• Algorithmically Discovered Zeros: γ ∈ [${zerosStr}]\n` +
+            `• Root Algebra: ${audit.arabicAlgebraExpr}`;
+
+        const ms = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text,
+            arabicText: isArBal ? text : undefined,
+            arabicIR: audit.arabicAlgebraExpr,
+            speechAct: 'QUERY',
+            status: 'VERIFIED',
+            toolUsed: 'math_eval',
+            proofCertificate: cert,
+            proofHash: cert.digest,
+            details: steps.map((s) => `${s.rule}: ${s.output}`),
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState: params.state,
+        };
+      }
+
+      const currentClosure = await computeInferenceClosure(
+        params.facts,
+        params.rules,
+        enrichedCorpus
+      );
+      const balanceInputs = {
+        corpus: enrichedCorpus,
+        facts: params.facts,
+        rules: params.rules,
+        closure: currentClosure,
+        situationState: params.state.situationState,
+        learnedSkills: params.state.situationState?.learnedSkills,
+        openGapCount: params.state.pendingResearchGap?.gaps.length ?? 0,
+        failedGapCount: params.state.failedResearchGapKeys?.length ?? 0,
+      };
+
+      // Mode A1: GCD Prime Law Induction (`/balance induce` / `/ميزان استقراء`)
+      if (isInduce) {
+        const outcome = await inducePrimeLawsByGcd(balanceInputs);
+        const totalInduced = outcome.inducedIRRules.length + outcome.inducedHornRules.length;
+        if (outcome.inducedHornRules.length > 0) {
+          params.onRulesUpdated?.([...outcome.nextRules]);
+        }
+        const nextState: DiscourseState = outcome.nextSituationState
+          ? { ...params.state, situationState: outcome.nextSituationState }
+          : params.state;
+
+        const lawLinesEn =
+          outcome.candidates.filter((c) => c.accepted).length > 0
+            ? outcome.candidates
+                .filter((c) => c.accepted)
+                .map((c) => `  - [${c.id}] ${c.formalNotation} (gcd=${c.sharedPrimeGcd}, support=${c.supportCount})`)
+                .join('\n')
+            : '  - No new unsubsumed prime laws found (add ≥ 2 ground entities sharing attributes or roots).';
+        const lawLinesAr =
+          outcome.candidates.filter((c) => c.accepted).length > 0
+            ? outcome.candidates
+                .filter((c) => c.accepted)
+                .map((c) => `  - ${c.arabicNotation} (الدعم: ${c.supportCount})`)
+                .join('\n')
+            : '  - لا توجد قوانين أولية جديدة غير مستوعبة بعد (أضف كيانين أو أكثر يشتركان في صفات أو جذور موثقة).';
+
+        const text = isArBal
+          ? `استقراء القوانين الأولية بالقاسم المشترك الأكبر (الميزان وريمان):\n` +
+            `• القوانين المستنبطة المقبولة: ${totalInduced} (قواعد منطقية: ${outcome.inducedIRRules.length} · قواعد جذرية: ${outcome.inducedHornRules.length})\n` +
+            `${lawLinesAr}\n` +
+            `• التحول نحو الخط الحرج: \u2066σ = ${outcome.before.sigma.toFixed(4)} → ${outcome.after.sigma.toFixed(4)}\u2069 · اتزان ريمان \u2066B_χ = ${outcome.before.riemannReflection.reflectionBalance.toFixed(4)} → ${outcome.after.riemannReflection.reflectionBalance.toFixed(4)}\u2069 · درجة الميزان \u2066M = ${outcome.before.balanceScore.toFixed(4)} → ${outcome.after.balanceScore.toFixed(4)}\u2069`
+          : `BigInt GCD Prime Law Induction (Governed by Riemann–Al-Mīzān Equilibrium):\n` +
+            `• Accepted Prime Laws: ${totalInduced} (IR rules: ${outcome.inducedIRRules.length} · Horn root rules: ${outcome.inducedHornRules.length})\n` +
+            `${lawLinesEn}\n` +
+            `• Critical-Line Shift: σ = ${outcome.before.sigma.toFixed(4)} → ${outcome.after.sigma.toFixed(4)} · Riemann B_χ = ${outcome.before.riemannReflection.reflectionBalance.toFixed(4)} → ${outcome.after.riemannReflection.reflectionBalance.toFixed(4)} · M = ${outcome.before.balanceScore.toFixed(4)} → ${outcome.after.balanceScore.toFixed(4)}`;
+
+        const ms = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text,
+            arabicText: isArBal ? text : undefined,
+            arabicIR: outcome.after.arabicAlgebraExpr,
+            speechAct: 'TOOL_COMMAND',
+            status: 'VERIFIED',
+            toolUsed: 'math_eval',
+            proofCertificate: outcome.certificate,
+            proofHash: outcome.certificate.digest,
+            details: outcome.certificate.derivationSteps.map((s) => `${s.rule}: ${s.output}`),
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      // Mode A: Exact BigInt Prime-Shadow Analysis (`/balance 360`, `/ميزان 360`)
+      if (numericCandidate !== null) {
+        const probe = analyzePrimeShadow(numericCandidate);
+        if (probe) {
+          const factorStr = formatPrimeFactorization(probe.factors);
+          const steps: ProofDerivationStep[] = [
+            {
+              stepId: 'prime-basis',
+              rule: 'FUNDAMENTAL_THEOREM_OF_ARITHMETIC',
+              inputs: [`n=${probe.input}`],
+              output: `${probe.input} = ${factorStr} (ω=${probe.distinctPrimeCount}, Ω=${probe.totalPrimeMultiplicity}, rad=${probe.radical})`,
+            },
+            {
+              stepId: 'divisor-shadow',
+              rule: 'DIVISOR_SHADOW_LATTICE',
+              inputs: [factorStr],
+              output: `τ(${probe.input})=${probe.divisorShadowCount}, σ₁(${probe.input})=${probe.divisorShadowSum}, shadow/prime=${probe.shadowPerPrime}`,
+            },
+            {
+              stepId: 'critical-balance',
+              rule: 'AL_MIZAN_CRITICAL_LINE',
+              inputs: [`τ=${probe.divisorShadowCount}`, `rad=${probe.radical}`],
+              output: `σ=${probe.arithmeticSigma}, 4σ(1-σ)=${probe.arithmeticBalance}, regime=${probe.regime}`,
+            },
+          ];
+          const cert = await mintProofCertificate({
+            kind: 'CRITICAL_BALANCE_PROOF',
+            derivationSteps: steps,
+            groundedReferences: [
+              `PRIME_FACTORIZATION:${probe.input}=${factorStr}`,
+              `DIVISOR_SHADOW:tau=${probe.divisorShadowCount}`,
+              `MIZAN_SIGMA:${probe.arithmeticSigma}`,
+            ],
+          });
+          const regimeLabel = formatRegimeLabel(probe.regime, isArBal ? 'ar' : 'en');
+          const text = isArBal
+            ? `ميزان الأصول والظلال للعدد ${probe.input}:\n` +
+              `• الأصول الأولية: ${probe.input} = ${factorStr} (الجذر الأولي rad = ${probe.radical}، عدد الأوليات المميزة ω = ${probe.distinctPrimeCount})\n` +
+              `• الظل القاسمي: τ = ${probe.divisorShadowCount} قاسمًا (مجموع الظل σ₁ = ${probe.divisorShadowSum}، معدل الظل لكل أصل = ${probe.shadowPerPrime})\n` +
+              `• نقطة الخط الحرج (الميزان): σ = ${probe.arithmeticSigma.toFixed(4)} · درجة التناظر 4σ(1−σ) = ${probe.arithmeticBalance.toFixed(4)} · الحالة: ${regimeLabel}\n` +
+              `• الجبر الجذري: ${probe.arabicAlgebraExpr}`
+            : `Prime–Shadow Al-Mīzān Analysis for ${probe.input}:\n` +
+              `• Prime Basis: ${probe.input} = ${factorStr} (squarefree radical rad = ${probe.radical}, ω = ${probe.distinctPrimeCount}, Ω = ${probe.totalPrimeMultiplicity})\n` +
+              `• Divisor Shadow: τ(${probe.input}) = ${probe.divisorShadowCount} divisors (sum σ₁ = ${probe.divisorShadowSum}, shadow/prime = ${probe.shadowPerPrime})\n` +
+              `• Critical-Line Balance: σ = ${probe.arithmeticSigma.toFixed(4)} (4σ(1−σ) = ${probe.arithmeticBalance.toFixed(4)}) · Regime: ${regimeLabel}\n` +
+              `• Root Algebra: ${probe.arabicAlgebraExpr}`;
+          const ms = elapsedMs();
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text,
+              arabicText: isArBal ? text : undefined,
+              arabicIR: probe.arabicAlgebraExpr,
+              speechAct: 'QUERY',
+              status: 'VERIFIED',
+              toolUsed: 'math_eval',
+              proofCertificate: cert,
+              proofHash: cert.digest,
+              details: [
+                ...steps.map((s) => `${s.rule}: ${s.output}`),
+                `Sample divisor shadow: [${probe.sampleDivisors.join(', ')}]`,
+              ],
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState: params.state,
+          };
+        }
+      }
+
+      // Mode B: Homeostatic Rebalancing (`/balance stabilize` / `/ميزان موازنة`)
+      if (isStabilize) {
+        const outcome = await stabilizeTowardsCriticalLine(balanceInputs);
+        const totalPruned =
+          outcome.prunedHornRuleIds.length +
+          outcome.prunedIRRuleIds.length +
+          outcome.prunedFormulaLawIds.length;
+        if (outcome.prunedHornRuleIds.length > 0) {
+          params.onRulesUpdated?.([...outcome.nextRules]);
+        }
+        const nextState: DiscourseState = outcome.nextSituationState
+          ? { ...params.state, situationState: outcome.nextSituationState }
+          : params.state;
+        const regimeLabel = formatRegimeLabel(outcome.after.regime, isArBal ? 'ar' : 'en');
+        const text = isArBal
+          ? `اكتملت الموازنة الحتمية نحو الخط الحرج (الميزان):\n` +
+            `• القواعد المكررة المضغوطة: ${totalPruned} (الظل الاستنتاجي المحفوظ S = ${outcome.after.shadow.totalShadowMass})\n` +
+            `• التحول على الخط الحرج: σ = ${outcome.before.sigma.toFixed(4)} ← ${outcome.after.sigma.toFixed(4)} (الانحراف Δ = ${outcome.before.defect.toFixed(4)} ← ${outcome.after.defect.toFixed(4)})\n` +
+            `• درجة الميزان: M = ${outcome.before.balanceScore.toFixed(4)} ← ${outcome.after.balanceScore.toFixed(4)} · الحالة: ${regimeLabel}\n` +
+            `• السياسة النشطة: ${outcome.after.policy.rationaleAr}`
+          : `Deterministic Homeostatic Rebalance to Al-Mīzān Critical Line:\n` +
+            `• Pruned exact prime-equivalent duplicates: ${totalPruned} (invariant deductive shadow S = ${outcome.after.shadow.totalShadowMass})\n` +
+            `• Critical-line shift: σ = ${outcome.before.sigma.toFixed(4)} → ${outcome.after.sigma.toFixed(4)} (defect Δ = ${outcome.before.defect.toFixed(4)} → ${outcome.after.defect.toFixed(4)})\n` +
+            `• Balance score: M = ${outcome.before.balanceScore.toFixed(4)} → ${outcome.after.balanceScore.toFixed(4)} · Regime: ${regimeLabel}\n` +
+            `• Active policy: ${outcome.after.policy.rationaleEn}`;
+        const ms = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text,
+            arabicText: isArBal ? text : undefined,
+            arabicIR: outcome.after.arabicAlgebraExpr,
+            speechAct: 'TOOL_COMMAND',
+            status: 'VERIFIED',
+            toolUsed: 'math_eval',
+            proofCertificate: outcome.certificate,
+            proofHash: outcome.certificate.digest,
+            details: outcome.certificate.derivationSteps.map((s) => `${s.rule}: ${s.output}`),
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      // Mode C: Live Critical-Line Equilibrium Audit (`/balance` / `/mizan` / `/ميزان`)
+      const report = evaluateCriticalBalance(balanceInputs);
+      const steps: ProofDerivationStep[] = [
+        {
+          stepId: 'mizan-primes',
+          rule: 'PRIME_GENERATOR_BASIS',
+          inputs: [
+            `roots=${report.primes.primeRoots}`,
+            `facts=${report.primes.primeVerifiedFacts}`,
+            `rules=${report.primes.primeRules}`,
+            `laws=${report.primes.primeFormulaLaws}`,
+            `skills=${report.primes.primeLearnedSkills}`,
+          ],
+          output: `G_prime = ${report.primes.totalPrimeMass}`,
+        },
+        {
+          stepId: 'mizan-shadow',
+          rule: 'DEDUCTIVE_SHADOW_PROJECTION',
+          inputs: [
+            `closure=${report.shadow.entailedClosureFacts}`,
+            `equiv=${report.shadow.crossLingualEquivalences}`,
+            `formulaProj=${report.shadow.formulaReachableProjections}`,
+          ],
+          output: `S_shadow = ${report.shadow.totalShadowMass} (leverage=${report.shadowLeverage})`,
+        },
+        {
+          stepId: 'mizan-critical-line',
+          rule: 'AL_MIZAN_CRITICAL_LINE',
+          inputs: [`Λ_exp=${report.expansionPressure}`, `Λ_col=${report.contractionPressure}`],
+          output: `σ=${report.sigma}, Δ=${report.defect}, 4σ(1-σ)=${report.symmetryFactor}, M=${report.balanceScore}, regime=${report.regime}`,
+        },
+        {
+          stepId: 'mizan-policy',
+          rule: 'ADAPTIVE_EXPANSION_POLICY',
+          inputs: [`regime=${report.regime}`],
+          output: `${report.policy.action} (maxHops=${report.policy.maxAutoResearchHops}, maxTargets=${report.policy.maxAutoResearchTargetsPerHop})`,
+        },
+        {
+          stepId: 'mizan-prime-basis',
+          rule: 'PRIME_BASIS_RADICAL',
+          inputs: [
+            `ω=${report.primeBasis.basisPrimeCount}`,
+            `Ω=${report.primeBasis.totalMultiplicity}`,
+          ],
+          output: `rad(KB)=${report.primeBasis.radicalBitLength}b, subsumed=${report.primeBasis.subsumedRuleCount}, governed=[Abduction, E-Graph, Self-Develop, Auto-Research]`,
+        },
+      ];
+      const cert = await mintProofCertificate({
+        kind: 'CRITICAL_BALANCE_PROOF',
+        derivationSteps: steps,
+        groundedReferences: [
+          `MIZAN:PRIMES:${report.primes.totalPrimeMass}`,
+          `MIZAN:SHADOW:${report.shadow.totalShadowMass}`,
+          `MIZAN:SIGMA:${report.sigma}`,
+          `MIZAN:BASIS_RADICAL_BITS:${report.primeBasis.radicalBitLength}`,
+        ],
+      });
+      const regimeLabel = formatRegimeLabel(report.regime, isArBal ? 'ar' : 'en');
+      const text = isArBal
+        ? `حالة ميزان الاتزان الحرج:\n` +
+          `• نقطة الخط الحرج: \u2066σ = ${report.sigma.toFixed(4)}\u2069 · الهدف \u2066σ* = 0.5000\u2069 · الانحراف \u2066Δ = ${report.defect.toFixed(4)}\u2069 · اتزان ريمان \u2066B_χ = ${report.riemannReflection.reflectionBalance.toFixed(4)}\u2069 · الحالة: ${regimeLabel}\n` +
+          `• قوتا التوازن: ضغط التمدد \u2066Λ+ = ${report.expansionPressure.toFixed(4)}\u2069 · ضغط الانكماش \u2066Λ− = ${report.contractionPressure.toFixed(4)}\u2069\n` +
+          `• الأصول والظل: ${report.primes.totalPrimeMass} أصلًا أوليًا ← ${report.shadow.totalShadowMass} ظلًا استنتاجيًا · درجة الميزان \u2066M = ${report.balanceScore.toFixed(4)}\u2069\n` +
+          `• الأساس الأولي الموحد: ${report.primeBasis.arabicBasisExpr}\n` +
+          `• السياسة التكيفية: ${report.policy.rationaleAr}\n` +
+          `• الجبر الجذري: ${report.arabicAlgebraExpr}`
+        : `Al-Mīzān Critical-Line Equilibrium:\n` +
+          `• Critical Coordinate: σ = ${report.sigma.toFixed(4)} (critical point σ* = 0.5000 · defect Δ = ${report.defect.toFixed(4)} · Riemann B_χ = ${report.riemannReflection.reflectionBalance.toFixed(4)} · Regime: ${regimeLabel})\n` +
+          `• Conjugate Forces: Expansion Λ+ = ${report.expansionPressure.toFixed(4)} · Contraction Λ− = ${report.contractionPressure.toFixed(4)}\n` +
+          `• Primes → Shadow: ${report.primes.totalPrimeMass} prime generators → ${report.shadow.totalShadowMass} deductive shadows (Balance Potential M = ${report.balanceScore.toFixed(4)})\n` +
+          `• Unified Prime Basis: ω = ${report.primeBasis.basisPrimeCount} primes · rad(KB) = ${report.primeBasis.radicalBitLength} bits · ${report.primeBasis.subsumedRuleCount} subsumed · Governing: Abduction, E-Graph, Self-Develop, Auto-Research\n` +
+          `• Adaptive Policy: ${report.policy.rationaleEn}\n` +
+          `• Root Algebra: ${report.arabicAlgebraExpr}`;
+      const ms = elapsedMs();
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text,
+          arabicText: isArBal ? text : undefined,
+          arabicIR: report.arabicAlgebraExpr,
+          speechAct: 'QUERY',
+          status: 'VERIFIED',
+          toolUsed: 'math_eval',
+          proofCertificate: cert,
+          proofHash: cert.digest,
+          details: steps.map((s) => `${s.rule}: ${s.output}`),
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState: params.state,
+      };
+    }
+  }
+
+  // ==========================================================================
+  // 0D-PACK. OPT-IN VERIFIABLE AXIOM PACK COMMANDS (`/pack enable physics|biology`, `/pack list`)
+  // ==========================================================================
+  if (originalRawInput.trim().toLowerCase().startsWith('/pack')) {
+    const parts = originalRawInput
+      .trim()
+      .split(' ')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    const subCmd = (parts[1] ?? 'list').toLowerCase();
+    const targetName = (parts[2] ?? '').toLowerCase();
+
+    if (subCmd === 'enable' || subCmd === 'load') {
+      const pack = getVerifiableAxiomPack(targetName);
+      if (!pack) {
+        const ms = elapsedMs();
+        const available = Object.keys(VERIFIABLE_AXIOM_PACKS).join(', ');
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: `Unknown verifiable axiom pack "${targetName}". Available opt-in packs: ${available}.`,
+            speechAct: 'TOOL_COMMAND',
+            status: 'HALTED',
+            details: [`Available axiom packs: ${available}`],
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+      const curSit = params.state.situationState ?? createEmptySituationState();
+      const hydratedSit = applyVerifiableAxiomPackToSituationState(curSit, pack.id);
+      nextState = {
+        ...nextState,
+        situationState: hydratedSit,
+      };
+      const cert = await mintProofCertificate({
+        kind: 'UNIVERSAL_RULE_COMPILE',
+        derivationSteps: [
+          {
+            stepId: `pack-load-${pack.id}`,
+            rule: 'AXIOM_PACK_LOAD',
+            inputs: [pack.id],
+            output: `${pack.name}: ${pack.facts.length} facts, ${pack.attrFacts.length} attributes, ${pack.rules.length} rules`,
+          },
+        ],
+        groundedReferences: [
+          `AXIOM_PACK:${pack.id}`,
+          ...pack.rules.map((r) => r.id ?? pack.id),
+        ],
+      });
+      const ms = elapsedMs();
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: `Loaded verifiable axiom pack "${pack.name}" (${pack.id}): ${pack.facts.length} facts, ${pack.attrFacts.length} numeric constants, ${pack.rules.length} axioms.`,
+          arabicText: `تَمَّ تَحْمِيلُ حُزْمَةِ الْمُسَلَّمَاتِ الْمُوَثَّقَةِ: ${pack.arabicName}.`,
+          speechAct: 'TOOL_COMMAND',
+          arabicIR: `AXIOM_PACK(${pack.id})`,
+          proofHash: cert.digest,
+          proofCertificate: cert,
+          parentFactHashes,
+          status: 'VERIFIED',
+          details: pack.rules.map((r) => `[${r.id}] ${r.rawText}`),
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
+    const active = params.state.situationState?.activeAxiomPacks ?? [];
+    const ms = elapsedMs();
+    const listText = Object.values(VERIFIABLE_AXIOM_PACKS)
+      .map((p) => `- ${p.id} (${p.name}): ${p.description} [${active.includes(p.id) ? 'ACTIVE' : 'inactive'}]`)
+      .join('\n');
+    return {
+      userMessage,
+      assistantMessage: {
+        id: `A-${turnNum}-${now}`,
+        role: 'assistant',
+        text: `Opt-in verifiable axiom packs:\n${listText}`,
+        speechAct: 'TOOL_COMMAND',
+        status: 'OK',
+        durationMs: ms,
+        timestamp: Date.now(),
+      },
+      nextState,
+    };
+  }
+
+  // ==========================================================================
+  // 0D-BROAD-SEARCH. BROAD MULTI-SOURCE WEB KNOWLEDGE SEARCH
+  //                  `/search <query>` or `/بحث <استعلام>` (Wikipedia + Wikidata + OpenAlex + DuckDuckGo)
+  //                  + `/research graph <topics>` or `/بحث شبكي <مواضيع>` (Live Multi-Hop Wikidata Graph + GCD/أ-ص-ل_k)
+  // ==========================================================================
+  const trimmedCmdRaw = originalRawInput.trim();
+  const trimmedCmdLower = trimmedCmdRaw.toLowerCase();
+
+  const isGraphCommand =
+    trimmedCmdLower.startsWith('/research graph') ||
+    trimmedCmdRaw.startsWith('/بحث شبكي');
+
+  if (isGraphCommand) {
+    const rawTopics = trimmedCmdLower.startsWith('/research graph')
+      ? trimmedCmdRaw.slice('/research graph'.length).trim()
+      : trimmedCmdRaw.slice('/بحث شبكي'.length).trim();
+
+    if (!rawTopics) {
+      const ms = elapsedMs();
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: 'Usage: /research graph <topic1, topic2, ...> (e.g. "/research graph Cairo, Alexandria, Giza" or "/بحث شبكي القاهرة، الإسكندرية، الجيزة") — harvests a live 2-hop Wikidata relational graph, verifies it via TCB, and runs Fault-Tolerant BigInt GCD & أ-ص-ل_k latent prime induction.',
+          speechAct: 'TOOL_COMMAND',
+          status: 'OK',
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
+    const graphProvider = params.wikidataGraphProvider ?? fetchServerWikidataGraph;
+    const lang: 'en' | 'ar' = isArabicText(rawTopics) ? 'ar' : 'en';
+    const graphResp = await graphProvider({ topics: rawTopics, lang, hops: 2 });
+
+    if (!graphResp.ok) {
+      const ms = elapsedMs();
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: `Live Wikidata graph harvest failed for "${rawTopics}": ${graphResp.error}`,
+          speechAct: 'TOOL_COMMAND',
+          status: 'HALTED',
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
+    let workSit = params.state.situationState ?? createEmptySituationState();
+    const compiled = await verifyAndCompileSelfResearch({
+      payload: {
+        ok: true,
+        term: graphResp.topics.join(', '),
+        lang,
+        fetchedAt: graphResp.fetchedAt,
+        sourceSha256: graphResp.sourceSha256,
+        sources: graphResp.sources,
+        lexicalCandidates: [],
+        equivalences: graphResp.equivalences,
+        taxonomy: graphResp.taxonomy,
+        numericAttrs: [],
+        relationalTriples: graphResp.triples,
+      },
+      existingFacts: workSit.irFacts ?? [],
+      existingRules: workSit.irRules ?? [],
+      existingAttrFacts: workSit.irAttrFacts ?? [],
+      existingLexicon: workSit.learnedLexicon ?? [],
+      existingEquivalences: workSit.learnedEquivalences ?? [],
+      corpus: enrichedCorpus,
+    });
+
+    if (compiled.ok) {
+      workSit = {
+        ...workSit,
+        stepCounter: workSit.stepCounter + 1,
+        irFacts: [...(workSit.irFacts ?? []), ...compiled.acceptedFacts],
+        irRules: [...(workSit.irRules ?? []), ...compiled.acceptedRules],
+        learnedEquivalences: [...(workSit.learnedEquivalences ?? []), ...compiled.acceptedEquivalences],
+        eventLog: [
+          ...workSit.eventLog,
+          {
+            step: workSit.stepCounter + 1,
+            kind: 'WEB_SELF_RESEARCH',
+            premise: `/research graph ${rawTopics}`,
+            summary: compiled.summaryEn,
+            proofHash: compiled.certificate?.digest ?? graphResp.sourceSha256,
+          },
+        ],
+      };
+    }
+
+    // Immediately run Al-Mīzān's Fault-Tolerant BigInt GCD & أ-ص-ل_k Latent Prime Induction on the live graph!
+    const induction = await inducePrimeLawsByGcd({
+      corpus: enrichedCorpus,
+      facts: params.facts,
+      rules: params.rules,
+      situationState: workSit,
+      maxNewLaws: 12,
+    });
+
+    if (induction.inducedIRRules.length > 0) {
+      workSit = {
+        ...workSit,
+        irRules: [...(workSit.irRules ?? []), ...induction.inducedIRRules],
+      };
+    }
+    const nextRulesForGraph =
+      induction.inducedHornRules.length > 0
+        ? [...params.rules, ...induction.inducedHornRules]
+        : params.rules;
+    if (induction.inducedHornRules.length > 0) {
+      for (const hr of induction.inducedHornRules) {
+        params.onRuleCompiled?.(hr);
+      }
+      params.onRulesUpdated?.([...induction.nextRules]);
+    }
+
+    const acceptedCandidates = induction.candidates.filter((c) => c.accepted);
+
+    const combinedSteps: ProofDerivationStep[] = [
+      ...(compiled.certificate?.derivationSteps ?? []),
+      ...(induction.certificate?.derivationSteps ?? []),
+    ];
+    const combinedRefs = Array.from(
+      new Set([
+        `WIKIDATA_GRAPH_SHA256:${graphResp.sourceSha256.slice(0, 16)}`,
+        ...(compiled.certificate?.groundedReferences ?? []),
+        ...(induction.certificate?.groundedReferences ?? []),
+      ])
+    );
+
+    const finalCert =
+      combinedSteps.length > 0
+        ? await mintProofCertificate({
+            kind: 'WEB_LEXICAL_GROUNDING',
+            derivationSteps: combinedSteps,
+            groundedReferences: combinedRefs,
+          })
+        : compiled.certificate;
+
+    const liveBalance = evaluateCriticalBalance({
+      corpus: enrichedCorpus,
+      facts: params.facts,
+      rules: nextRulesForGraph,
+      situationState: workSit,
+    });
+
+    nextState = {
+      ...nextState,
+      situationState: workSit,
+    };
+
+    const sampleTriples = graphResp.triples
+      .slice(0, 6)
+      .map((t) => `${t.predicate}(${t.subject}, ${t.object}) [${t.arabicRoot}]`);
+    const inducedLines = acceptedCandidates
+      .slice(0, 6)
+      .map((c) => `  • ${c.formalNotation} (support=${c.supportCount})`);
+    const latentLines = induction.inventedLatentPredicates.map(
+      (lp) =>
+        `  • ${lp.arabicSymbol} / ${lp.symbol} ≡ ${lp.firstRelation} ∘ ${lp.secondRelation} (reused by ${lp.reusedByConsequents.join(', ')})`
+    );
+
+    const summaryLines = [
+      `Live Wikidata Relational Graph Grounded (${graphResp.seedQids.join(', ')} · ${graphResp.hops}-hop · SHA-256 ${graphResp.sourceSha256.slice(0, 12)})`,
+      `• Harvested ${graphResp.triples.length} structured triples · Committed ${compiled.acceptedFacts.length} verified IR facts & ${compiled.acceptedEquivalences.length} EN↔AR links${compiled.rejectedClaims.length > 0 ? ` · Gatekeeper rejected ${compiled.rejectedClaims.length} conflict(s)` : ''}.`,
+      ...(sampleTriples.length > 0 ? [`• Sample triples: ${sampleTriples.join(' · ')}`] : []),
+      `• Live BigInt GCD Induction: ${acceptedCandidates.length} prime law(s) · ${induction.inventedLatentPredicates.length} invented أ-ص-ل_k latent prime(s) · ${induction.faultTolerantRecoveries} fault-tolerant recovery(ies).`,
+      ...inducedLines,
+      ...(latentLines.length > 0 ? ['• Invented Shared Latent Primes (أصل):', ...latentLines] : []),
+      `• Live Critical Line: σ = ${liveBalance.sigma.toFixed(4)} | B_χ = ${liveBalance.riemannReflection.reflectionBalance.toFixed(4)} | M = ${liveBalance.balanceScore.toFixed(4)} (${formatRegimeLabel(liveBalance.regime, lang)})`,
+    ];
+
+    const ms = elapsedMs();
+    return {
+      userMessage,
+      assistantMessage: {
+        id: `A-${turnNum}-${now}`,
+        role: 'assistant',
+        text: summaryLines.join('\n'),
+        speechAct: 'TOOL_COMMAND',
+        status: compiled.ok || acceptedCandidates.length > 0 ? 'VERIFIED' : 'OK',
+        proofHash: finalCert?.digest,
+        proofCertificate: finalCert,
+        details: [
+          ...sampleTriples.map((s) => `TRIPLE: ${s}`),
+          ...acceptedCandidates.map((c) => `INDUCED_LAW: ${c.formalNotation}`),
+        ],
+        durationMs: ms,
+        timestamp: Date.now(),
+      },
+      nextState,
+    };
+  }
+
+  const isBroadSearchCommand =
+    trimmedCmdLower.startsWith('/search') ||
+    trimmedCmdRaw.startsWith('/بحث');
+
+  if (isBroadSearchCommand) {
+    const rawQuery = trimmedCmdLower.startsWith('/search')
+      ? trimmedCmdRaw.slice('/search'.length).trim()
+      : trimmedCmdRaw.slice('/بحث'.length).trim();
+
+    if (!rawQuery) {
+      const ms = elapsedMs();
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: 'Usage: /search <query> or /بحث <استعلام> (searches Wikipedia EN/AR, Wikidata Knowledge Graph, OpenAlex Scholarly Graph, and DuckDuckGo Instant Reference, and commits verified relational triples into Mīzān).',
+          speechAct: 'TOOL_COMMAND',
+          status: 'OK',
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
+    const searchProvider = params.broadWebSearchProvider ?? fetchServerBroadWebSearch;
+    const lang: 'en' | 'ar' = isArabicText(rawQuery) ? 'ar' : 'en';
+    const searchResp = await searchProvider({ query: rawQuery, lang });
+
+    if (!searchResp.ok) {
+      const ms = elapsedMs();
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: `Broad web search failed for "${rawQuery}": ${searchResp.error}`,
+          speechAct: 'TOOL_COMMAND',
+          status: 'HALTED',
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
+    let workSit = params.state.situationState ?? createEmptySituationState();
+    const compiled = await verifyAndCompileSelfResearch({
+      payload: {
+        ok: true,
+        term: searchResp.query,
+        lang: searchResp.lang,
+        fetchedAt: searchResp.fetchedAt,
+        sourceSha256: searchResp.sourceSha256,
+        sources: searchResp.sourcesQueried.map((h) => ({ host: h, url: `https://${h}/` })),
+        lexicalCandidates: [],
+        equivalences: searchResp.equivalences,
+        taxonomy: searchResp.taxonomy,
+        numericAttrs: [],
+        relationalTriples: searchResp.relationalTriples,
+      },
+      existingFacts: workSit.irFacts ?? [],
+      existingRules: workSit.irRules ?? [],
+      existingAttrFacts: workSit.irAttrFacts ?? [],
+      existingLexicon: workSit.learnedLexicon ?? [],
+      existingEquivalences: workSit.learnedEquivalences ?? [],
+      corpus: enrichedCorpus,
+    });
+
+    if (compiled.ok && compiled.certificate) {
+      workSit = {
+        ...workSit,
+        stepCounter: workSit.stepCounter + 1,
+        irFacts: [...(workSit.irFacts ?? []), ...compiled.acceptedFacts],
+        irRules: [...(workSit.irRules ?? []), ...compiled.acceptedRules],
+        learnedEquivalences: [...(workSit.learnedEquivalences ?? []), ...compiled.acceptedEquivalences],
+        eventLog: [
+          ...workSit.eventLog,
+          {
+            step: workSit.stepCounter + 1,
+            kind: 'WEB_SELF_RESEARCH',
+            premise: `/search ${rawQuery}`,
+            summary: compiled.summaryEn,
+            proofHash: compiled.certificate.digest,
+          },
+        ],
+      };
+      nextState = {
+        ...nextState,
+        situationState: workSit,
+      };
+    }
+
+    const resultLines = searchResp.results.slice(0, 7).map((item, i) => {
+      const badge =
+        item.source === 'openalex'
+          ? '[OpenAlex]'
+          : item.source === 'wikidata'
+            ? `[Wikidata ${item.qid ?? ''}]`
+            : item.source === 'duckduckgo'
+              ? '[DuckDuckGo]'
+              : item.source === 'wikipedia_ar'
+                ? '[Wikipedia AR]'
+                : '[Wikipedia EN]';
+      return `${i + 1}. ${badge} ${item.title} — ${item.snippet} (${item.url})`;
+    });
+
+    const groundingSummary = compiled.ok
+      ? `Committed ${compiled.acceptedFacts.length} verified graph fact(s) & ${compiled.acceptedEquivalences.length} EN↔AR link(s) to Mīzān TCB.`
+      : `Grounded ${searchResp.results.length} live result(s) across ${searchResp.sourcesQueried.join(', ')}.`;
+
+    const fullText = [
+      `Broad Web Knowledge Search: "${searchResp.query}" (${searchResp.results.length} grounded hits · SHA-256 ${searchResp.sourceSha256.slice(0, 12)})`,
+      groundingSummary,
+      ...(resultLines.length > 0 ? resultLines : ['No matching open-knowledge articles returned.']),
+      `Tip: Run "/research graph ${searchResp.query}" to harvest a 2-hop Wikidata relational graph and induce live prime laws.`,
+    ].join('\n');
+
+    const ms = elapsedMs();
+    return {
+      userMessage,
+      assistantMessage: {
+        id: `A-${turnNum}-${now}`,
+        role: 'assistant',
+        text: fullText,
+        speechAct: 'TOOL_COMMAND',
+        status: searchResp.results.length > 0 || compiled.ok ? 'VERIFIED' : 'OK',
+        proofHash: compiled.certificate?.digest,
+        proofCertificate: compiled.certificate,
+        details: searchResp.results.slice(0, 7).map((r) => `${r.sourceHost}: ${r.title} -> ${r.url}`),
+        durationMs: ms,
+        timestamp: Date.now(),
+      },
+      nextState,
+    };
+  }
+
+  // ==========================================================================
+  // 0D-RESEARCH. STRUCTURED WEB SOT LEXICAL & KNOWLEDGE SELF-RESEARCH
+  //              `/research <term>` or `/research gap` (abductive gap closure)
+  //              Strictly gated by FST morphology verification + contradiction check + TCB ProofCertificate.
+  // ==========================================================================
+  if (originalRawInput.trim().toLowerCase().startsWith('/research')) {
+    const rawArg = originalRawInput.trim().slice('/research'.length).trim();
+    const provider = params.lexicalResearchProvider ?? fetchServerLexicalResearch;
+    const isGapMode = rawArg.toLowerCase() === 'gap' || rawArg.toLowerCase() === '--gap';
+    const argParts = rawArg.split(' ').filter((p) => p.length > 0);
+    const isQidMode =
+      argParts.length >= 3 &&
+      argParts[0].toLowerCase() === 'qid' &&
+      argParts[1].startsWith('Q') &&
+      argParts[1].length >= 2 &&
+      argParts[1].length <= 16 &&
+      Array.from(argParts[1].slice(1)).every((ch) => ch >= '0' && ch <= '9');
+
+    if (!rawArg) {
+      const ms = elapsedMs();
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: 'Usage: /research <word-or-entity> (e.g. "/research ethanol" or "/research غوص"), "/research gap", or "/research qid Q925 mercury".',
+          speechAct: 'TOOL_COMMAND',
+          status: 'OK',
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
+    const targets: Array<{ term: string; attrs: readonly string[]; expectedType?: string; qid?: string }> = isQidMode
+      ? (() => {
+          const explicitQid = argParts[1];
+          const explicitTerm = argParts.slice(2).join(' ').trim();
+          const matchingGap = (params.state.pendingResearchGap?.gaps ?? []).find(
+            (g) => g.researchTerm.trim().toLowerCase() === explicitTerm.toLowerCase()
+          );
+          return [
+            {
+              term: explicitTerm,
+              attrs: matchingGap?.researchAttrs ?? [],
+              expectedType: matchingGap?.expectedType,
+              qid: explicitQid,
+            },
+          ];
+        })()
+      : isGapMode
+        ? (params.state.pendingResearchGap?.gaps ?? []).map((g) => ({
+            term: g.researchTerm,
+            attrs: g.researchAttrs,
+            expectedType: g.expectedType,
+          }))
+        : [{ term: rawArg, attrs: [] }];
+
+    if (targets.length === 0) {
+      const ms = elapsedMs();
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: 'No pending abductive gap to research. Ask a query first, or run "/research <term>".',
+          speechAct: 'TOOL_COMMAND',
+          status: 'HALTED',
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
+    let workSit = params.state.situationState ?? createEmptySituationState();
+    let workCorpus = enrichedCorpus;
+    const researchSummaries: string[] = [];
+    const researchDetails: string[] = [];
+    const groundingSteps: ProofDerivationStep[] = [];
+    const groundingRefs: string[] = [];
+    const manualDisambigOptions: Array<{
+      qid: string;
+      term: string;
+      label: string;
+      description?: string;
+      value?: number;
+      unit?: string;
+      command: string;
+    }> = [];
+    let lastCert: ProofCertificate | undefined;
+    let anyCommitted = false;
+
+    for (const target of targets) {
+      const lang: 'en' | 'ar' = isArabicText(target.term) ? 'ar' : 'en';
+      const resp = await provider({
+        term: target.term,
+        lang,
+        attrs: target.attrs,
+        expectedType: target.expectedType,
+        qid: target.qid,
+      });
+      if (!resp.ok) {
+        researchSummaries.push(`Lookup failed for "${target.term}": ${resp.error}`);
+        if (resp.ambiguous && resp.ambiguousCandidates && resp.ambiguousCandidates.length > 0) {
+          for (const cand of resp.ambiguousCandidates.slice(0, 4)) {
+            manualDisambigOptions.push({
+              qid: cand.qid,
+              term: target.term,
+              label: cand.label,
+              description: cand.description,
+              value: cand.value,
+              unit: cand.unit,
+              command: `/research qid ${cand.qid} ${target.term}`,
+            });
+          }
+        }
+        continue;
+      }
+
+      const compiled = await verifyAndCompileSelfResearch({
+        payload: resp,
+        existingFacts: workSit.irFacts ?? [],
+        existingRules: workSit.irRules ?? [],
+        existingAttrFacts: workSit.irAttrFacts ?? [],
+        existingLexicon: workSit.learnedLexicon ?? [],
+        existingEquivalences: workSit.learnedEquivalences ?? [],
+        corpus: workCorpus,
+      });
+
+      if (compiled.ok && compiled.certificate) {
+        anyCommitted = true;
+        lastCert = compiled.certificate;
+        workCorpus = compiled.nextCorpus;
+        if (compiled.addedCorpusRoots.length > 0) {
+          params.onCorpusUpdated?.(workCorpus);
+        }
+        workSit = {
+          ...workSit,
+          stepCounter: workSit.stepCounter + 1,
+          irFacts: [...(workSit.irFacts ?? []), ...compiled.acceptedFacts],
+          irRules: [...(workSit.irRules ?? []), ...compiled.acceptedRules],
+          irAttrFacts: [...(workSit.irAttrFacts ?? []), ...compiled.acceptedAttrFacts],
+          learnedLexicon: [...(workSit.learnedLexicon ?? []), ...compiled.acceptedLexicon],
+          learnedEquivalences: [...(workSit.learnedEquivalences ?? []), ...compiled.acceptedEquivalences],
+          eventLog: [
+            ...workSit.eventLog,
+            {
+              step: workSit.stepCounter + 1,
+              kind: 'WEB_SELF_RESEARCH',
+              premise: target.qid ? `/research qid ${target.qid} ${target.term}` : `/research ${target.term}`,
+              summary: compiled.summaryEn,
+              proofHash: compiled.certificate.digest,
+            },
+          ],
+        };
+        researchSummaries.push(lang === 'ar' ? compiled.summaryAr : compiled.summaryEn);
+        researchDetails.push(...compiled.certificate.derivationSteps.map((s) => `${s.rule}: ${s.output}`));
+        groundingSteps.push(...compiled.certificate.derivationSteps);
+        groundingRefs.push(...compiled.certificate.groundedReferences);
+      } else {
+        researchSummaries.push(lang === 'ar' ? compiled.summaryAr : compiled.summaryEn);
+        for (const rj of compiled.rejectedClaims) {
+          researchDetails.push(`GATEKEEPER_REJECT: ${rj.claim} (${rj.reason})`);
+        }
+      }
+    }
+
+    const cleanedFailedKeys =
+      isQidMode && anyCommitted
+        ? (params.state.failedResearchGapKeys ?? []).filter(
+            (k) => !k.includes(`|${targets[0].term.trim().toLowerCase()}|`)
+          )
+        : params.state.failedResearchGapKeys ?? [];
+
+    nextState = {
+      ...nextState,
+      situationState: workSit,
+      failedResearchGapKeys: cleanedFailedKeys,
+      pendingResearchGap:
+        anyCommitted && (isGapMode || isQidMode) ? null : params.state.pendingResearchGap ?? null,
+    };
+
+    // If `/research gap` or `/research qid ...` succeeded and we have the original halted query, re-execute it immediately!
+    if ((isGapMode || isQidMode) && anyCommitted && params.state.pendingResearchGap?.originalQuery) {
+      const replayQuery = params.state.pendingResearchGap.originalQuery;
+      const replayIR = normalizeToMizanIR(
+        replayQuery,
+        workCorpus,
+        [],
+        workSit.learnedLexicon ?? [],
+        workSit.learnedSkills ?? []
+      );
+      if (replayIR) {
+        const replayRes = await executeUnifiedSpineIR({
+          ir: replayIR,
+          situationState: workSit,
+          facts: params.facts,
+          rules: params.rules,
+          corpus: workCorpus,
+        });
+        if (replayRes && replayRes.handled && replayRes.status === 'DEDUCED' && replayRes.certificate) {
+          const chainedCert = await mintProofCertificate({
+            kind: replayRes.certificate.kind,
+            derivationSteps: [...groundingSteps, ...replayRes.certificate.derivationSteps],
+            groundedReferences: Array.from(
+              new Set([...groundingRefs, ...replayRes.certificate.groundedReferences])
+            ),
+          });
+          const ms = elapsedMs();
+          const isArReplay = replayIR.language === 'ar';
+          const combinedText = isArReplay
+            ? `${researchSummaries.join(' ')}\n${replayRes.answer}`
+            : `${researchSummaries.join(' ')}\nRe-proved "${replayQuery}": ${replayRes.answer}`;
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: combinedText,
+              arabicText: isArReplay ? combinedText : replayRes.arabicText,
+              speechAct: 'QUERY',
+              arabicIR: replayRes.arabicText ?? replayQuery,
+              proofHash: chainedCert.digest,
+              proofCertificate: chainedCert,
+              parentFactHashes,
+              status: 'DEDUCED',
+              autoResearched: true,
+              details: [...researchDetails, ...replayRes.proofSteps],
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState: {
+              ...nextState,
+              situationState: replayRes.nextSituationState,
+              pendingResearchGap: null,
+            },
+          };
+        }
+      }
+    }
+
+    const ms = elapsedMs();
+    if (!anyCommitted || !lastCert) {
+      const haltHash = await sealDialogueTurn({
+        mode: 'SELF_RESEARCH_HALT',
+        input: originalRawInput,
+        summaries: researchSummaries,
+      });
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: researchSummaries.join(' | ') || `No verified lexical/knowledge updates found for "${rawArg}".`,
+          speechAct: 'TOOL_COMMAND',
+          proofHash: haltHash,
+          parentFactHashes,
+          status: 'HALTED',
+          details: researchDetails,
+          ...(manualDisambigOptions.length > 0 ? { disambiguationOptions: manualDisambigOptions } : {}),
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
+    return {
+      userMessage,
+      assistantMessage: {
+        id: `A-${turnNum}-${now}`,
+        role: 'assistant',
+        text: researchSummaries.join(' | '),
+        speechAct: 'TOOL_COMMAND',
+        proofHash: lastCert.digest,
+        proofCertificate: lastCert,
+        parentFactHashes,
+        status: 'VERIFIED',
+        details: researchDetails,
+        durationMs: ms,
+        timestamp: Date.now(),
+      },
+      nextState,
+    };
+  }
+
+  // ==========================================================================
+  // 0E-SPINE. SINGLE-SPINE CANONICAL IR NORMALIZATION & UNIFIED EXECUTION
+  //           Compiles universal comparative rules, comparative facts, formal
+  //           arithmetic, rate/time word problems with intra-sentential anaphora,
+  //           and Arabic/English queries into ONE canonical MizanIR and executes
+  //           against ONE unified store with TCB-minted ProofCertificates.
+  // ==========================================================================
+  if (
+    (!originalRawInput.startsWith('/') || originalRawInput.trim().toLowerCase() === '/sleep') &&
+    params.state.mode !== 'AWAITING_FACT'
+  ) {
+    const salienceForIR = (params.state.salienceRegister?.entities ?? []).map((e) => ({
+      surface: e.display || e.key,
+      number: 'SG' as const,
+    }));
+    const activeLearnedLex = params.state.situationState?.learnedLexicon ?? [];
+    const activeLearnedSkills = params.state.situationState?.learnedSkills ?? [];
+    const canonicalIR = normalizeToMizanIR(
+      originalRawInput,
+      enrichedCorpus,
+      salienceForIR,
+      activeLearnedLex,
+      activeLearnedSkills
+    );
+    if (
+      canonicalIR &&
+      !(
+        params._isParagraphChild &&
+        canonicalIR.kind === 'QUERY' &&
+        canonicalIR.language === 'ar' &&
+        (params.state.situationState?.irRules?.length ?? 0) === 0
+      )
+    ) {
+      let activeSpineRes = await executeUnifiedSpineIR({
+        ir: canonicalIR,
+        situationState: params.state.situationState ?? createEmptySituationState(),
+        facts: params.facts,
+        rules: params.rules,
+        corpus: enrichedCorpus,
+      });
+
+      if (activeSpineRes && activeSpineRes.handled) {
+        let workSit = activeSpineRes.nextSituationState;
+        let workCorpus = enrichedCorpus;
+        let autoResearched = false;
+        const autoResearchSummaries: string[] = [];
+        const autoResearchDetails: string[] = [];
+        const autoGroundingSteps: ProofDerivationStep[] = [];
+        const autoGroundingRefs: string[] = [];
+        const autoDisambigOptions: Array<{
+          qid: string;
+          term: string;
+          label: string;
+          description?: string;
+          value?: number;
+          unit?: string;
+          command: string;
+        }> = [];
+        const failedGapSet = new Set<string>(params.state.failedResearchGapKeys ?? []);
+        const visitedGapSet = new Set<string>();
+
+        // Guarded, Bounded Autonomous Research & Re-Verify Loop (Critical-Line Regulated):
+        // Runs ONLY when `params.autoResearchGaps` is enabled and Unified Spine halted with
+        // structured abductive gaps eligible for allowlisted Web SOT grounding.
+        // Expansion bounds dynamically damp under EXPLOSION pressure (σ > 0.62).
+        if (
+          params.autoResearchGaps === true &&
+          activeSpineRes.status === 'HALT' &&
+          activeSpineRes.abductiveGaps &&
+          activeSpineRes.abductiveGaps.length > 0
+        ) {
+          const provider = params.lexicalResearchProvider ?? fetchServerLexicalResearch;
+          const liveBalance = evaluateCriticalBalance({
+            corpus: workCorpus,
+            facts: params.facts,
+            rules: params.rules,
+            situationState: workSit,
+            learnedSkills: workSit?.learnedSkills,
+            openGapCount: activeSpineRes.abductiveGaps.length,
+            failedGapCount: failedGapSet.size,
+          });
+          const effectiveMaxHops = Math.min(
+            MAX_AUTO_RESEARCH_HOPS,
+            liveBalance.policy.maxAutoResearchHops
+          );
+          const effectiveMaxTargetsPerHop = Math.min(
+            MAX_AUTO_RESEARCH_TARGETS_PER_HOP,
+            liveBalance.policy.maxAutoResearchTargetsPerHop
+          );
+          if (liveBalance.regime === 'EXPLOSION') {
+            autoGroundingSteps.push({
+              stepId: 'critical-line-damping',
+              rule: 'AL_MIZAN_HOMEOSTATIC_DAMPING',
+              inputs: [`σ=${liveBalance.sigma}`, `Λ+=${liveBalance.expansionPressure}`],
+              output: `Damped expansion bounds to maxHops=${effectiveMaxHops}, maxTargets=${effectiveMaxTargetsPerHop}`,
+            });
+            autoResearchDetails.push(
+              `AL_MIZAN_DAMPING(EXPLOSION, σ=${liveBalance.sigma}): bounded expansion narrowed to ${effectiveMaxHops} hop / ${effectiveMaxTargetsPerHop} target.`
+            );
+          }
+
+          let hop = 0;
+
+          while (
+            hop < effectiveMaxHops &&
+            activeSpineRes &&
+            activeSpineRes.handled &&
+            activeSpineRes.status === 'HALT' &&
+            activeSpineRes.abductiveGaps &&
+            activeSpineRes.abductiveGaps.length > 0
+          ) {
+            hop++;
+            const eligibleTargets: Array<{
+              gap: AbductiveGap;
+              cacheKey: string;
+            }> = [];
+
+            for (const g of activeSpineRes.abductiveGaps) {
+              const check = evaluateAutoResearchEligibility({
+                gap: g,
+                situationState: workSit,
+                failedGapKeys: failedGapSet,
+                visitedGapKeys: visitedGapSet,
+              });
+              if (check.eligible && eligibleTargets.length < effectiveMaxTargetsPerHop) {
+                visitedGapSet.add(check.cacheKey);
+                eligibleTargets.push({ gap: g, cacheKey: check.cacheKey });
+              }
+            }
+
+            if (eligibleTargets.length === 0) break;
+
+            let committedInHop = false;
+            for (const { gap, cacheKey } of eligibleTargets) {
+              const lang: 'en' | 'ar' = isArabicText(gap.researchTerm) ? 'ar' : 'en';
+              const resp = await provider({
+                term: gap.researchTerm,
+                lang,
+                attrs: gap.researchAttrs,
+                expectedType: gap.expectedType,
+              });
+
+              if (!resp.ok) {
+                failedGapSet.add(cacheKey);
+                if (resp.ambiguous && resp.ambiguousCandidates && resp.ambiguousCandidates.length > 0) {
+                  for (const cand of resp.ambiguousCandidates.slice(0, 4)) {
+                    if (!autoDisambigOptions.some((o) => o.qid === cand.qid)) {
+                      autoDisambigOptions.push({
+                        qid: cand.qid,
+                        term: gap.researchTerm,
+                        label: cand.label,
+                        description: cand.description,
+                        value: cand.value,
+                        unit: cand.unit,
+                        command: `/research qid ${cand.qid} ${gap.researchTerm}`,
+                      });
+                    }
+                  }
+                }
+                autoResearchDetails.push(
+                  resp.ambiguous
+                    ? `AUTO_RESEARCH_AMBIGUOUS(${gap.researchTerm}): ${resp.error}`
+                    : `AUTO_RESEARCH_UNRESOLVED(${gap.researchTerm}): ${resp.error}`
+                );
+                continue;
+              }
+
+              const compiled = await verifyAndCompileSelfResearch({
+                payload: resp,
+                existingFacts: workSit.irFacts ?? [],
+                existingRules: workSit.irRules ?? [],
+                existingAttrFacts: workSit.irAttrFacts ?? [],
+                existingLexicon: workSit.learnedLexicon ?? [],
+                existingEquivalences: workSit.learnedEquivalences ?? [],
+                corpus: workCorpus,
+              });
+
+              if (compiled.ok && compiled.certificate) {
+                committedInHop = true;
+                workCorpus = compiled.nextCorpus;
+                if (compiled.addedCorpusRoots.length > 0) {
+                  params.onCorpusUpdated?.(workCorpus);
+                }
+                workSit = {
+                  ...workSit,
+                  stepCounter: workSit.stepCounter + 1,
+                  irFacts: [...(workSit.irFacts ?? []), ...compiled.acceptedFacts],
+                  irRules: [...(workSit.irRules ?? []), ...compiled.acceptedRules],
+                  irAttrFacts: [...(workSit.irAttrFacts ?? []), ...compiled.acceptedAttrFacts],
+                  learnedLexicon: [...(workSit.learnedLexicon ?? []), ...compiled.acceptedLexicon],
+                  learnedEquivalences: [...(workSit.learnedEquivalences ?? []), ...compiled.acceptedEquivalences],
+                  eventLog: [
+                    ...workSit.eventLog,
+                    {
+                      step: workSit.stepCounter + 1,
+                      kind: 'WEB_SELF_RESEARCH',
+                      premise: `[auto] /research ${gap.researchTerm}`,
+                      summary: compiled.summaryEn,
+                      proofHash: compiled.certificate.digest,
+                    },
+                  ],
+                };
+                autoResearchSummaries.push(
+                  canonicalIR.language === 'ar' ? compiled.summaryAr : compiled.summaryEn
+                );
+                autoResearchDetails.push(
+                  ...compiled.certificate.derivationSteps.map((s) => `${s.rule}: ${s.output}`)
+                );
+                autoGroundingSteps.push(...compiled.certificate.derivationSteps);
+                autoGroundingRefs.push(
+                  ...compiled.certificate.groundedReferences,
+                  `AUTO_WEB_CERT:${compiled.certificate.digest.slice(0, 16)}`
+                );
+              } else {
+                failedGapSet.add(cacheKey);
+                for (const rj of compiled.rejectedClaims) {
+                  autoResearchDetails.push(`GATEKEEPER_REJECT: ${rj.claim} (${rj.reason})`);
+                }
+              }
+            }
+
+            if (!committedInHop) break;
+
+            // Re-normalize & re-verify the original query against the newly grounded TCB state
+            const replayIR =
+              normalizeToMizanIR(
+                originalRawInput,
+                workCorpus,
+                salienceForIR,
+                workSit.learnedLexicon ?? [],
+                workSit.learnedSkills ?? []
+              ) ?? canonicalIR;
+
+            const replayRes = await executeUnifiedSpineIR({
+              ir: replayIR,
+              situationState: workSit,
+              facts: params.facts,
+              rules: params.rules,
+              corpus: workCorpus,
+            });
+
+            if (replayRes && replayRes.handled) {
+              workSit = replayRes.nextSituationState;
+              activeSpineRes = replayRes;
+              if (replayRes.status === 'DEDUCED' && replayRes.certificate) {
+                autoResearched = true;
+                break;
+              }
+            } else {
+              break;
+            }
+          }
+        }
+
+        // If auto-research closed the gap and proved the query, mint a chained ProofCertificate
+        // uniting all Web SOT grounding steps with the final deductive proof steps.
+        let finalCertificate = activeSpineRes.certificate;
+        let finalProofHash = activeSpineRes.proofHash;
+        let finalAnswer = activeSpineRes.answer;
+        let finalArabicText = activeSpineRes.arabicText;
+        let finalProofSteps = [...autoResearchDetails, ...activeSpineRes.proofSteps];
+
+        if (autoResearched && activeSpineRes.status === 'DEDUCED' && activeSpineRes.certificate) {
+          finalCertificate = await mintProofCertificate({
+            kind: activeSpineRes.certificate.kind,
+            derivationSteps: [...autoGroundingSteps, ...activeSpineRes.certificate.derivationSteps],
+            groundedReferences: Array.from(
+              new Set([...autoGroundingRefs, ...activeSpineRes.certificate.groundedReferences])
+            ),
+          });
+          finalProofHash = finalCertificate.digest;
+          const isArAuto = canonicalIR.language === 'ar';
+          if (autoResearchSummaries.length > 0) {
+            finalAnswer = isArAuto
+              ? `${autoResearchSummaries.join(' ')}\n${activeSpineRes.answer}`
+              : `${autoResearchSummaries.join(' ')}\n${activeSpineRes.answer}`;
+            finalArabicText = isArAuto ? finalAnswer : activeSpineRes.arabicText;
+          }
+        } else if (activeSpineRes.status === 'HALT') {
+          const ambigNote = autoResearchDetails.find((d) => d.startsWith('AUTO_RESEARCH_AMBIGUOUS'));
+          if (ambigNote) {
+            finalAnswer = `${finalAnswer}\n${ambigNote}`;
+          }
+        }
+
+        const boundedFailedKeys = Array.from(failedGapSet).slice(-MAX_FAILED_GAP_CACHE_ENTRIES);
+        nextState = {
+          ...nextState,
+          situationState: workSit,
+          failedResearchGapKeys: boundedFailedKeys,
+          pendingResearchGap:
+            activeSpineRes.status === 'HALT' &&
+            activeSpineRes.abductiveGaps &&
+            activeSpineRes.abductiveGaps.length > 0
+              ? { originalQuery: originalRawInput, gaps: activeSpineRes.abductiveGaps }
+              : autoResearched
+                ? null
+                : nextState.pendingResearchGap ?? null,
+        };
+        const ms = elapsedMs();
+        const isArOut = canonicalIR.language === 'ar';
+        const trace = buildQueryThinkingTrace({
+          durationMs: ms,
+          rawInput: originalRawInput,
+          arabicIR: finalArabicText ?? canonicalIR.rawText,
+          language: isArOut ? 'AR' : 'EN',
+          halted: activeSpineRes.status === 'HALT',
+          corpus: workCorpus,
+          guardSummary: `Unified Spine [${canonicalIR.kind}]${autoResearched ? ' [Auto-Grounded Web SOT]' : ''} → ${activeSpineRes.status}${finalCertificate ? ` (ProofCertificate ${finalCertificate.digest.slice(0, 12)})` : ''}`,
+          datalogSteps: finalProofSteps,
+          action: activeSpineRes.status === 'HALT' ? 'HALT_AND_REPORT' : 'EMIT_TEXT',
+          parentHashes: parentFactHashes,
+          outputHash: finalProofHash,
+        });
+        const hasActionableGap = Boolean(
+          autoDisambigOptions.length === 0 &&
+            activeSpineRes.status === 'HALT' &&
+            activeSpineRes.abductiveGaps &&
+            activeSpineRes.abductiveGaps.some(
+              (g) => evaluateAutoResearchEligibility({ gap: g, situationState: workSit }).eligible
+            )
+        );
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: finalAnswer,
+            arabicText: finalArabicText,
+            speechAct:
+              canonicalIR.kind === 'QUERY' ||
+              canonicalIR.kind === 'WORD_PROBLEM' ||
+              canonicalIR.kind === 'ATTR_QUERY' ||
+              canonicalIR.kind === 'ENTITY_COMPARE_QUERY' ||
+              canonicalIR.kind === 'SCIENTIFIC_COMPUTE_QUERY'
+                ? 'QUERY'
+                : canonicalIR.kind === 'MATH'
+                  ? 'TOOL_COMMAND'
+                  : 'ASSERT',
+            arabicIR: finalArabicText ?? canonicalIR.rawText,
+            toolUsed: activeSpineRes.toolUsed,
+            proofHash: finalProofHash,
+            proofCertificate: finalCertificate,
+            parentFactHashes,
+            status: activeSpineRes.status === 'HALT' ? 'HALTED' : activeSpineRes.status,
+            details: finalProofSteps,
+            ...(autoResearched ? { autoResearched: true } : {}),
+            ...(autoDisambigOptions.length > 0 ? { disambiguationOptions: autoDisambigOptions } : {}),
+            ...(hasActionableGap
+              ? {
+                  abductiveGapAction: {
+                    command: '/research gap',
+                    labelEn: 'Research & Re-Verify',
+                    labelAr: 'ابحث وتحقق تلقائيًا',
+                  },
+                }
+              : {}),
+            thinkingTrace: trace,
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+    }
+  }
+
+  // ==========================================================================
   // 0E-CTX. CONVERSATIONAL CONTEXT, DIALOGUE MEMORY & ACTIVE KB QUERY RESOLVER
   //         Resolves chat history recall, "why?" follow-ups, Kāna/past-state
   //         questions ("what the student was ?", "what was he?"), and KB entity
@@ -6360,6 +8319,15 @@ async function processDialogueTurnCore(
           activeOntology,
           activeSituationStateEarly
         )
+      ) ||
+      Boolean(
+        normalizeToMizanIR(
+          splitEarly[0],
+          enrichedCorpus,
+          [],
+          activeSituationStateEarly.learnedLexicon ?? [],
+          activeSituationStateEarly.learnedSkills ?? []
+        )
       ));
   const isNarrativeParagraphEarly =
     (hasSitKnowledgeEarly && splitNarrativeParagraph(originalRawInput).length >= 2) ||
@@ -6376,11 +8344,26 @@ async function processDialogueTurnCore(
     (hasSitKnowledgeEarly && (isSituationQuery(originalRawInput) || resolvedSitQueryEarly)) ||
     (!parsedUniversalRuleEarly && !parsedDisjEarly && !shouldYieldVocalizedToHornEarly && isSituationStatement(originalRawInput));
 
+  const defRecallMatchEarly = originalRawInput
+    .trim()
+    .match(/^(?:what\s+(?:is|are)\s+(?:a\s+|an\s+|the\s+)?|ما\s+(?:هو|هي)\s+)([^?؟.!\n]{2,40})[?؟]?$/i);
+  const hasGrownSeedRecallEarly = Boolean(
+    defRecallMatchEarly &&
+      (nextState.seedStore?.grownConcepts ?? []).some((c) => {
+        const q = defRecallMatchEarly[1].trim().toLowerCase();
+        return (
+          c.term.toLowerCase() === q ||
+          stripDiacritics(c.arabicSurface).replace(/^ال/, '') === stripDiacritics(q).replace(/^ال/, '')
+        );
+      })
+  );
+
   if (
     !params._isParagraphChild &&
     params.state.mode !== 'AWAITING_FACT' &&
     !isActiveSituationTurnEarly &&
-    !isUnifiedRuleOrCausalQueryEarly
+    !isUnifiedRuleOrCausalQueryEarly &&
+    !hasGrownSeedRecallEarly
   ) {
     const ctxResolution = await resolveChatContextAndKbQuery({
       rawInput: originalRawInput,
@@ -6484,7 +8467,7 @@ async function processDialogueTurnCore(
       activeSalienceEarly
     );
     const isHalted = ruleRes.status !== 'VERIFIED';
-    const rIsAr = /[\u0600-\u06FF]/.test(originalRawInput);
+    const rIsAr = isArabicText(originalRawInput);
     if (!isHalted) {
       nextState = {
         ...nextState,
@@ -6557,7 +8540,7 @@ async function processDialogueTurnCore(
       activeOntology
     );
     const isHalted = disjRes.status !== 'VERIFIED';
-    const dIsAr = /[\u0600-\u06FF]/.test(originalRawInput);
+    const dIsAr = isArabicText(originalRawInput);
     if (!isHalted) {
       nextState = {
         ...nextState,
@@ -6632,7 +8615,7 @@ async function processDialogueTurnCore(
     if (unifiedQ && unifiedQ.matched) {
       const isHalted =
         unifiedQ.status === 'INSUFFICIENT_EVIDENCE' || unifiedQ.status === 'AMBIGUOUS_TIE';
-      const qIsAr = /[\u0600-\u06FF]/.test(originalRawInput);
+      const qIsAr = isArabicText(originalRawInput);
       const ms = elapsedMs();
       const trace = buildQueryThinkingTrace({
         durationMs: ms,
@@ -6742,7 +8725,7 @@ async function processDialogueTurnCore(
         );
         const enSurface = toEnglishEntitySurface(latestSalient.display).replace(/^(?:the|a|an)\s+/i, '');
         const root = deriveTriliteralRootFromArabicSurface(
-          /[\u0600-\u06FF]/.test(arSurface) ? arSurface : enSurface,
+          isArabicText(arSurface) ? arSurface : enSurface,
           enrichedCorpus
         ).root;
         return {
@@ -6766,7 +8749,7 @@ async function processDialogueTurnCore(
 
     if (activeTopic && ellipticalFollowUp) {
       const lookupLang: 'en' | 'ar' =
-        ellipticalFollowUp.language === 'AR' && /[\u0600-\u06FF]/.test(activeTopic.arabicSurface)
+        ellipticalFollowUp.language === 'AR' && isArabicText(activeTopic.arabicSurface)
           ? 'ar'
           : 'en';
       const lookupTopic = lookupLang === 'ar' ? activeTopic.arabicSurface : activeTopic.term;
@@ -6794,7 +8777,7 @@ async function processDialogueTurnCore(
             lookupLang === 'ar' &&
             (!aspectDoc || !aspectDoc.ok || !aspectDoc.sectionTitle) &&
             activeTopic.term &&
-            !/[\u0600-\u06FF]/.test(activeTopic.term)
+            !isArabicText(activeTopic.term)
           ) {
             const enFallback = await fetchWebSotLookup(
               activeTopic.term,
@@ -6852,7 +8835,7 @@ async function processDialogueTurnCore(
           nextState.salienceRegister ?? activeSalienceEarly,
           [
             {
-              surface: /[\u0600-\u06FF]/.test(activeTopic.arabicSurface)
+              surface: isArabicText(activeTopic.arabicSurface)
                 ? activeTopic.arabicSurface
                 : activeTopic.term,
               role: 'subject',
@@ -6937,7 +8920,7 @@ async function processDialogueTurnCore(
     if (openSeed && !isKbRoleQuery) {
       let workingSeedStore = activeSeedStore;
       let workingCorpus = enrichedCorpus;
-      const isArTerm = /[\u0600-\u06FF]/.test(openSeed.term);
+      const isArTerm = isArabicText(openSeed.term);
       const normSeedBare = stripDiacritics(openSeed.term).replace(/^ال/, '').toLowerCase();
 
       // ======================================================================
@@ -7076,8 +9059,10 @@ async function processDialogueTurnCore(
       const dictLookup = runDictionaryLookup(openSeed.term, workingCorpus, activeOntology);
 
       let arabicSurface = dictLookup.arabicVocalized ?? openSeed.term;
-      let derivedRoot = dictLookup.root ?? 'ع-ل-م';
-      let rootMethod: 'FST' | 'DICTIONARY' | 'SKELETON' = dictLookup.root ? 'DICTIONARY' : 'SKELETON';
+      let derivedRoot = dictLookup.root ?? '';
+      let rootMethod: 'FST' | 'DICTIONARY' | 'SKELETON' | 'UNGROUNDED' = dictLookup.root
+        ? 'DICTIONARY'
+        : 'SKELETON';
       let isACategories: Array<{ en: string; ar: string; root: string }> = [];
       let properties: string[] = [];
       let verifiedArabicClause: string | undefined;
@@ -7088,6 +9073,7 @@ async function processDialogueTurnCore(
       let sourceSha256: string | undefined;
       const webGrowthNotes: string[] = [];
 
+      let hasAuthenticConceptGrounding = !/[\d%]/.test(openSeed.term);
       if (existingGrown) {
         arabicSurface = existingGrown.arabicSurface;
         derivedRoot = existingGrown.root;
@@ -7140,7 +9126,7 @@ async function processDialogueTurnCore(
             params.onCorpusUpdated?.(workingCorpus);
           }
 
-          arabicSurface = /[\u0600-\u06FF]/.test(openExtracted.titleAr)
+          arabicSurface = isArabicText(openExtracted.titleAr)
             ? openExtracted.titleAr
             : dictLookup.arabicVocalized ??
               ingested.registeredLexiconEntries[0]?.surface ??
@@ -7177,7 +9163,7 @@ async function processDialogueTurnCore(
           sourceSha256 = fetchedDoc.sourceSha256;
 
           // 3. Construct & verify a real Classical Arabic nominal clause through the Arabic Core Verifier!
-          if (isACategories.length > 0 && /[\u0600-\u06FF]/.test(arabicSurface)) {
+          if (isACategories.length > 0 && isArabicText(arabicSurface)) {
             const firstArWord = arabicSurface.trim().split(/\s+/)[0] ?? arabicSurface.trim();
             const rawBareSubj = stripDiacritics(firstArWord);
             const isImraa = rawBareSubj.replace(/[إأآٱ]/g, 'ا') === 'امراة';
@@ -7300,9 +9286,14 @@ async function processDialogueTurnCore(
           rootMethod = derived.method;
           arabicSurface = openSeed.term;
           sourceExtract = undefined;
+          // Soundness invariant: never stamp an ungrounded term with an empty root `()` as VERIFIED!
+          if (derivedRoot.trim().length < 3 || rootMethod === 'UNGROUNDED') {
+            hasAuthenticConceptGrounding = false;
+          }
         }
       }
 
+      if (hasAuthenticConceptGrounding) {
       const artifact = synthesizeGrownConceptFromSeeds({
         term: openSeed.term,
         language: openSeed.language,
@@ -7472,6 +9463,7 @@ async function processDialogueTurnCore(
         },
         nextState,
       };
+      }
     }
   }
 
@@ -7497,6 +9489,7 @@ async function processDialogueTurnCore(
       let curMultiMem = params.multiClauseMemory ?? createEmptyMultiClauseMemory();
       const compiledRules: HornRule[] = [];
       const paragraphResults: ParagraphSentenceSummary[] = [];
+      const childCertificates: ProofCertificate[] = [];
       let latestAbductiveHypotheses: AbductiveHypothesis[] | undefined;
 
       for (let i = 0; i < sentences.length; i++) {
@@ -7544,6 +9537,10 @@ async function processDialogueTurnCore(
           latestAbductiveHypotheses = stepOut.assistantMessage.abductiveHypotheses;
         }
 
+        if (stepOut.assistantMessage.proofCertificate) {
+          childCertificates.push(stepOut.assistantMessage.proofCertificate);
+        }
+
         paragraphResults.push({
           index: i + 1,
           input: sent,
@@ -7587,10 +9584,28 @@ async function processDialogueTurnCore(
 
       const allQueries = sentences.every((s) => classifySpeechAct(s, params.state) === 'QUERY');
       const paragraphIsEnglish = !isArabicText(cleanedParagraphInput);
+      const arStatusLabel = (st: ParagraphSentenceSummary['status']) =>
+        st === 'DEDUCED' ? 'مُستنتَج' : st === 'HALTED' ? 'متوقّف' : 'موثّق';
       const cleanEnglishQueryText =
         paragraphIsEnglish && allQueries
           ? paragraphResults.map((r) => r.answer).join(' ')
-          : `Paragraph Execution (${verifiedCount}/${paragraphResults.length} verified${haltedCount > 0 ? `, ${haltedCount} halted` : ''}) · Merkle Root SHA-256 ${merkleRoot.slice(0, 14)}…:\n${paragraphResults.map((r) => `${r.index}. [${r.status}] ${r.answer}`).join('\n')}`;
+          : paragraphIsEnglish
+            ? `Paragraph Execution (${verifiedCount}/${paragraphResults.length} verified${haltedCount > 0 ? `, ${haltedCount} halted` : ''}) · Merkle Root SHA-256 ${merkleRoot.slice(0, 14)}…:\n${paragraphResults.map((r) => `${r.index}. [${r.status}] ${r.answer}`).join('\n')}`
+            : `تنفيذ الفقرة (${verifiedCount}/${paragraphResults.length} موثّقة${haltedCount > 0 ? `، ${haltedCount} متوقّفة` : ''}) · جذر ميركل SHA-256 ${merkleRoot.slice(0, 14)}…:\n${paragraphResults.map((r) => `${r.index}. [${arStatusLabel(r.status)}] ${r.answer}`).join('\n')}`;
+
+      let paragraphCert: ProofCertificate | undefined;
+      if (haltedCount === 0 && childCertificates.length > 0) {
+        const aggSteps = childCertificates.flatMap((c) => [...c.derivationSteps]);
+        const aggRefs = childCertificates.flatMap((c) => [...c.groundedReferences]);
+        if (aggSteps.length > 0 && aggRefs.length > 0) {
+          paragraphCert = await mintProofCertificate({
+            kind: 'WORLD_CLOSURE',
+            derivationSteps: aggSteps,
+            groundedReferences: aggRefs,
+            existingDigest: merkleRoot,
+          });
+        }
+      }
 
       return {
         userMessage,
@@ -7603,6 +9618,7 @@ async function processDialogueTurnCore(
           speechAct: allQueries ? 'QUERY' : 'ASSERT',
           arabicIR: restoredLines.join(' | ') || rawInput,
           proofHash: merkleRoot,
+          proofCertificate: paragraphCert,
           parentFactHashes: leafHashes,
           status: haltedCount > 0 ? 'HALTED' : allQueries ? 'DEDUCED' : 'VERIFIED',
           abductiveHypotheses:
@@ -8739,6 +10755,107 @@ async function processDialogueTurnCore(
       updatedFacts = commitOut.updatedFacts;
       verifiedArabicIR = vRun.verification.sentence;
       verifyHash = vRun.certificate.sha256;
+    } else if (isSituationStatement(expanded.fullStatement)) {
+      const sitRes = await applySituationStatement(
+        expanded.fullStatement,
+        nextState.situationState ?? createEmptySituationState()
+      );
+      if (sitRes.status !== 'VERIFIED') {
+        const failHash = sitRes.proofHash || (await sealDialogueTurn({
+          clarifyFailed: expanded.fullStatement,
+          parentFactHashes,
+        }));
+        const ms = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: sitRes.explanation || `Could not verify "${expanded.fullStatement}".`,
+            speechAct: 'CLARIFY_REPLY',
+            proofHash: failHash,
+            parentFactHashes,
+            status: 'HALTED',
+            thinkingTrace: buildQueryThinkingTrace({
+              durationMs: ms,
+              rawInput,
+              resolvedInput: expanded.fullStatement,
+              arabicIR: expanded.fullStatement,
+              language: pending.originalLanguage,
+              halted: true,
+              corpus: params.corpus,
+              guardSummary: sitRes.explanation || 'Situation state rejected clarification.',
+              datalogSteps: sitRes.proofSteps,
+              action: 'HALT_AND_REPORT',
+              parentHashes: parentFactHashes,
+              outputHash: failHash,
+            }),
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState: { ...nextState, mode: 'READY', pendingClarification: null },
+        };
+      }
+      nextState = {
+        ...nextState,
+        situationState: sitRes.nextState,
+        mode: 'READY',
+        pendingClarification: null,
+      };
+      let autoAnsText = sitRes.explanation;
+      let autoAnsAr = sitRes.arabicSummary;
+      let ansProofHash = sitRes.proofHash;
+      let ansStatus: 'VERIFIED' | 'DEDUCED' = 'VERIFIED';
+      if (isSituationQuery(pending.originalQuestion)) {
+        const qRes = await querySituationState(pending.originalQuestion, sitRes.nextState);
+        if (
+          qRes.status === 'PROVEN_YES' ||
+          qRes.status === 'PROVEN_NO' ||
+          qRes.status === 'PROVEN_VALUE'
+        ) {
+          autoAnsText = pending.originalLanguage === 'AR' ? qRes.arabicAnswer : qRes.answer;
+          autoAnsAr = qRes.arabicAnswer;
+          ansProofHash = qRes.proofHash || ansProofHash;
+          ansStatus = 'DEDUCED';
+        }
+      }
+      const ms = elapsedMs();
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text:
+            pending.originalLanguage === 'AR'
+              ? `تم التحقق وتسجيل «${expanded.fullStatement}». جواب سؤالك («${pending.originalQuestion}»): ${autoAnsAr}`
+              : `Verified & committed "${expanded.fullStatement}". Answering your question ("${pending.originalQuestion}"): ${autoAnsText}`,
+          arabicText: autoAnsAr,
+          speechAct: 'CLARIFY_REPLY',
+          resolvedInput: expanded.fullStatement,
+          arabicIR: sitRes.arabicSummary,
+          proofHash: ansProofHash,
+          parentFactHashes,
+          status: ansStatus,
+          details: sitRes.proofSteps,
+          thinkingTrace: buildQueryThinkingTrace({
+            durationMs: ms,
+            rawInput,
+            resolvedInput: expanded.fullStatement,
+            arabicIR: sitRes.arabicSummary,
+            language: pending.originalLanguage,
+            halted: false,
+            corpus: params.corpus,
+            guardSummary: `Clarification resolved via situation engine (${sitRes.explanation}).`,
+            datalogSteps: sitRes.proofSteps,
+            action: 'EMIT_TEXT',
+            parentHashes: parentFactHashes,
+            outputHash: ansProofHash,
+          }),
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
     } else {
       const bridgeRes = await runUxBridgePipeline({
         englishInput: expanded.fullStatement,
@@ -9488,7 +11605,7 @@ async function processDialogueTurnCore(
 
     const shouldYieldToClassicFacts =
       sitRes.status === 'INSUFFICIENT_EVIDENCE' &&
-      parsedSitQ?.kind === 'WHERE' &&
+      (parsedSitQ?.kind === 'WHERE' || parsedSitQ?.kind === 'YES_NO_VERB_EVENT') &&
       params.facts.length > 0;
 
     if (sitRes.status !== 'NOT_MATCHED' && !shouldYieldToClassicFacts) {
@@ -9666,6 +11783,7 @@ async function processDialogueTurnCore(
       parsedSitPreview?.kind === 'FRAME_EVENT' &&
       parsedSitPreview.verbClass === 'morph_action' &&
       (!parsedSitPreview.morphForm || parsedSitPreview.morphForm === 'I') &&
+      Boolean(parsedSitPreview.patient) &&
       isUnvoweledOrPartiallyVoweled(resolvedInput)
     ) {
       const probeBeam = disambiguateUnvoweledSentence(
@@ -10004,22 +12122,27 @@ async function processDialogueTurnCore(
         }
       }
 
+      const isArabicWhyUnproven = stripDiacritics(resolvedInput).trim().startsWith('لماذا ');
       const unkHash = await sealDialogueTurn({
         arabicIR: resolvedInput,
-        status: 'UNKNOWN',
+        status: isArabicWhyUnproven ? 'UNGROUNDED_PREDICATE' : 'UNKNOWN',
         parentFactHashes,
       });
       const ms = elapsedMs();
+      const unkText = isArabicWhyUnproven
+        ? `توقّف استدلالي (نقص برهان سببي): لا توجد قاعدة أو حقيقة موثّقة تثبت سبب «${resolvedInput}».`
+        : `UNKNOWN — No verified Arabic fact matches "${resolvedInput}".`;
       return {
         userMessage,
         assistantMessage: {
           id: `A-${turnNum}-${now}`,
           role: 'assistant',
-          text: `UNKNOWN — No verified Arabic fact matches "${resolvedInput}".`,
-          arabicText: qa.reasoning.message,
+          text: unkText,
+          arabicText: isArabicWhyUnproven ? unkText : qa.reasoning.message,
           speechAct: 'QUERY',
           arabicIR: resolvedInput,
           proofHash: unkHash,
+          ...(isArabicWhyUnproven ? { haltCategory: 'UNGROUNDED_PREDICATE' as const } : {}),
           parentFactHashes,
           status: 'HALTED',
           details: pronounRes.notes,
@@ -10384,12 +12507,13 @@ async function processDialogueTurnCore(
         };
         params.onMultiClauseMemoryUpdated?.(updatedMem);
 
+        const localizedRelText = `تم التحقق من الجملة الموصولة («${relRes.restoredArabic}»): تطابق «${relRes.binding.antecedentArabic}» مع الاسم الموصول «${relRes.binding.relativePronoun}» — جملة الصلة: «${relRes.innerBoundClauseArabic}»${relRes.outerBoundClauseArabic ? `، والخبر: «${relRes.outerBoundClauseArabic}»` : ''}.`;
         return {
           userMessage,
           assistantMessage: {
             id: `A-${turnNum}-${now}`,
             role: 'assistant',
-            text: relRes.explanation,
+            text: localizedRelText,
             arabicText: relRes.restoredArabic,
             speechAct: 'ASSERT',
             arabicIR: relRes.restoredArabic,
@@ -10636,6 +12760,7 @@ async function processDialogueTurnCore(
     // Direct Arabic ASSERT (with automatic Tropical Ambiguity Beam for unvoweled / partially voweled Arabic)
     let sentenceToVerify = resolvedInput;
     let beamTrace: UnvoweledBeamTrace | undefined;
+    let beamResult: UnvoweledBeamResult | null = null;
 
     if (isUnvoweledOrPartiallyVoweled(resolvedInput)) {
       const beam = disambiguateUnvoweledSentence(
@@ -10643,6 +12768,7 @@ async function processDialogueTurnCore(
         params.corpus,
         activeOntology
       );
+      beamResult = beam;
       beamTrace = {
         originalInput: beam.originalInput,
         restoredVocalization: beam.restoredVocalization,
@@ -10728,10 +12854,14 @@ async function processDialogueTurnCore(
     }
 
     const vRun = await runVerificationPipeline(sentenceToVerify, params.corpus, params.proofCache);
-    // Commit-site guard: refuse a malformed definite article (اُلْ/أِلْ instead of الْ).
-    if (/[أا]ُلْ|[أا]ِلْ/.test(vRun.verification.sentence ?? '')) {
+    // Commit-site integrity alignment: ensure unvoweled beam and verifier agree before commitment.
+    const alignment = alignBeamAndVerifierBeforeCommit({
+      beam: beamResult,
+      verification: vRun.verification,
+    });
+    if (!alignment.aligned) {
       vRun.verification.status = 'HALT';
-      vRun.verification.haltReason = 'malformed definite-article vocalization (اُلْ/أِلْ)';
+      vRun.verification.haltReason = alignment.haltReason ?? vRun.verification.haltReason;
     }
     if (vRun.verification.status !== 'VERIFIED' || !vRun.certificate) {
       if (
@@ -10803,6 +12933,68 @@ async function processDialogueTurnCore(
           },
           nextState,
         };
+      }
+
+      // Phase 3 Certified Autoformalization fallback for unvocalized non-causal Arabic queries
+      const arAutoformalizer =
+        params.autoformalizerProvider ??
+        (typeof window !== 'undefined' ? fetchServerAutoformalization : undefined);
+      const hasArabicDiacritics = /[\u064E-\u0652]/.test(originalRawInput);
+      if (
+        arAutoformalizer &&
+        !hasArabicDiacritics &&
+        !params._isParagraphChild &&
+        !isCausalWhyHallucinationTrap(originalRawInput)
+      ) {
+        const autoRes = await runCertifiedAutoformalizationLoop({
+          rawInput: originalRawInput,
+          language: 'ar',
+          provider: arAutoformalizer,
+          situationState: nextState.situationState ?? createEmptySituationState(),
+          facts: params.facts,
+          rules: params.rules,
+          corpus: enrichedCorpus,
+        });
+        if (autoRes) {
+          nextState = {
+            ...nextState,
+            situationState: autoRes.nextSituationState,
+          };
+          const msAuto = elapsedMs();
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: autoRes.answer,
+              arabicText: autoRes.arabicText ?? autoRes.answer,
+              speechAct: 'QUERY',
+              arabicIR: autoRes.arabicText ?? originalRawInput,
+              toolUsed: 'math_eval',
+              proofHash: autoRes.proofHash,
+              proofCertificate: autoRes.certificate,
+              parentFactHashes,
+              status: autoRes.status,
+              details: [...autoRes.proofSteps],
+              thinkingTrace: buildQueryThinkingTrace({
+                durationMs: msAuto,
+                rawInput: originalRawInput,
+                arabicIR: autoRes.arabicText ?? originalRawInput,
+                language: 'AR',
+                halted: false,
+                corpus: enrichedCorpus,
+                guardSummary: `Certified Autoformalizer (attempt ${autoRes.attemptsUsed}) → TCB Verified (${autoRes.certificate.digest.slice(0, 12)})`,
+                datalogSteps: [...autoRes.proofSteps],
+                action: 'EMIT_TEXT',
+                parentHashes: parentFactHashes,
+                outputHash: autoRes.proofHash,
+              }),
+              durationMs: msAuto,
+              timestamp: Date.now(),
+            },
+            nextState,
+          };
+        }
       }
 
       const haltHash = await sealDialogueTurn({
@@ -11011,7 +13203,14 @@ async function processDialogueTurnCore(
       assistantMessage: {
         id: `A-${turnNum}-${now}`,
         role: 'assistant',
-        text: `Verified & committed (${commitOut.committedFact?.id ?? 'existing'}): ${enSentence}.${beamTrace?.restoredVocalization ? ` Restored vocalization after pruning ${beamTrace.prunedAmbiguityCount} ambiguous reading(s).` : ''}`,
+        text: formatCrossLingualAssertionReply({
+          userInput: rawInput,
+          factId: commitOut.committedFact?.id ?? 'existing',
+          arabicSentence: vRun.verification.sentence,
+          englishGloss: enSentence,
+          restoredVocalization: beamTrace?.restoredVocalization,
+          prunedAmbiguityCount: beamTrace?.prunedAmbiguityCount,
+        }),
         arabicText: vRun.verification.sentence,
         speechAct: 'ASSERT',
         arabicIR: vRun.verification.sentence,
@@ -11555,12 +13754,73 @@ async function processDialogueTurnCore(
       };
     }
 
-    // Only allow open-world exploratory Web growth for explicit exploratory questions
-    // ("How man loves woman", "Why do birds fly south?"). Declarative or ungrounded inputs
+    // Phase 3 Certified Autoformalization fallback (runs AHEAD of open-seed growth so novel
+    // computational "what..." / "how..." queries are formally verified + abstracted by TCB first!)
+    const effectiveAutoformalizer =
+      params.autoformalizerProvider ??
+      (typeof window !== 'undefined' ? fetchServerAutoformalization : undefined);
+    if (
+      effectiveAutoformalizer &&
+      !params._isParagraphChild &&
+      !isCausalWhyHallucinationTrap(originalRawInput)
+    ) {
+      const autoRes = await runCertifiedAutoformalizationLoop({
+        rawInput: originalRawInput,
+        language: 'en',
+        provider: effectiveAutoformalizer,
+        situationState: nextState.situationState ?? createEmptySituationState(),
+        facts: params.facts,
+        rules: params.rules,
+        corpus: enrichedCorpus,
+      });
+      if (autoRes) {
+        nextState = {
+          ...nextState,
+          situationState: autoRes.nextSituationState,
+        };
+        const msAuto = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: autoRes.answer,
+            arabicText: autoRes.arabicText,
+            speechAct: 'QUERY',
+            arabicIR: autoRes.arabicText ?? originalRawInput,
+            toolUsed: 'math_eval',
+            proofHash: autoRes.proofHash,
+            proofCertificate: autoRes.certificate,
+            parentFactHashes,
+            status: autoRes.status,
+            details: [...autoRes.proofSteps],
+            thinkingTrace: buildQueryThinkingTrace({
+              durationMs: msAuto,
+              rawInput: originalRawInput,
+              arabicIR: autoRes.arabicText ?? originalRawInput,
+              language: 'EN',
+              halted: false,
+              corpus: enrichedCorpus,
+              guardSummary: `Certified Autoformalizer (attempt ${autoRes.attemptsUsed}) → TCB Verified (${autoRes.certificate.digest.slice(0, 12)})`,
+              datalogSteps: [...autoRes.proofSteps],
+              action: 'EMIT_TEXT',
+              parentHashes: parentFactHashes,
+              outputHash: autoRes.proofHash,
+            }),
+            durationMs: msAuto,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+    }
+
+    // Only allow open-world exploratory Web growth for explicit non-quantitative exploratory questions
+    // ("How man loves woman", "Why do birds fly south?"). Declarative, numeric, or ungrounded inputs
     // must NOT silently trigger random Wikipedia fetches!
-    const isExploratoryQuestion = /^(?:how|why|what|who|explain|describe)\b/i.test(
-      originalRawInput.trim()
-    );
+    const isExploratoryQuestion =
+      /^(?:how|why|what|who|explain|describe)\b/i.test(originalRawInput.trim()) &&
+      !/[\d%]/.test(originalRawInput);
     const openPlan = isExploratoryQuestion
       ? extractGeneralizedOpenSeeds(originalRawInput, activeSeedStore)
       : null;
@@ -11587,7 +13847,7 @@ async function processDialogueTurnCore(
       assistantMessage: {
         id: `A-${turnNum}-${now}`,
         role: 'assistant',
-        text: `Honest Abstention (Insufficient Grounding): "${originalRawInput}" could not be verified against the Arabic-core grammar or conceptual world model. Refusing to fabricate or guess.`,
+        text: `Honest Abstention (Insufficient Grounding): "${originalRawInput}" could not be verified against the Arabic-core grammar or conceptual world model. Refusing to fabricate or guess. Tip: teach a reusable formula with "Define f of x as ...", run "/research gap" to ground missing concepts, or ask a mathematical/logical question.`,
         speechAct,
         arabicIR: originalRawInput,
         proofHash: abstHash,

@@ -1691,6 +1691,12 @@ export class RootGraphNeuralTransformer {
       });
     }
 
+    // Snapshot the genuinely trained vocabulary BEFORE beam/sampling encodes the prompt
+    // (because sampleCandidate/encodeText with allowAdd=true would otherwise insert OOV tokens!).
+    const preDecodeVocabNormSet = new Set(
+      this.vocabTokens.map((t) => stripDiacritics(t).toLowerCase().trim()).filter(Boolean)
+    );
+
     const numCandidates = Math.max(2, Math.min(5, params.numCandidates ?? 3));
     const audits: NeuralCandidateAudit[] = [];
     let winningSample: ReturnType<RootGraphNeuralTransformer['sampleCandidate']> | null = null;
@@ -1825,18 +1831,40 @@ export class RootGraphNeuralTransformer {
       ])
     ).slice(0, 5);
 
-    const rawDraft =
-      language === 'AR'
+    // Epistemic Honesty Guard for /neural: check whether at least one content word in the prompt
+    // actually exists in the trained Root-Graph vocabulary. Pure OOV prompts (e.g. "quantum gravity"
+    // on a small Arabic-syntax checkpoint) must HALT honestly rather than claim VERIFIED!
+    const OOV_STOPWORDS = new Set([
+      'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'about', 'what', 'how', 'why',
+      'are', 'was', 'were', 'has', 'have', 'had', 'not', 'but', 'can', 'will',
+      'في', 'من', 'إلى', 'على', 'عن', 'مع', 'هذا', 'هذه', 'التي', 'الذي',
+    ]);
+    const promptContentTokens = params.prompt
+      .split(/[\s.,;:!?؟،()\[\]{}"'«»]+/)
+      .map((t) => stripDiacritics(t).toLowerCase().trim())
+      .filter((t) => t.length >= 3 && !OOV_STOPWORDS.has(t));
+    const inVocabPromptTokens = promptContentTokens.filter(
+      (t) => preDecodeVocabNormSet.has(t) || (t.startsWith('ال') && preDecodeVocabNormSet.has(t.slice(2)))
+    );
+    const isPureOovPrompt = promptContentTokens.length > 0 && inVocabPromptTokens.length === 0;
+
+    const rawDraft = isPureOovPrompt
+      ? language === 'AR'
+        ? `توقّف معرفي صادق (خارج المفردات المدرّبة): لا توجد أي كلمة من «${params.prompt}» داخل مفردات محوّل رسم الجذور العصبي المدرّبة (${this.activeVocabSize} مفردة). استخدم الأمر /train لتدريب النموذج على هذا المجال أولاً بدلاً من التوليد غير الموثّق.`
+        : `Honest Abstention (Out-of-Vocabulary Neural Prompt): None of the prompt concepts (${promptContentTokens.map((t) => `"${t}"`).join(', ')}) exist in the trained Root-Graph Transformer vocabulary (${this.activeVocabSize} tokens, ${this.trainedEpochs} epoch(s)). Refusing to mark an ungrounded continuation as VERIFIED — run /train on this domain first.`
+      : language === 'AR'
         ? `ولّد المحوّل العصبي المبني على رسم الجذور العربية (${activeRoots.map((r) => `(${r})`).join('، ')}) الامتداد الآتي: «${best.fullSequenceText}». وتحديدًا، مرّت جميع المرشحات عبر الحارس الرمزي دون أي تعارض دلالي.`
         : `The Root-Graph Neural Transformer generated "${best.fullSequenceText}" using ${this.totalParams.toLocaleString()} live CPU weights (${this.trainedEpochs} training epoch(s), perplexity ${best.perplexity}) guided by Classical Arabic roots ${activeRoots.map((r) => `(${r})`).join(', ')}. Specifically, the symbolic Gatekeeper verified ${audits.filter((a) => a.symbolicStatus === 'VERIFIED').length} of ${audits.length} sampled candidate(s) with zero contradictions.`;
 
-    const fluency = runFluencyRefinementLoop({
-      language,
-      intent: 'GENERAL_RESPONSE',
-      userPrompt: params.prompt,
-      rawDraft,
-      ontology,
-    });
+    const fluency = isPureOovPrompt
+      ? { finalText: rawDraft }
+      : runFluencyRefinementLoop({
+          language,
+          intent: 'GENERAL_RESPONSE',
+          userPrompt: params.prompt,
+          rawDraft,
+          ontology,
+        });
 
     const modelSha256 = await sha256Hex(
       canonicalStringify({
@@ -1849,25 +1877,25 @@ export class RootGraphNeuralTransformer {
       canonicalStringify({
         mode: 'ROOT_GRAPH_NEURAL_TRANSFORMER',
         prompt: params.prompt,
-        generated: best.fullSequenceText,
+        generated: isPureOovPrompt ? '' : best.fullSequenceText,
+        oovHalt: isPureOovPrompt,
         activeRoots,
         audits,
         modelSha256,
       })
     );
 
-    const gatekeeperStatus: 'VERIFIED' | 'HALTED' = audits.some(
-      (a) => a.symbolicStatus === 'VERIFIED'
-    )
-      ? 'VERIFIED'
-      : 'HALTED';
+    const gatekeeperStatus: 'VERIFIED' | 'HALTED' =
+      !isPureOovPrompt && audits.some((a) => a.symbolicStatus === 'VERIFIED')
+        ? 'VERIFIED'
+        : 'HALTED';
 
     const factoredStats = this.getFactoredStats();
 
     return {
       prompt: params.prompt,
       language,
-      generatedContinuation: best.generatedText,
+      generatedContinuation: isPureOovPrompt ? '' : best.generatedText,
       finalVerifiedResponse: fluency.finalText,
       arabicHeadline: `مُحَوِّلُ رَسْمِ الْجُذُورِ الْعَصَبِيُّ (${activeRoots[0] ?? 'ع-ق-ل'})`,
       activeRoots,

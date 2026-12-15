@@ -146,6 +146,103 @@ export function encodeRgbaToPng(
   ]);
 }
 
+/**
+ * Pure-TS decoder for uncompressed DEFLATE stored-block RGBA PNGs produced by `encodeRgbaToPng`.
+ * Returns null safely if the PNG uses compressed DEFLATE or another color type.
+ */
+export function decodeStoredPngRgba(
+  pngBytes: Uint8Array
+): { width: number; height: number; rgba: Uint8Array } | null {
+  if (pngBytes.length < 33) return null;
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  for (let i = 0; i < 8; i++) {
+    if (pngBytes[i] !== sig[i]) return null;
+  }
+
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  const idatParts: Uint8Array[] = [];
+  let pos = 8;
+
+  while (pos + 12 <= pngBytes.length) {
+    const len =
+      ((pngBytes[pos] << 24) |
+        (pngBytes[pos + 1] << 16) |
+        (pngBytes[pos + 2] << 8) |
+        pngBytes[pos + 3]) >>>
+      0;
+    const type = String.fromCharCode(
+      pngBytes[pos + 4],
+      pngBytes[pos + 5],
+      pngBytes[pos + 6],
+      pngBytes[pos + 7]
+    );
+    const dataStart = pos + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > pngBytes.length) return null;
+
+    if (type === 'IHDR' && len >= 13) {
+      width =
+        ((pngBytes[dataStart] << 24) |
+          (pngBytes[dataStart + 1] << 16) |
+          (pngBytes[dataStart + 2] << 8) |
+          pngBytes[dataStart + 3]) >>>
+        0;
+      height =
+        ((pngBytes[dataStart + 4] << 24) |
+          (pngBytes[dataStart + 5] << 16) |
+          (pngBytes[dataStart + 6] << 8) |
+          pngBytes[dataStart + 7]) >>>
+        0;
+      bitDepth = pngBytes[dataStart + 8];
+      colorType = pngBytes[dataStart + 9];
+    } else if (type === 'IDAT') {
+      idatParts.push(pngBytes.subarray(dataStart, dataEnd));
+    } else if (type === 'IEND') {
+      break;
+    }
+    pos = dataEnd + 4;
+  }
+
+  if (width <= 0 || height <= 0 || width > 2048 || height > 2048 || bitDepth !== 8 || colorType !== 6) {
+    return null;
+  }
+  const zlibData = concatBytes(idatParts);
+  if (zlibData.length < 7) return null;
+
+  // Zlib stream starts with 2-byte header (CM=8) followed by DEFLATE blocks
+  if ((zlibData[0] & 0x0f) !== 8) return null;
+  let zPos = 2;
+  const scanChunks: Uint8Array[] = [];
+  while (zPos + 5 <= zlibData.length) {
+    const header = zlibData[zPos++];
+    const bfinal = header & 1;
+    const btype = (header >>> 1) & 0x03;
+    if (btype !== 0) return null; // Not stored uncompressed block
+    const len = zlibData[zPos] | (zlibData[zPos + 1] << 8);
+    const nlen = zlibData[zPos + 2] | (zlibData[zPos + 3] << 8);
+    zPos += 4;
+    if (((len ^ nlen) & 0xffff) !== 0xffff || zPos + len > zlibData.length) return null;
+    scanChunks.push(zlibData.subarray(zPos, zPos + len));
+    zPos += len;
+    if (bfinal) break;
+  }
+
+  const rawScanlines = concatBytes(scanChunks);
+  const rowBytes = width * 4;
+  if (rawScanlines.length < (rowBytes + 1) * height) return null;
+  const rgba = new Uint8Array(rowBytes * height);
+  for (let y = 0; y < height; y++) {
+    const srcOff = y * (rowBytes + 1);
+    const filterType = rawScanlines[srcOff];
+    if (filterType !== 0) return null;
+    rgba.set(rawScanlines.subarray(srcOff + 1, srcOff + 1 + rowBytes), y * rowBytes);
+  }
+  return { width, height, rgba };
+}
+
 export type RasterFilterName =
   | 'grayscale'
   | 'invert'

@@ -1,5 +1,5 @@
 {
-  "name": "react-example",
+  "name": "mizan-symbolic-verifier",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -14,7 +14,7 @@
     "rom:v6": "node tools/copy-v6-rom.mjs"
   },
   "dependencies": {
-    "@google/genai": "^2.4.0",
+    "@google/genai": "^3.9.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
     "dotenv": "^17.2.3",

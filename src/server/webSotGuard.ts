@@ -1,19 +1,25 @@
 import { createHash } from 'node:crypto';
-import net from 'node:net';
+import { isPrivateOrLoopbackIp } from './ssrfGuard';
 
 export interface TrustedSotHost {
   host: string;
   label: string;
-  category: 'encyclopedia' | 'knowledge_graph' | 'open_data';
+  category: 'encyclopedia' | 'knowledge_graph' | 'open_data' | 'dictionary' | 'academic' | 'web_reference';
 }
 
 export const TRUSTED_SOT_HOSTS: ReadonlyArray<TrustedSotHost> = [
   { host: 'en.wikipedia.org', label: 'Wikipedia (English)', category: 'encyclopedia' },
   { host: 'ar.wikipedia.org', label: 'Wikipedia (Arabic)', category: 'encyclopedia' },
+  { host: 'en.wiktionary.org', label: 'Wiktionary (English)', category: 'dictionary' },
+  { host: 'ar.wiktionary.org', label: 'Wiktionary (Arabic)', category: 'dictionary' },
   { host: 'www.wikidata.org', label: 'Wikidata Knowledge Graph', category: 'knowledge_graph' },
   { host: 'api.wikimedia.org', label: 'Wikimedia API', category: 'encyclopedia' },
   { host: 'restcountries.com', label: 'REST Countries Open Data', category: 'open_data' },
   { host: 'dbpedia.org', label: 'DBpedia Linked Data', category: 'knowledge_graph' },
+  { host: 'api.openalex.org', label: 'OpenAlex Scholarly Graph', category: 'academic' },
+  { host: 'api.crossref.org', label: 'Crossref Academic Metadata', category: 'academic' },
+  { host: 'export.arxiv.org', label: 'arXiv Scientific Preprints', category: 'academic' },
+  { host: 'api.duckduckgo.com', label: 'DuckDuckGo Instant Reference', category: 'web_reference' },
 ];
 
 const ALLOWLIST_SET = new Set(TRUSTED_SOT_HOSTS.map((h) => h.host));
@@ -23,43 +29,6 @@ export interface UrlValidationResult {
   normalizedUrl?: string;
   host?: string;
   reason?: string;
-}
-
-function isPrivateOrLoopbackIp(ip: string): boolean {
-  const family = net.isIP(ip);
-  if (family === 4) {
-    const parts = ip.split('.').map(Number);
-    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
-      return true;
-    }
-    const [a, b] = parts;
-    if (a === 127) return true; // 127.0.0.0/8 loopback
-    if (a === 10) return true; // 10.0.0.0/8 RFC1918
-    if (a === 0) return true; // 0.0.0.0/8
-    if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / cloud metadata
-    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 RFC1918
-    if (a === 192 && b === 168) return true; // 192.168.0.0/16 RFC1918
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-    return false;
-  }
-  if (family === 6) {
-    const lower = ip.toLowerCase();
-    if (
-      lower === '::1' ||
-      lower === '::' ||
-      lower.startsWith('fc') ||
-      lower.startsWith('fd') ||
-      lower.startsWith('fe80') ||
-      lower.startsWith('::ffff:127.') ||
-      lower.startsWith('::ffff:10.') ||
-      lower.startsWith('::ffff:169.254.') ||
-      lower.startsWith('::ffff:192.168.')
-    ) {
-      return true;
-    }
-    return false;
-  }
-  return false;
 }
 
 /**

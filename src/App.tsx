@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArabicOntologyPack,
   compileOntologyToHornRules,
@@ -44,9 +44,20 @@ import {
 } from './engine/memoryPersistence';
 import { DrawerSection, MinimalHeader } from './components/MinimalHeader';
 import { MinimalChatView } from './components/MinimalChatView';
-import { TestsKbDrawer } from './components/TestsKbDrawer';
 import { bytesToBase64 } from './engine/craftInspector';
 import { fetchCraftPdfInflate } from './engine/craftRuntime';
+import { createEmptySituationState } from './engine/situationEngine';
+import {
+  clearPersistedSkillMemory,
+  loadAutoResearchPreference,
+  loadPersistedSkillMemory,
+  saveAutoResearchPreference,
+  savePersistedSkillMemory,
+} from './engine/skillPersistence';
+
+const LazyTestsKbDrawer = lazy(() =>
+  import('./components/TestsKbDrawer').then((mod) => ({ default: mod.TestsKbDrawer }))
+);
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
@@ -67,34 +78,85 @@ export default function App() {
   );
   const [proofChain, setProofChain] = useState<string[]>([]);
 
-  const [discourseState, setDiscourseState] = useState<DiscourseState>(createInitialDiscourseState);
+  const [discourseState, setDiscourseState] = useState<DiscourseState>(() => {
+    const base = createInitialDiscourseState();
+    const persisted = loadPersistedSkillMemory();
+    const persistedIRRules = persisted.synthesizedIRRules ?? [];
+    const persistedFormulaLaws = persisted.synthesizedFormulaLaws ?? [];
+    const persistedAttrFacts = persisted.learnedAttrFacts ?? [];
+    const persistedEquivalences = persisted.learnedEquivalences ?? [];
+    const persistedLexicon = persisted.learnedLexicon ?? [];
+    if (
+      persisted.learnedSkills.length === 0 &&
+      persisted.verifiedLambdaHistory.length === 0 &&
+      persistedIRRules.length === 0 &&
+      persistedFormulaLaws.length === 0 &&
+      persistedAttrFacts.length === 0 &&
+      persistedEquivalences.length === 0 &&
+      persistedLexicon.length === 0
+    ) {
+      return base;
+    }
+    const sit = base.situationState ?? createEmptySituationState();
+    return {
+      ...base,
+      situationState: {
+        ...sit,
+        learnedSkills: persisted.learnedSkills,
+        verifiedLambdaHistory: persisted.verifiedLambdaHistory,
+        irRules: persistedIRRules,
+        irFormulaLaws: persistedFormulaLaws,
+        irAttrFacts: persistedAttrFacts,
+        learnedEquivalences: persistedEquivalences,
+        learnedLexicon: persistedLexicon,
+      },
+    };
+  });
   const [chatMessages, setChatMessages] = useState<DialogueMessage[]>([]);
   const [jsonOutputMode, setJsonOutputMode] = useState<boolean>(false);
+  const [autoResearchEnabled, setAutoResearchEnabled] = useState<boolean>(() =>
+    loadAutoResearchPreference()
+  );
 
   const cacheRef = useRef<ProofCache>(new ProofCache());
   const factStoreRef = useRef<VerifiedFactStore>(new VerifiedFactStore());
   const corpusRef = useRef<LexiconCorpus>(corpus);
 
-  // Optional noun enrichment: 10k filtered common nouns (safe zone; 20k+ halts everything).
-  useEffect(() => {
-    let cancelled = false;
-    fetch('/data/v6-nouns-10k.pack.json')
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`noun pack ${r.status}`))))
-      .then((pack) => {
-        if (cancelled) return;
-        const res = validateAndImportBulkRootPack(JSON.stringify(pack), corpusRef.current);
-        if (res.valid && res.corpus) {
-          corpusRef.current = res.corpus;
-          setCorpus(res.corpus);
-        }
-      })
-      .catch(() => {
-        /* enrichment is optional; the seed stays active */
-      });
-    return () => {
-      cancelled = true;
-    };
+  // Optional noun enrichment: 10k filtered common nouns, deferred to browser idle so cold paint stays instant.
+  const nounEnrichmentLoadedRef = useRef<boolean>(false);
+  const ensureNounEnrichmentLoaded = useCallback(async () => {
+    if (nounEnrichmentLoadedRef.current) return;
+    nounEnrichmentLoadedRef.current = true;
+    try {
+      const r = await fetch('/data/v6-nouns-10k.pack.json');
+      if (!r.ok) return;
+      const pack = await r.json();
+      const res = validateAndImportBulkRootPack(JSON.stringify(pack), corpusRef.current);
+      if (res.valid && res.corpus) {
+        corpusRef.current = res.corpus;
+        setCorpus(res.corpus);
+      }
+    } catch {
+      /* enrichment is optional; the seed stays active */
+    }
   }, []);
+
+  useEffect(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(() => {
+        void ensureNounEnrichmentLoaded();
+      }, { timeout: 2500 });
+      return () => win.cancelIdleCallback?.(idleId);
+    }
+    const timer = window.setTimeout(() => {
+      void ensureNounEnrichmentLoaded();
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [ensureNounEnrichmentLoaded]);
   const romCorpusPromiseRef = useRef<Promise<LexiconCorpus | null> | null>(null);
   const ontologyRef = useRef<ArabicOntologyPack>(ontology);
   const rulesRef = useRef<HornRule[]>(rules);
@@ -103,10 +165,13 @@ export default function App() {
   const discourseStateRef = useRef<DiscourseState>(discourseState);
   const chatMessagesRef = useRef<DialogueMessage[]>(chatMessages);
   const jsonOutputModeRef = useRef<boolean>(jsonOutputMode);
+  const autoResearchEnabledRef = useRef<boolean>(autoResearchEnabled);
   const codeArtifactsRef = useRef<SynthesizedCodeArtifact[]>([]);
   const neuralModelRef = useRef<RootGraphNeuralTransformer>(new RootGraphNeuralTransformer());
   const closureCounterRef = useRef<number>(0);
   const hydratedRef = useRef<boolean>(false);
+  const dirtyForPersistRef = useRef<boolean>(false);
+  const lastSavedDigestRef = useRef<string>('');
 
   // Hydrate persistent cross-session knowledge graph from IndexedDB, Server, and localStorage
   useEffect(() => {
@@ -136,10 +201,80 @@ export default function App() {
         Array.isArray(parsed.recentTurns)
       ) {
         setDiscourseState((prev) => {
+          const persisted = loadPersistedSkillMemory();
+          const mergedSituation = parsed.situationState
+            ? (() => {
+                const snapSkills = parsed.situationState.learnedSkills ?? [];
+                const seenSkillKeys = new Set(snapSkills.map((s) => `${s.kind}:${s.name.toLowerCase()}`));
+                const mergedSkills = [
+                  ...snapSkills,
+                  ...persisted.learnedSkills.filter(
+                    (s) => !seenSkillKeys.has(`${s.kind}:${s.name.toLowerCase()}`)
+                  ),
+                ];
+                const snapHist = parsed.situationState.verifiedLambdaHistory ?? [];
+                const mergedHist = Array.from(new Set([...persisted.verifiedLambdaHistory, ...snapHist])).slice(-64);
+                const snapIRRules = parsed.situationState.irRules ?? [];
+                const seenRuleKeys = new Set(snapIRRules.map((r) => `${r.id ?? ''}:${r.rawText.trim()}`));
+                const mergedIRRules = [
+                  ...snapIRRules,
+                  ...(persisted.synthesizedIRRules ?? []).filter(
+                    (r) => !seenRuleKeys.has(`${r.id ?? ''}:${r.rawText.trim()}`)
+                  ),
+                ];
+                const snapFormulaLaws = parsed.situationState.irFormulaLaws ?? [];
+                const seenLawKeys = new Set(snapFormulaLaws.map((fl) => `${fl.id ?? ''}:${fl.rawText.trim()}`));
+                const mergedFormulaLaws = [
+                  ...snapFormulaLaws,
+                  ...(persisted.synthesizedFormulaLaws ?? []).filter(
+                    (fl) => !seenLawKeys.has(`${fl.id ?? ''}:${fl.rawText.trim()}`)
+                  ),
+                ];
+                const snapAttrs = parsed.situationState.irAttrFacts ?? [];
+                const seenAttrKeys = new Set(
+                  snapAttrs.map((af) => `${af.attr}:${af.entity.kind === 'CONST' ? af.entity.key.toLowerCase() : ''}`)
+                );
+                const mergedAttrs = [
+                  ...snapAttrs,
+                  ...(persisted.learnedAttrFacts ?? []).filter(
+                    (af) =>
+                      !seenAttrKeys.has(
+                        `${af.attr}:${af.entity.kind === 'CONST' ? af.entity.key.toLowerCase() : ''}`
+                      )
+                  ),
+                ];
+                const snapEquivs = parsed.situationState.learnedEquivalences ?? [];
+                const seenEqKeys = new Set(snapEquivs.map((e) => `${e.en.toLowerCase()}|${e.ar}`));
+                const mergedEquivs = [
+                  ...snapEquivs,
+                  ...(persisted.learnedEquivalences ?? []).filter(
+                    (e) => !seenEqKeys.has(`${e.en.toLowerCase()}|${e.ar}`)
+                  ),
+                ];
+                const snapLex = parsed.situationState.learnedLexicon ?? [];
+                const seenLexKeys = new Set(snapLex.map((l) => `${l.lemma.toLowerCase()}|${l.pos}|${l.ccgCategory}`));
+                const mergedLex = [
+                  ...snapLex,
+                  ...(persisted.learnedLexicon ?? []).filter(
+                    (l) => !seenLexKeys.has(`${l.lemma.toLowerCase()}|${l.pos}|${l.ccgCategory}`)
+                  ),
+                ];
+                return {
+                  ...parsed.situationState,
+                  learnedSkills: mergedSkills,
+                  verifiedLambdaHistory: mergedHist,
+                  irRules: mergedIRRules,
+                  irFormulaLaws: mergedFormulaLaws,
+                  irAttrFacts: mergedAttrs,
+                  learnedEquivalences: mergedEquivs,
+                  learnedLexicon: mergedLex,
+                };
+              })()
+            : prev.situationState;
           const next: DiscourseState = {
             ...prev,
             ...(parsed.seedStore ? { seedStore: parsed.seedStore } : {}),
-            ...(parsed.situationState ? { situationState: parsed.situationState } : {}),
+            ...(mergedSituation ? { situationState: mergedSituation } : {}),
             ...(parsed.salienceRegister ? { salienceRegister: parsed.salienceRegister } : {}),
             ...(Array.isArray(parsed.registeredTools)
               ? { registeredTools: parsed.registeredTools }
@@ -211,13 +346,24 @@ export default function App() {
     };
   }, []);
 
-  // Automatically persist knowledge graph, neural checkpoints & chat turns to IndexedDB, localStorage, and Server
+  // Persist knowledge graph, neural checkpoints & chat turns only after real user mutations
   useEffect(() => {
-    if (!hydratedRef.current) return;
-    let active = true;
+    if (!hydratedRef.current || !dirtyForPersistRef.current) return;
     const customRules = rules.filter(
       (r) => r.source && r.source !== 'seed' && r.source !== 'ontology'
     );
+    const hasMeaningfulState =
+      facts.length > 0 ||
+      chatMessages.length > 0 ||
+      customRules.length > 0 ||
+      (discourseState.installedSkills?.length ?? 0) > 0 ||
+      quantStore.quantFacts.length > 0;
+    if (!hasMeaningfulState) return;
+
+    const digest = `${facts.length}:${chatMessages.length}:${chatMessages[chatMessages.length - 1]?.id ?? ''}:${customRules.length}:${discourseState.installedSkills?.length ?? 0}:${quantStore.quantFacts.length}:${discourseState.neuralSnapshot?.trainedEpochs ?? 0}`;
+    if (digest === lastSavedDigestRef.current) return;
+
+    let active = true;
     const timer = window.setTimeout(() => {
       const lightweightMessages = chatMessages.map((m) =>
         m.craftArtifact
@@ -247,6 +393,7 @@ export default function App() {
         chatMessages: lightweightMessages,
       }).then((snapshot) => {
         if (active) {
+          lastSavedDigestRef.current = digest;
           void persistDurableSnapshotAll(snapshot, true);
         }
       });
@@ -269,6 +416,35 @@ export default function App() {
     discourseState.recentTurns,
     rules,
     chatMessages,
+  ]);
+
+  // Persist TCB-verified compositional skills, induced rules, Web SOT grounded facts & verified Lambda program corpus locally in browser
+  useEffect(() => {
+    if (!hydratedRef.current || !dirtyForPersistRef.current) return;
+    const skills = discourseState.situationState?.learnedSkills ?? [];
+    const history = discourseState.situationState?.verifiedLambdaHistory ?? [];
+    const irRules = discourseState.situationState?.irRules ?? [];
+    const irFormulaLaws = discourseState.situationState?.irFormulaLaws ?? [];
+    const irAttrFacts = discourseState.situationState?.irAttrFacts ?? [];
+    const learnedEquivalences = discourseState.situationState?.learnedEquivalences ?? [];
+    const learnedLexicon = discourseState.situationState?.learnedLexicon ?? [];
+    savePersistedSkillMemory({
+      learnedSkills: skills,
+      verifiedLambdaHistory: history,
+      synthesizedIRRules: irRules,
+      synthesizedFormulaLaws: irFormulaLaws,
+      learnedAttrFacts: irAttrFacts,
+      learnedEquivalences,
+      learnedLexicon,
+    });
+  }, [
+    discourseState.situationState?.learnedSkills,
+    discourseState.situationState?.verifiedLambdaHistory,
+    discourseState.situationState?.irRules,
+    discourseState.situationState?.irFormulaLaws,
+    discourseState.situationState?.irAttrFacts,
+    discourseState.situationState?.learnedEquivalences,
+    discourseState.situationState?.learnedLexicon,
   ]);
 
   useEffect(() => {
@@ -302,6 +478,11 @@ export default function App() {
   useEffect(() => {
     jsonOutputModeRef.current = jsonOutputMode;
   }, [jsonOutputMode]);
+
+  useEffect(() => {
+    autoResearchEnabledRef.current = autoResearchEnabled;
+    saveAutoResearchPreference(autoResearchEnabled);
+  }, [autoResearchEnabled]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -428,6 +609,7 @@ export default function App() {
         recentMessages: chatMessagesRef.current,
         attachedFile,
         jsonOutputMode: jsonOutputModeRef.current,
+        autoResearchGaps: autoResearchEnabledRef.current,
         onNeuralModelUpdated: (nextModel) => {
           neuralModelRef.current = nextModel;
         },
@@ -481,6 +663,7 @@ export default function App() {
         setProofChain((prev) => [...prev, outcome.assistantMessage.proofHash!]);
       }
 
+      dirtyForPersistRef.current = true;
       discourseStateRef.current = outcome.nextState;
       setDiscourseState(outcome.nextState);
       chatMessagesRef.current = [
@@ -549,10 +732,13 @@ export default function App() {
       const verifiedRun = await runVerificationPipeline(clause, corpusRef.current, cacheRef.current);
       factStoreRef.current.commit(verifiedRun);
     }
+    dirtyForPersistRef.current = true;
     setFacts(factStoreRef.current.getAll());
   }, []);
 
   const handleClearMemory = useCallback(() => {
+    dirtyForPersistRef.current = false;
+    lastSavedDigestRef.current = '';
     factStoreRef.current.clear();
     setFacts([]);
     const clearedQuant: QuantTemporalStore = {
@@ -567,14 +753,81 @@ export default function App() {
     setMultiClauseMemory(clearedMc);
     neuralModelRef.current = new RootGraphNeuralTransformer();
     setProofChain([]);
+    clearPersistedSkillMemory();
+    setDiscourseState((prev) => {
+      if (!prev.situationState) return prev;
+      const updated: DiscourseState = {
+        ...prev,
+        failedResearchGapKeys: [],
+        situationState: {
+          ...prev.situationState,
+          learnedSkills: [],
+          verifiedLambdaHistory: [],
+          irRules: [],
+          irFormulaLaws: [],
+          irAttrFacts: [],
+          learnedEquivalences: [],
+          learnedLexicon: [],
+        },
+      };
+      discourseStateRef.current = updated;
+      return updated;
+    });
     void clearDurableSnapshotAll();
   }, []);
 
+  const handleClearLearnedSkills = useCallback(() => {
+    dirtyForPersistRef.current = true;
+    clearPersistedSkillMemory();
+    setDiscourseState((prev) => {
+      const baseSit = prev.situationState ?? createEmptySituationState();
+      const updated: DiscourseState = {
+        ...prev,
+        failedResearchGapKeys: [],
+        situationState: {
+          ...baseSit,
+          learnedSkills: [],
+          verifiedLambdaHistory: [],
+          irRules: [],
+          irFormulaLaws: [],
+          irAttrFacts: [],
+          learnedEquivalences: [],
+          learnedLexicon: [],
+        },
+      };
+      discourseStateRef.current = updated;
+      return updated;
+    });
+  }, []);
+
   const handleResetDialogue = useCallback(() => {
+    dirtyForPersistRef.current = true;
     const preservedSkills = discourseStateRef.current.installedSkills ?? [];
+    const preservedLearnedSkills = discourseStateRef.current.situationState?.learnedSkills ?? [];
+    const preservedLambdaHistory =
+      discourseStateRef.current.situationState?.verifiedLambdaHistory ?? [];
+    const preservedIRRules = discourseStateRef.current.situationState?.irRules ?? [];
+    const preservedFormulaLaws = discourseStateRef.current.situationState?.irFormulaLaws ?? [];
+    const preservedWebAttrs = (discourseStateRef.current.situationState?.irAttrFacts ?? []).filter(
+      (af) => typeof af.provenance === 'string' && af.provenance.startsWith('WIKIDATA_SOT(')
+    );
+    const preservedEquivs = discourseStateRef.current.situationState?.learnedEquivalences ?? [];
+    const preservedLexicon = discourseStateRef.current.situationState?.learnedLexicon ?? [];
+    const baseInitial = createInitialDiscourseState();
+    const initialSit = baseInitial.situationState ?? createEmptySituationState();
     const initial: DiscourseState = {
-      ...createInitialDiscourseState(),
+      ...baseInitial,
       installedSkills: preservedSkills,
+      situationState: {
+        ...initialSit,
+        learnedSkills: preservedLearnedSkills,
+        verifiedLambdaHistory: preservedLambdaHistory,
+        irRules: preservedIRRules,
+        irFormulaLaws: preservedFormulaLaws,
+        irAttrFacts: preservedWebAttrs,
+        learnedEquivalences: preservedEquivs,
+        learnedLexicon: preservedLexicon,
+      },
     };
     discourseStateRef.current = initial;
     setDiscourseState(initial);
@@ -583,6 +836,7 @@ export default function App() {
   }, []);
 
   const handleUpdateInstalledSkills = useCallback((nextSkills: InstalledMarkdownSkill[]) => {
+    dirtyForPersistRef.current = true;
     setDiscourseState((prev) => {
       const updated: DiscourseState = {
         ...prev,
@@ -666,7 +920,16 @@ export default function App() {
     [handleSendChatTurn]
   );
 
-  const activeSkillCount = (discourseState.installedSkills ?? []).filter((s) => s.enabled).length;
+  const learnedSkills = discourseState.situationState?.learnedSkills ?? [];
+  const synthesizedIRRules = discourseState.situationState?.irRules ?? [];
+  const synthesizedFormulaLaws = discourseState.situationState?.irFormulaLaws ?? [];
+  const verifiedProgramCount =
+    discourseState.situationState?.verifiedLambdaHistory?.length ?? 0;
+  const activeSkillCount =
+    (discourseState.installedSkills ?? []).filter((s) => s.enabled).length +
+    learnedSkills.length +
+    synthesizedIRRules.filter((r) => (r.id ?? '').startsWith('IRR-IND-')).length +
+    synthesizedFormulaLaws.length;
 
   const unifiedLaws = getActiveUnifiedLaws(discourseState.situationState, rules);
   const ruleDependencyGraph = discourseState.situationState?.ruleDependencyGraph ?? {};
@@ -679,6 +942,8 @@ export default function App() {
       <MinimalHeader
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+        autoResearchEnabled={autoResearchEnabled}
+        onToggleAutoResearch={() => setAutoResearchEnabled((prev) => !prev)}
         onOpenDrawer={handleOpenDrawer}
         onResetChat={handleResetDialogue}
         factCount={facts.length}
@@ -701,35 +966,53 @@ export default function App() {
         />
       </main>
 
-      <TestsKbDrawer
-        open={drawerOpen}
-        initialSection={drawerSection}
-        onClose={() => setDrawerOpen(false)}
-        activePacks={activePacks}
-        onApplyDomainPacks={handleApplyDomainPacks}
-        corpus={corpus}
-        onUpdateCorpus={setCorpus}
-        ontology={ontology}
-        onUpdateOntology={setOntology}
-        installedSkills={discourseState.installedSkills ?? []}
-        onUpdateInstalledSkills={handleUpdateInstalledSkills}
-        facts={facts}
-        rules={rules}
-        unifiedLaws={unifiedLaws}
-        ruleDependencyGraph={ruleDependencyGraph}
-        onReviseRule={(ruleId, action) =>
-          void handleSendChatTurn(`/rule ${action.toLowerCase()} ${ruleId}`)
-        }
-        closure={closure}
-        quantStore={quantStore}
-        multiClauseMemory={multiClauseMemory}
-        proofChain={proofChain}
-        onToggleRule={handleToggleRule}
-        onSeedFacts={handleSeedVerifiedFacts}
-        onClearMemory={handleClearMemory}
-        onResetChat={handleResetDialogue}
-        onRunParagraph={handleRunParagraphInDrawer}
-      />
+      {drawerOpen && (
+        <Suspense fallback={null}>
+          <LazyTestsKbDrawer
+            open={drawerOpen}
+            initialSection={drawerSection}
+            onClose={() => setDrawerOpen(false)}
+            activePacks={activePacks}
+            onApplyDomainPacks={handleApplyDomainPacks}
+            corpus={corpus}
+            onUpdateCorpus={setCorpus}
+            ontology={ontology}
+            onUpdateOntology={setOntology}
+            installedSkills={discourseState.installedSkills ?? []}
+            learnedSkills={learnedSkills}
+            synthesizedIRRules={synthesizedIRRules}
+            synthesizedFormulaLaws={synthesizedFormulaLaws}
+            verifiedProgramCount={verifiedProgramCount}
+            onRunSleepCompression={async () => {
+              await handleSendChatTurn('/sleep');
+            }}
+            onClearLearnedSkills={handleClearLearnedSkills}
+            onUpdateInstalledSkills={handleUpdateInstalledSkills}
+            facts={facts}
+            rules={rules}
+            unifiedLaws={unifiedLaws}
+            ruleDependencyGraph={ruleDependencyGraph}
+            onReviseRule={(ruleId, action) =>
+              void handleSendChatTurn(`/rule ${action.toLowerCase()} ${ruleId}`)
+            }
+            closure={closure}
+            quantStore={quantStore}
+            multiClauseMemory={multiClauseMemory}
+            proofChain={proofChain}
+            onToggleRule={handleToggleRule}
+            onSeedFacts={handleSeedVerifiedFacts}
+            onClearMemory={handleClearMemory}
+            onResetChat={handleResetDialogue}
+            onRunParagraph={handleRunParagraphInDrawer}
+            situationState={discourseState.situationState}
+            openGapCount={discourseState.pendingResearchGap?.gaps.length ?? 0}
+            failedGapCount={discourseState.failedResearchGapKeys?.length ?? 0}
+            onRunBalanceCommand={async (cmd) => {
+              await handleSendChatTurn(cmd);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

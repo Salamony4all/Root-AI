@@ -2,7 +2,9 @@ import {
   ArabicOntologyPack,
   CrossRootVerbBridge,
   DEFAULT_ARABIC_ONTOLOGY,
+  isVocalizedStemCompatible,
   NominalSubsumptionEdge,
+  normalizeBareNominal,
 } from './arabicOntology';
 import {
   computeCorpusSignature,
@@ -44,6 +46,10 @@ export interface CorpusInvertedIndex {
   humanByRoot: Map<string, boolean>;
   /** Precompiled O(1) FST verb + nominal stem inverted index */
   morphIndex: CorpusMorphIndex;
+  /** O(1) bare nominal stem -> vocalized attested surfaces in corpus.proper_nouns */
+  attestedVocalizedByBare: Map<string, string[]>;
+  /** O(1) set of roots imported via bulk packs (used for subtle lexical-tier tie-breaking) */
+  bulkRoots: Set<string>;
   indexedRootCount: number;
   indexedVerbSkeletons: number;
   indexedNounSkeletons: number;
@@ -108,6 +114,7 @@ export function getOrBuildLexiconIndex(corpus: LexiconCorpus): CorpusInvertedInd
   const properBySkeleton = new Map<string, ProperNounEntry[]>();
   const bitmaskByRoot = new Map<string, number>();
   const humanByRoot = new Map<string, boolean>();
+  const bulkRoots = new Set<string>();
 
   for (const rootEntry of corpus.roots) {
     const radicals = splitRootRadicals(rootEntry.root);
@@ -128,13 +135,29 @@ export function getOrBuildLexiconIndex(corpus: LexiconCorpus): CorpusInvertedInd
       registerDynamicRootBitmask(rootEntry.root, rootEntry.bitmask10);
     }
     humanByRoot.set(rootEntry.root, Boolean(rootEntry.human));
+    if (rootEntry.isBulkImported) {
+      bulkRoots.add(rootEntry.root);
+    }
   }
 
+  const attestedVocalizedByBare = new Map<string, string[]>();
+  const SHORT_VOWEL_RE = /[\u064E-\u0650\u0652]/;
   for (const pn of corpus.proper_nouns) {
     const skel = normalizeSkeleton(pn.surface);
     const list = properBySkeleton.get(skel) ?? [];
     list.push(pn);
     properBySkeleton.set(skel, list);
+
+    if (SHORT_VOWEL_RE.test(pn.surface)) {
+      const bareKey = normalizeBareNominal(pn.surface);
+      if (bareKey) {
+        const attested = attestedVocalizedByBare.get(bareKey) ?? [];
+        if (!attested.includes(pn.surface)) {
+          attested.push(pn.surface);
+          attestedVocalizedByBare.set(bareKey, attested);
+        }
+      }
+    }
   }
 
   const morphIndex = getOrBuildMorphIndex(corpus);
@@ -148,6 +171,8 @@ export function getOrBuildLexiconIndex(corpus: LexiconCorpus): CorpusInvertedInd
     bitmaskByRoot,
     humanByRoot,
     morphIndex,
+    attestedVocalizedByBare,
+    bulkRoots,
     indexedRootCount: corpus.roots.length,
     indexedVerbSkeletons: morphIndex.verbMap.size,
     indexedNounSkeletons: morphIndex.nounStemMap.size,
@@ -157,6 +182,67 @@ export function getOrBuildLexiconIndex(corpus: LexiconCorpus): CorpusInvertedInd
   };
 
   return cachedLexiconIndex;
+}
+
+/**
+ * Returns true if the vocalized nominal surface matches a vocalized attested lemma
+ * in `corpus.proper_nouns` (O(1) bucket lookup + internal diacritic check).
+ */
+export function isSurfaceVocalizedAttested(
+  surface: string,
+  index: CorpusInvertedIndex
+): boolean {
+  const checkSingle = (s: string): boolean => {
+    const bareKey = normalizeBareNominal(s);
+    if (!bareKey) return false;
+    const list = index.attestedVocalizedByBare.get(bareKey);
+    if (list && list.length > 0 && list.some((attested) => isVocalizedStemCompatible(s, attested))) {
+      return true;
+    }
+    // Productive feminine derivation (ـة): if masculine stem (e.g. مُهَنْدِس / مُعَلِّم) is attested,
+    // its productively derived feminine counterpart (مُهَنْدِسَة / مُعَلِّمَة) is attested as well.
+    if (bareKey.endsWith('ة') && bareKey.length >= 4) {
+      const mascList = index.attestedVocalizedByBare.get(bareKey.slice(0, -1));
+      if (mascList && mascList.length > 0) {
+        return mascList.some((attested) => {
+          const cleanBase = attested.replace(/[\u064B-\u0650\u0652]+$/, '');
+          return isVocalizedStemCompatible(s, `${cleanBase}\u064Eة`);
+        });
+      }
+    }
+    return false;
+  };
+  if (checkSingle(surface)) return true;
+
+  // Peel attached vocalized proclitics (بِالـ / كَالـ / لِلـ / بِـ / لِـ / كَـ / وَـ / فَـ)
+  const trimmed = surface.trim();
+  if (/^(?:وَ|فَ)/.test(trimmed) && stripDiacritics(trimmed).length >= 4) {
+    if (isSurfaceVocalizedAttested(trimmed.slice(2), index)) return true;
+  }
+  if (/^لِل/.test(trimmed) && stripDiacritics(trimmed).length >= 5) {
+    if (checkSingle(`ال${trimmed.slice(2)}`)) return true;
+  }
+  if (/^(?:بِ|كَ|لِ)/.test(trimmed) && stripDiacritics(trimmed).length >= 4) {
+    if (checkSingle(trimmed.slice(2))) return true;
+  }
+  // Peel trailing possessive enclitic pronouns (ـهُ / ـهِ / ـهَا / ـهُمْ / ـكَ / ـكِ / ـنَا / ـي)
+  const encliticPatterns: RegExp[] = [
+    /(?:هُمْ|هِمْ|هُمَا|هِمَا|هُنَّ|هِنَّ|كُمْ|كُنَّ)$/,
+    /(?:هَا|نَا)$/,
+    /(?:هُ|هِ|كَ|كِ)$/,
+  ];
+  for (const re of encliticPatterns) {
+    if (re.test(trimmed)) {
+      const stemWithCase = trimmed.replace(re, '').replace(/[\u064B-\u0650\u0652]+$/, '');
+      if (stripDiacritics(stemWithCase).length >= 3) {
+        if (checkSingle(stemWithCase)) return true;
+        if (stemWithCase.endsWith('ت')) {
+          if (checkSingle(`${stemWithCase.slice(0, -1)}ة`)) return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 export function clearLexiconIndexCache(): void {
@@ -429,9 +515,16 @@ export function validateAndImportBulkRootPack(
           : {}),
         ...(bitmask10 !== undefined ? { bitmask10 } : {}),
         ...(isHuman !== undefined ? { human: isHuman } : {}),
+        isBulkImported: true,
       });
       addedRoots++;
     } else {
+      if (bitmask10 !== undefined) {
+        const existingEntry = mergedRoots.find((r) => r.root === rootRaw);
+        if (existingEntry && existingEntry.bitmask10 === undefined) {
+          existingEntry.bitmask10 = bitmask10;
+        }
+      }
       skippedRoots++;
     }
 

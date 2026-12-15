@@ -18,6 +18,8 @@ export type MorphSlot =
   | 'present_active_3fs'
   | 'present_active_jussive_3ms'
   | 'present_active_jussive_3fs'
+  | 'present_active_subjunctive_3ms'
+  | 'present_active_subjunctive_3fs'
   | 'present_active_3md'
   | 'present_active_3mp'
   | 'present_passive_3ms'
@@ -242,14 +244,14 @@ function applyHamzaOrthographyRules(
     next = next.replace(/اأ\u064E/g, 'اء\u064E');
     // After long alif + ḍamma -> ؤ (تَسَاأُل → تَسَاؤُل)
     next = next.replace(/اأ\u064F/g, 'اؤ\u064F');
-    // After long yāʾ (medial) -> ئ (جِيأِي → جِيئِي)
-    next = next.replace(/يأ([\u064E-\u0650\u0652])/g, 'يئ$1');
-    // Medial hamza carrying kasra or preceded by kasra -> ئ (سُأِلَ → سُئِلَ, مَرْأِيّ → مَرْئِيّ, جِأْتُ → جِئْتُ)
-    next = next.replace(/(?<=.)أ\u0650/g, 'ئ\u0650');
-    next = next.replace(/\u0650أ([\u064E-\u0652])/g, '\u0650ئ$1');
-    // Medial hamza carrying ḍamma or preceded by ḍamma (no kasra adjacent) -> ؤ (مَسْأُول → مَسْؤُول, يُأْمِنُ → يُؤْمِنُ)
-    next = next.replace(/(?<=.)أ\u064F/g, 'ؤ\u064F');
-    next = next.replace(/\u064Fأ([\u064E\u064F\u0652])/g, '\u064Fؤ$1');
+    // After long yāʾ (medial only, must be followed by an Arabic letter) -> ئ (جِيأِي → جِيئِي)
+    next = next.replace(/يأ([\u064E-\u0650\u0652])(?=[\u0621-\u064A])/g, 'يئ$1');
+    // Medial hamza carrying kasra or preceded by kasra (strictly medial!) -> ئ (سُأِلَ → سُئِلَ, مَرْأِيّ → مَرْئِيّ, جِأْتُ → جِئْتُ)
+    next = next.replace(/(?<=.)أ\u0650(?=[\u0621-\u064A])/g, 'ئ\u0650');
+    next = next.replace(/\u0650أ([\u064E-\u0652])(?=[\u0621-\u064A])/g, '\u0650ئ$1');
+    // Medial hamza carrying ḍamma or preceded by ḍamma (strictly medial, never word-final like يَقْرَأُ / يَقْرَأْ!) -> ؤ (مَسْأُول → مَسْؤُول, يُأْمِنُ → يُؤْمِنُ)
+    next = next.replace(/(?<=.)أ\u064F(?=[\u0621-\u064A])/g, 'ؤ\u064F');
+    next = next.replace(/\u064Fأ([\u064E\u064F\u0652])(?=[\u0621-\u064A])/g, '\u064Fؤ$1');
     if (next !== out) {
       record(
         'HAMZA_MEDIAL_SEAT_SHIFT',
@@ -475,6 +477,52 @@ export function applyPhonologicalRewrites(
           `ت\u064E${c1}${shortJussiveVowel}${c3}\u0652`,
           `Jussive sukūn on C3 drops the weak medial glide.`
         );
+      } else if (context.slot === 'present_active_subjunctive_3ms') {
+        record(
+          'ILAL_HOLLOW_SUBJ_TRANSFER',
+          'Hollow Imperfect Subjunctive Vowel Transfer',
+          'إعلال بالنقل في المضارع المنصوب (يَقُولَ / يَبِيعَ)',
+          `ي\u064E${c1}${longPresVowel}${c3}\u064E`,
+          `Vowel transfers onto C1 (${c1}) with subjunctive fatḥa on C3.`
+        );
+      } else if (context.slot === 'present_active_subjunctive_3fs') {
+        record(
+          'ILAL_HOLLOW_SUBJ_TRANSFER_3FS',
+          'Hollow Feminine Imperfect Subjunctive Vowel Transfer',
+          'إعلال بالنقل في المضارع المنصوب للمؤنث',
+          `ت\u064E${c1}${longPresVowel}${c3}\u064E`,
+          `Vowel transfers onto C1 (${c1}) with subjunctive fatḥa on C3.`
+        );
+      } else if (context.slot === 'noun_template') {
+        // Classical Arabic hollow nominal iʿlāl (إعلال مَفْعَل / مَفْعِل الأجوف):
+        // Uncontracted `مَC1ْو/يَC3` / `مَC1ْو/يِC3` (e.g. *مَفْيَد / *مَقْوَل) is phonologically ill-formed
+        // and contracts via vowel transfer to `مَC1َاC3` (مَفَاد / مَقَال / مَقَام).
+        if (
+          current === `م\u064E${c1}\u0652${c2}\u064E${c3}` ||
+          current === `م\u064E${c1}\u0652${c2}\u0650${c3}`
+        ) {
+          record(
+            'ILAL_HOLLOW_MAFAL',
+            'Hollow Noun of Place/Time Contraction (مَفْعَل/مَفْعِل → مَفَال)',
+            'إعلال بالنقل والقلب في مَفْعَل ومَفْعِل الأجوف (مَفْيَد → مَفَاد)',
+            `م\u064E${c1}\u064Eا${c3}`,
+            `Medial weak radical (${c2}) in hollow مَفْعَل/مَفْعِل undergoes vowel transfer and alif conversion, rejecting ill-formed *مَ${c1}ْ${c2}َ${c3}.`
+          );
+        }
+        // Classical Arabic long-vowel orthography: quiescent و after ḍamma -> long ُو (نُوْر -> نُور، سُوْق -> سُوق),
+        // quiescent ي after kasra -> long ِي (دِيْن -> دِين، رِيْح -> رِيح).
+        const normalizedLong = current
+          .replace(/\u064Fو\u0652/g, '\u064Fو')
+          .replace(/\u0650ي\u0652/g, '\u0650ي');
+        if (normalizedLong !== current) {
+          record(
+            'HOLLOW_LONG_VOWEL_ORTHOGRAPHY',
+            'Hollow Nominal Long Vowel Normalization (ُوْ → ُو / ِيْ → ِي)',
+            'تخفيف حرف المد الساكن في الاسم الأجوف (نُور / سُوق / دِين)',
+            normalizedLong,
+            `Quiescent weak radical (${c2}) after homorganic short vowel forms an unmarked long vowel.`
+          );
+        }
       } else if (context.slot === 'imperative_2ms') {
         record(
           'ILAL_HOLLOW_IMPERATIVE_2MS',
@@ -737,6 +785,37 @@ export function applyPhonologicalRewrites(
             `Jussive mood deletes the final weak radical ${c3}, leaving its short homorganic vowel.`
           );
         }
+      } else if (
+        context.slot === 'present_active_subjunctive_3ms' ||
+        context.slot === 'present_active_subjunctive_3fs'
+      ) {
+        const pfx = context.slot === 'present_active_subjunctive_3fs' ? 'ت' : 'ي';
+        if (isRaa) {
+          record(
+            'ILAL_RAA_SUBJUNCTIVE',
+            'Classical ر-أ-ي Subjunctive (يَرَى)',
+            'مضارع رأى المنصوب بفتحة مقدرة',
+            `${pfx}\u064Eر\u064Eى`,
+            'Subjunctive of ر-أ-ي retains implicit fatḥa on final ى (يَرَى).'
+          );
+        } else if (traits.isLafifMafruq) {
+          record(
+            'ILAL_LAFIF_SUBJUNCTIVE',
+            'Lafīf Mafrūq Subjunctive (يَفِيَ)',
+            'نصب اللفيف المفروق بالفتحة الظاهرة',
+            `${pfx}\u064E${c2}\u0650ي\u064E`,
+            `Initial و drops and final ي takes visible subjunctive fatḥa.`
+          );
+        } else {
+          const finalSubj = isWawFinal ? '\u064Fو\u064E' : '\u0650ي\u064E';
+          record(
+            'ILAL_DEFECTIVE_SUBJUNCTIVE',
+            'Defective Imperfect Subjunctive Visible Fatḥa (يَدْعُوَ / يَرْمِيَ)',
+            'نصب الفعل الناقص بالفتحة الظاهرة',
+            `${pfx}\u064E${c1}\u0652${c2}${finalSubj}`,
+            `Subjunctive fatḥa appears overtly on final ${c3}.`
+          );
+        }
       } else if (context.slot === 'imperative_2ms' || context.slot === 'imperative_2fs') {
         const isFem = context.slot === 'imperative_2fs';
         if (isRaa) {
@@ -849,6 +928,30 @@ export function applyPhonologicalRewrites(
           `Final ḍamma suppressed on derived imperfect weak ending.`
         );
       }
+    } else if (
+      context.slot === 'present_active_jussive_3ms' ||
+      context.slot === 'present_active_jussive_3fs'
+    ) {
+      const replaced = current.replace(new RegExp(`${c3}\\u0652$`), '');
+      record(
+        'ILAL_DEFECTIVE_DERIVED_JUSSIVE',
+        `Form ${context.form} Defective Jussive Deletion`,
+        'جزم المضارع المزيد الناقص بحذف حرف العلة',
+        replaced,
+        `Jussive deletes final weak radical in derived Form ${context.form}.`
+      );
+    } else if (
+      context.slot === 'present_active_subjunctive_3ms' ||
+      context.slot === 'present_active_subjunctive_3fs'
+    ) {
+      const replaced = current.replace(new RegExp(`${c3}\\u064E$`), 'ي\u064E');
+      record(
+        'ILAL_DEFECTIVE_DERIVED_SUBJ',
+        `Form ${context.form} Defective Subjunctive`,
+        'نصب المضارع المزيد الناقص بالفتحة الظاهرة',
+        replaced,
+        `Derived defective imperfect takes visible subjunctive fatḥa on يَ.`
+      );
     }
   }
 
@@ -888,6 +991,22 @@ export function applyPhonologicalRewrites(
           'حذف فاء المثال في المجزوم المؤنث',
           `ت\u064E${c2}\u0650${c3}\u0652`,
           `Initial و drops in feminine jussive.`
+        );
+      } else if (context.slot === 'present_active_subjunctive_3ms') {
+        record(
+          'ILAL_ASSIMILATED_WAW_DROP_SUBJ',
+          'Assimilated Subjunctive Wāw Deletion',
+          'حذف فاء المثال في المضارع المنصوب',
+          `ي\u064E${c2}\u0650${c3}\u064E`,
+          `Initial و drops in imperfect subjunctive (e.g. يَصِلَ).`
+        );
+      } else if (context.slot === 'present_active_subjunctive_3fs') {
+        record(
+          'ILAL_ASSIMILATED_WAW_DROP_SUBJ_3FS',
+          'Assimilated Feminine Subjunctive Wāw Deletion',
+          'حذف فاء المثال في المنصوب المؤنث',
+          `ت\u064E${c2}\u0650${c3}\u064E`,
+          `Initial و drops in feminine subjunctive.`
         );
       } else if (context.slot === 'imperative_2ms') {
         record(
@@ -1015,6 +1134,18 @@ export function applyPhonologicalRewrites(
           'فكّ الإدغام في المضارع المجزوم (يَمُدُّ → لَمْ يَمْدُدْ)',
           `${pfx}\u064E${c1}\u0652${c2}\u064F${c3}\u0652`,
           `Jussive sukūn on C3 permits/triggers fakk al-idghām, restoring ${c2}ُ${c3}ْ.`
+        );
+      } else if (
+        context.slot === 'present_active_subjunctive_3ms' ||
+        context.slot === 'present_active_subjunctive_3fs'
+      ) {
+        const pfx = context.slot === 'present_active_subjunctive_3fs' ? 'ت' : 'ي';
+        record(
+          'IDGHAM_DOUBLED_SUBJUNCTIVE',
+          'Doubled Subjunctive Gemination (يَمُدَّ)',
+          'إدغام المثلين في المضارع المنصوب',
+          `${pfx}\u064E${c1}\u064F${c2}\u0651\u064E`,
+          `Subjunctive fatḥa sits on geminated C2+C3.`
         );
       } else if (context.slot === 'imperative_2ms' || context.slot === 'imperative_2fs') {
         const isFem = context.slot === 'imperative_2fs';

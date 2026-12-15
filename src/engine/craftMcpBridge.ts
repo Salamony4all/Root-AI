@@ -116,31 +116,18 @@ export function buildStorytoldMcpConfig(workspaceRoot = './craft-workspace'): Re
   return {
     protocol: 'MCP / JSON-RPC 2.0 (2025-03-26)',
     securityModel: {
-      workspaceConfinement: '--root restricts all file reads/writes to one folder',
-      controlChannel: 'Loopback-only (127.0.0.1) with opt-in token file; zero open ports by default',
+      workspaceConfinement: '--root restricts all workspace artifact operations to one session scope',
+      controlChannel: 'Session-authenticated HTTP JSON-RPC (/api/craft/rpc) with origin & CSRF token guards',
       toolNaming: 'Strict [a-z0-9_]+ MCP identifiers with readOnlyHint/destructiveHint annotations',
     },
     mcpServers: {
-      photocraft: {
-        command: 'photocraft-cli',
-        args: ['mcp', '--root', workspaceRoot],
-        notes: '500+ deterministic Photoshop-grade raster, layer, vector & PSD commands',
-      },
-      pdfcraft: {
-        command: 'pdfcraft-cli',
-        args: ['mcp', '--compact', '--root', workspaceRoot],
-        notes: 'Compact tool table (core tools + tool_search/tool_call) for PDF inspect, render, edit, forms & redact',
-      },
-      craft_anything: {
-        command: 'craft-anything',
-        args: ['mcp', '--root', workspaceRoot],
-        notes: '320 clean-room inspection, binary format & Study->Build->Check tools',
-      },
       mizan_craft_http: {
         transport: 'jsonrpc-http',
         endpoint: '/api/craft/rpc',
-        methods: ['initialize', 'tools/list', 'tools/search', 'tools/call'],
-        notes: 'Browser/Server deterministic SVG Visual Parser, Tiny OCR, Media Hands & Isolated JS VM',
+        workspaceRoot,
+        status: 'active',
+        methods: ['initialize', 'tools/list', 'tools/search', 'tools/call', 'mcp/config'],
+        notes: 'Live Mīzān Craft Runtime: Deterministic Eyes, Hands & Legs (Raster PNG, SVG Visual Parser, Tiny OCR, PDF 1.4, WAV, ZIP, Cross-Verify & Isolated JS AST VM)',
       },
     },
   };
@@ -148,12 +135,16 @@ export function buildStorytoldMcpConfig(workspaceRoot = './craft-workspace'): Re
 
 /**
  * Pure JSON-RPC 2.0 handler for Mīzān's Craft MCP server (`POST /api/craft/rpc`).
- * Supports `initialize`, `tools/list`, `tools/search`, and `tools/call` (stateless tools).
+ * Supports `initialize`, `tools/list`, `tools/search`, `mcp/config`, and live `tools/call`.
  */
 export async function handleCraftJsonRpcRequest(
   req: unknown,
   toolRegistry: ReadonlyArray<CraftToolDef>,
-  onToolCall?: (mcpName: string, args: Record<string, unknown>) => Promise<{
+  onToolCall?: (
+    mcpName: string,
+    args: Record<string, unknown>,
+    context?: { workspace?: unknown }
+  ) => Promise<{
     ok: boolean;
     text: string;
     structured?: Record<string, unknown>;
@@ -251,14 +242,15 @@ export async function handleCraftJsonRpcRequest(
       return {
         jsonrpc: '2.0',
         id,
-        result: {
-          content: [{ type: 'text', text: `Tool "${toolName}" (${descriptor.command}) is registered and ready.` }],
-          structuredContent: { tool: descriptor },
-          isError: false,
+        error: {
+          code: -32603,
+          message: `No Craft execution engine handler bound for tools/call "${toolName}".`,
         },
       };
     }
-    const out = await onToolCall(toolName, toolArgs);
+    const out = await onToolCall(toolName, toolArgs, {
+      workspace: params._workspace ?? params.workspace,
+    });
     return {
       jsonrpc: '2.0',
       id,

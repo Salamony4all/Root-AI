@@ -14,6 +14,8 @@ export interface RootEntry {
   bitmask10?: number;
   /** Optional ontology-aligned humanness hint ([+human] / [-human]) */
   human?: boolean;
+  /** True when root was added from a bulk root pack rather than the curated core dictionary */
+  isBulkImported?: boolean;
 }
 
 export function stripDiacritics(word: string): string {

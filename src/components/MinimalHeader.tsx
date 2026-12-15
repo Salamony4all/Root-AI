@@ -1,10 +1,12 @@
-import { BookCheck, Moon, RotateCcw, Sun } from 'lucide-react';
+import { BookCheck, Globe, Moon, RotateCcw, Sun } from 'lucide-react';
 
-export type DrawerSection = 'tests' | 'kb' | 'skills' | 'ontology';
+export type DrawerSection = 'tests' | 'kb' | 'skills' | 'ontology' | 'balance';
 
 interface MinimalHeaderProps {
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
+  autoResearchEnabled: boolean;
+  onToggleAutoResearch: () => void;
   onOpenDrawer: (section?: DrawerSection) => void;
   onResetChat: () => void;
   factCount: number;
@@ -15,6 +17,8 @@ interface MinimalHeaderProps {
 export function MinimalHeader({
   theme,
   onToggleTheme,
+  autoResearchEnabled,
+  onToggleAutoResearch,
   onOpenDrawer,
   onResetChat,
   factCount,
@@ -65,10 +69,50 @@ export function MinimalHeader({
           >
             Roots
           </button>
+          <button
+            type="button"
+            onClick={() => onOpenDrawer('balance')}
+            className="shrink-0 whitespace-nowrap underline-offset-4 transition-colors hover:text-slate-900 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:hover:text-slate-100"
+          >
+            Balance
+          </button>
         </nav>
 
         {/* Zone 3: Primary Action & Display Controls */}
         <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={onToggleAutoResearch}
+            aria-pressed={autoResearchEnabled}
+            aria-label={
+              autoResearchEnabled
+                ? 'Auto-Research enabled. Click to switch to local-only mode'
+                : 'Auto-Research disabled. Click to enable automatic web gap resolution'
+            }
+            title={
+              autoResearchEnabled
+                ? 'Auto-Research ON: automatically grounds eligible missing facts from Wikidata/Wiktionary and re-verifies'
+                : 'Auto-Research OFF: local-only mode (halts on missing facts with manual Research button)'
+            }
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+              autoResearchEnabled
+                ? 'border-emerald-200 bg-emerald-50/75 text-emerald-900 hover:bg-emerald-100/80 dark:border-emerald-800/80 dark:bg-emerald-950/40 dark:text-emerald-200 dark:hover:bg-emerald-950/70'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <Globe
+              className={`h-3.5 w-3.5 shrink-0 ${
+                autoResearchEnabled
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-400 dark:text-slate-500'
+              }`}
+            />
+            <span className="hidden md:inline">Auto-Research</span>
+            <span className="text-[11px] font-semibold">
+              {autoResearchEnabled ? 'ON' : 'OFF'}
+            </span>
+          </button>
+
           {messageCount > 0 && (
             <button
               type="button"
@@ -86,7 +130,7 @@ export function MinimalHeader({
             type="button"
             onClick={() => onOpenDrawer('tests')}
             aria-label="Open Tests & KB"
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 transition-colors hover:border-slate-300 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:hover:border-slate-700 dark:hover:bg-slate-800"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 transition-colors hover:border-slate-300 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:hidden dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:hover:border-slate-700 dark:hover:bg-slate-800"
           >
             <BookCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
             <span>Tests &amp; KB</span>

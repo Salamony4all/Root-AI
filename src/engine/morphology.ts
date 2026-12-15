@@ -179,17 +179,22 @@ interface NominalTemplateSpec {
   label: string;
   defaultGender: Gender;
   caseType: CaseMarkingType;
+  defaultHuman?: boolean;
 }
 
 /**
  * Additional productive Classical/MSA nominal templates beyond Form I–X participles/masdars
- * (e.g. كِتَاب = فِعَال, كَرِيم/جَدِيد = فَعِيل, مَكْتَب = مَفْعَل, مَدْرَسَة = مَفْعَلَة, عِلْم = فِعْل).
+ * (e.g. كِتَاب = فِعَال, سُؤَال = فُعَال, فَلَّاح = فَعَّال, كَرِيم/جَدِيد = فَعِيل, مَكْتَب = مَفْعَل, مَدْرَسَة = مَفْعَلَة, عِلْم = فِعْل).
  */
 export const PRODUCTIVE_NOMINAL_TEMPLATES: NominalTemplateSpec[] = [
   { pattern: 'فِعَال', label: 'Noun (فِعَال e.g. كِتَاب)', defaultGender: 'M', caseType: 'explicit' },
+  { pattern: 'فُعَال', label: 'Noun/Verbal Noun (فُعَال e.g. سُؤَال)', defaultGender: 'M', caseType: 'explicit' },
+  { pattern: 'فَعَال', label: 'Abstract/Concrete Noun (فَعَال e.g. سَلَام)', defaultGender: 'M', caseType: 'explicit' },
+  { pattern: 'فَعَّال', label: 'Intensive/Profession Noun (فَعَّال e.g. فَلَّاح)', defaultGender: 'M', caseType: 'explicit', defaultHuman: true },
   { pattern: 'فَعِيل', label: 'Adjective/Noun (فَعِيل e.g. كَرِيم)', defaultGender: 'M', caseType: 'explicit' },
+  { pattern: 'فَعُول', label: 'Intensive Adjective (فَعُول e.g. كَسُول/صَبُور)', defaultGender: 'M', caseType: 'explicit' },
   { pattern: 'فِعْل', label: 'Maṣdar/Noun (فِعْل e.g. عِلْم)', defaultGender: 'M', caseType: 'explicit' },
-  { pattern: 'فُعْل', label: 'Maṣdar/Noun (فُعْل e.g. حُكْم)', defaultGender: 'M', caseType: 'explicit' },
+  { pattern: 'فُعْل', label: 'Maṣdar/Noun (فُعْل e.g. حُكْم/نُور)', defaultGender: 'M', caseType: 'explicit' },
   { pattern: 'فَعَل', label: 'Noun (فَعَل e.g. عَمَل)', defaultGender: 'M', caseType: 'explicit' },
   { pattern: 'فَعَالَة', label: 'Abstract Noun (فَعَالَة e.g. كِتَابَة)', defaultGender: 'F', caseType: 'explicit' },
   { pattern: 'مَفْعَل', label: 'Noun of Place (مَفْعَل e.g. مَكْتَب)', defaultGender: 'M', caseType: 'explicit' },
@@ -534,11 +539,17 @@ function addVerbVariantsForRoot(
       });
     }
 
-    // Present active & passive (3ms, 3fs, jussive, dual, plural)
-    const presStem3ms = spec.presentActive;
+    // Present active & passive (3ms, 3fs, jussive, subjunctive, dual, plural)
+    let presStem3ms = spec.presentActive;
+    if (spec.form === 'I') {
+      if (rootEntry.jussive_vowel === 'kasra') presStem3ms = 'يَفْعِلُ';
+      else if (rootEntry.jussive_vowel === 'fatha') presStem3ms = 'يَفْعَلُ';
+    }
     const presStem3fs = presStem3ms.replace(/^ي/, 'ت');
     const presJuss3ms = presStem3ms.replace(/\u064F$/, '\u0652');
     const presJuss3fs = presStem3fs.replace(/\u064F$/, '\u0652');
+    const presSubj3ms = presStem3ms.replace(/\u064F$/, '\u064E');
+    const presSubj3fs = presStem3fs.replace(/\u064F$/, '\u064E');
     const presDual = presStem3ms.replace(/\u064F$/, '\u064Eان\u0650');
     const presPlural = presStem3ms.replace(/\u064F$/, '\u064Fون\u064E');
     const presPass3fs = spec.presentPassive.replace(/^ي/, 'ت');
@@ -554,6 +565,8 @@ function addVerbVariantsForRoot(
       { tmpl: presStem3fs, slot: 'present_active_3fs', gender: 'F', number: 'SG', label: `Form ${spec.form} Present 3fs` },
       { tmpl: presJuss3ms, slot: 'present_active_jussive_3ms', gender: 'M', number: 'SG', label: `Form ${spec.form} Jussive 3ms` },
       { tmpl: presJuss3fs, slot: 'present_active_jussive_3fs', gender: 'F', number: 'SG', label: `Form ${spec.form} Jussive 3fs` },
+      { tmpl: presSubj3ms, slot: 'present_active_subjunctive_3ms', gender: 'M', number: 'SG', label: `Form ${spec.form} Subjunctive 3ms` },
+      { tmpl: presSubj3fs, slot: 'present_active_subjunctive_3fs', gender: 'F', number: 'SG', label: `Form ${spec.form} Subjunctive 3fs` },
       { tmpl: presDual, slot: 'present_active_3md', gender: 'M', number: 'DU', label: `Form ${spec.form} Present 3md` },
       { tmpl: presPlural, slot: 'present_active_3mp', gender: 'M', number: 'PL', label: `Form ${spec.form} Present 3mp` },
       { tmpl: spec.presentPassive, slot: 'present_passive_3ms', gender: 'M', number: 'SG', label: `Form ${spec.form} Present Passive 3ms` },
@@ -631,6 +644,35 @@ function addNominalStemsForRoot(
     }
   }
 
+  // Productive Hollow Form IV Active Participle Rule (أجوف أفعل -> مُفْعِل -> مُC1ِيC3, e.g. مُفِيد / مُقِيم / مُدِير):
+  // Indexed algebraically via the hollow vowel-glide rule whenever Form IV wasn't already indexed above.
+  if (rootClass === 'hollow' && (bitmask & FORM_BIT.IV) === 0) {
+    const form4Spec = VERB_FORMS_I_TO_X.find((s) => s.form === 'IV');
+    if (form4Spec) {
+      const res = applyPhonologicalRewrites(
+        applyTemplate(form4Spec.activeParticiple, radicals),
+        radicals,
+        { form: 'IV', slot: 'active_participle' }
+      );
+      pushToMap(nounStemMap, normalizeSkeleton(res.surface), {
+        root: rootEntry.root,
+        rootClass,
+        pattern: form4Spec.activeParticiple,
+        verbForm: 'IV',
+        slot: 'active_participle',
+        pos: 'N',
+        gender: 'M',
+        number: 'SG',
+        caseType: 'explicit',
+        surfaceCanonical: res.surface,
+        phonologyTrace: res.rulesApplied,
+        inflectionLabel: 'Form IV Hollow Active Participle (Productive)',
+        isNominalStem: true,
+        defaultHuman: rootEntry.human,
+      });
+    }
+  }
+
   for (const nt of PRODUCTIVE_NOMINAL_TEMPLATES) {
     const res = applyPhonologicalRewrites(applyTemplate(nt.pattern, radicals), radicals, {
       form: 'I',
@@ -650,7 +692,7 @@ function addNominalStemsForRoot(
       phonologyTrace: res.rulesApplied,
       inflectionLabel: nt.label,
       isNominalStem: true,
-      defaultHuman: rootEntry.human,
+      defaultHuman: nt.defaultHuman ?? rootEntry.human,
     });
   }
 
@@ -847,7 +889,7 @@ function parseNominalEndings(stem: string, hasDefinite: boolean, forcesGenitive:
     }
   }
 
-  // 6. Indefinite accusative alif tanwīn: e.g., مُجْتَهِدًا / كِتَابًا / دَرْسًا
+  // 6. Indefinite accusative alif tanwīn: e.g., مُجْتَهِدًا / كِتَابًا / دَرْسًا (or bare orthographic مجتهدا / كتابا)
   if (/\u064Bا$/.test(stem) || /ا\u064B$/.test(stem)) {
     const trimmed = stem.replace(/\u064Bا$|ا\u064B$/, '');
     out.push({
@@ -857,6 +899,25 @@ function parseNominalEndings(stem: string, hasDefinite: boolean, forcesGenitive:
       hasTanwin: true,
       endingLabel: 'Singular Acc Tanwīn (ـًا)',
     });
+  } else if (
+    !hasDefinite &&
+    !forcesGenitive &&
+    bare.endsWith('ا') &&
+    bare.length >= 4 &&
+    !/[\u064C\u064D\u064F\u0650\u0652]/.test(lastDiac)
+  ) {
+    const rawPreAlif = stem.replace(/ا[\u064B-\u0652\u0670]*$/, '');
+    const preAlifDiac = (rawPreAlif.match(/([\u064B-\u0652\u0670]+)$/) ?? ['', ''])[1];
+    const bareStem = bare.slice(0, -1);
+    if (!/[\u064C\u064D\u064F\u0650\u0652]/.test(preAlifDiac) && !bareStem.endsWith('ة')) {
+      out.push({
+        stemSkeleton: bareStem,
+        number: 'SG',
+        cases: ['Acc'],
+        hasTanwin: true,
+        endingLabel: 'Singular Acc Tanwīn (ـًا)',
+      });
+    }
   }
 
   // 7. Singular Feminine with taa marbuta (ة)
@@ -896,6 +957,7 @@ function parseNominalEndings(stem: string, hasDefinite: boolean, forcesGenitive:
 
 interface UnitSlot {
   letter: string;
+  rawLetter: string;
   vowel: string | null;
   shadda: boolean;
 }
@@ -913,12 +975,17 @@ function toUnitSlots(word: string): UnitSlot[] {
       if (units.length > 0) units[units.length - 1].vowel = ch;
       continue;
     }
+    if (ch === '\u0653') {
+      if (units.length > 0) units[units.length - 1].vowel = '\u064E';
+      continue;
+    }
     if (/[\u064B-\u0655\u0670\u0640]/.test(ch)) {
       continue;
     }
     units.push({
       letter: ch.replace(/[أإآٱ]/g, 'ا'),
-      vowel: null,
+      rawLetter: ch,
+      vowel: ch === 'آ' ? '\u064E' : null,
       shadda: false,
     });
   }
@@ -969,6 +1036,11 @@ function vowelsCompatible(
     const isFinalNominalLetter = Boolean(options?.isNominal) && i === lastIdx;
     if (isFinalNominalLetter) continue;
 
+    // A vocalized hamza consonant (أُ / أِ / أَ) cannot match a bare long-vowel alif (ا) in a defective verb (e.g. قَرَأُ vs قَرَا)
+    if ((inp.rawLetter === 'أ' || inp.rawLetter === 'إ') && can.rawLetter === 'ا' && inp.vowel !== null && can.vowel === null) {
+      return false;
+    }
+
     // Allow Form I present active C2 vowel flexibility (يَضْرِبُ / يَكْتُبُ / يَعْلَمُ)
     if (options?.allowForm1PresC2 && i === 2 && inp.vowel && inp.vowel !== '\u0652') {
       continue;
@@ -1002,6 +1074,7 @@ export function analyzeTokenMorphology(
     const key = [
       item.root,
       item.verbForm,
+      item.slot,
       item.pattern,
       item.pos,
       item.gender,

@@ -17,6 +17,8 @@ import { QuantTemporalStore } from './quantTemporal';
 import { SerializedRootGraphSnapshot } from './rootGraphTransformer';
 import { SituationWorldState } from './situationEngine';
 import { InstalledMarkdownSkill } from './skillMdAdapter';
+import { mizanApiFetch } from './apiSession';
+import { compactThinkingTraceForStorage } from './crossLingual';
 
 export interface MizanDurableSnapshot {
   version: 1 | 2;
@@ -58,8 +60,8 @@ export async function buildSealedDurableSnapshot(input: {
 }): Promise<MizanDurableSnapshot> {
   const compactMessages = (input.chatMessages ?? []).slice(-32).map((m) => ({
     ...m,
-    // Preserve proof & summary metadata cleanly while keeping snapshot lightweight
-    thinkingTrace: undefined,
+    // Preserve compact Arabic-spec audit trace & SHA-256 proof across reloads
+    thinkingTrace: compactThinkingTraceForStorage(m.thinkingTrace),
   }));
   const payload = {
     version: 2 as const,
@@ -244,7 +246,7 @@ export async function loadBestBrowserAndServerSnapshot(): Promise<MizanDurableSn
     (async (): Promise<MizanDurableSnapshot | null> => {
       if (typeof fetch !== 'function' || typeof window === 'undefined') return null;
       try {
-        const res = await fetch('/api/memory/snapshot');
+        const res = await mizanApiFetch('/api/memory/snapshot');
         if (!res.ok) return null;
         const json = (await res.json()) as { ok?: boolean; snapshot?: unknown };
         return json.ok ? validateDurableSnapshot(json.snapshot) : null;
@@ -276,7 +278,7 @@ export async function persistDurableSnapshotAll(
   await saveSnapshotToIndexedDb(snapshot);
   if (syncToServer && typeof fetch === 'function' && typeof window !== 'undefined') {
     try {
-      await fetch('/api/memory/snapshot', {
+      await mizanApiFetch('/api/memory/snapshot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ snapshot }),
@@ -298,7 +300,7 @@ export async function clearDurableSnapshotAll(): Promise<void> {
   await clearIndexedDbSnapshot();
   if (typeof fetch === 'function' && typeof window !== 'undefined') {
     try {
-      await fetch('/api/memory/snapshot', { method: 'DELETE' });
+      await mizanApiFetch('/api/memory/snapshot', { method: 'DELETE' });
     } catch {
       // Ignore
     }

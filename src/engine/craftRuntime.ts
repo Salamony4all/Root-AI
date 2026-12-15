@@ -20,11 +20,13 @@ import {
   MediaInspectionReport,
   sanitizeArtifactFileName,
 } from './craftInspector';
+import { mizanApiFetch } from './apiSession';
 import {
   createPdfDocument,
   createSvgBarChart,
   createWavAudio,
   createZipArchive,
+  decodeStoredPngRgba,
   RasterFilterName,
   resizeRgbaNearest,
   synthesizeRasterCanvas,
@@ -486,7 +488,7 @@ export async function fetchCraftSandboxExec(
   code: string,
   input?: unknown
 ): Promise<CraftExecApiResponse> {
-  const res = await fetch('/api/craft/exec', {
+  const res = await mizanApiFetch('/api/craft/exec', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ code, input }),
@@ -500,7 +502,7 @@ export async function fetchCraftPdfInflate(base64Data: string): Promise<{
   inflatedStreams?: number;
 }> {
   try {
-    const res = await fetch('/api/craft/inflate-pdf', {
+    const res = await mizanApiFetch('/api/craft/inflate-pdf', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ base64Data }),
@@ -1509,12 +1511,17 @@ export async function executeCraftCommand(
           value: Number((a.byteLength / 1024).toFixed(1)),
         }));
       } else {
-        pairs = [
-          { label: 'Photo', value: 94 },
-          { label: 'PDF', value: 98 },
-          { label: 'Audio', value: 91 },
-          { label: 'Sandbox', value: 100 },
-        ];
+        const proofHash = await sha256Hex('vector.chart:missing-data');
+        return {
+          status: 'HALTED',
+          summaryText:
+            'No chart data points or workspace dataset loaded. Pass inline data (e.g. `/craft vector.chart title="Metrics" data="Q1:40,Q2:85"`) or attach a CSV/JSON file first.',
+          arabicHeadline: 'رَسْمُ مُخَطَّطٍ مُتَّجِهِيٍّ (ر-س-م)',
+          toolName: 'vector.chart',
+          workspace,
+          suggestedActions: buildCraftFollowUpActions(getActiveCraftArtifact(workspace), workspace),
+          proofHash,
+        };
       }
     }
 
@@ -1960,7 +1967,7 @@ export async function executeCraftCommand(
 
     if (typeof fetch === 'function' && typeof window !== 'undefined') {
       try {
-        const res = await fetch('/api/craft/rpc', {
+        const res = await mizanApiFetch('/api/craft/rpc', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -2168,19 +2175,44 @@ export async function executeCraftCommand(
       };
     }
 
+    const serializedWorkspace = serializeCraftWorkspaceForRpc(workspace);
     const rpcRequest = {
       jsonrpc: '2.0' as const,
       id: Date.now(),
       method: 'tools/call',
-      params: { name: intent.toolName, arguments: intent.args },
+      params: { name: intent.toolName, arguments: intent.args, _workspace: serializedWorkspace },
     };
 
     let rpcResponse: Record<string, unknown>;
     let transport = 'in-process';
+    let localOut: McpToolExecutionOutcome | null = null;
+
+    const runLocalMcp = async (): Promise<{
+      rpcResponse: Record<string, unknown>;
+      localOut: McpToolExecutionOutcome | null;
+    }> => {
+      let captured: McpToolExecutionOutcome | null = null;
+      const resp = (await handleCraftJsonRpcRequest(
+        rpcRequest,
+        CRAFT_TOOL_REGISTRY,
+        async (mcpName, toolArgs, ctx) => {
+          const wsForCall = ctx?.workspace
+            ? hydrateCraftWorkspaceFromRpc(ctx.workspace)
+            : workspace;
+          captured = await executeMcpToolCall(mcpName, toolArgs, wsForCall, execFetcher);
+          return {
+            ok: captured.ok,
+            text: captured.text,
+            structured: captured.structured,
+          };
+        }
+      )) as unknown as Record<string, unknown>;
+      return { rpcResponse: resp, localOut: captured };
+    };
 
     if (typeof fetch === 'function' && typeof window !== 'undefined') {
       try {
-        const res = await fetch('/api/craft/rpc', {
+        const res = await mizanApiFetch('/api/craft/rpc', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(rpcRequest),
@@ -2188,36 +2220,92 @@ export async function executeCraftCommand(
         rpcResponse = (await res.json()) as Record<string, unknown>;
         transport = `POST /api/craft/rpc (HTTP ${res.status})`;
       } catch {
-        rpcResponse = (await handleCraftJsonRpcRequest(
-          rpcRequest,
-          CRAFT_TOOL_REGISTRY
-        )) as unknown as Record<string, unknown>;
+        const local = await runLocalMcp();
+        rpcResponse = local.rpcResponse;
+        localOut = local.localOut;
+        transport = 'in-process (fallback)';
       }
     } else {
-      rpcResponse = (await handleCraftJsonRpcRequest(
-        rpcRequest,
-        CRAFT_TOOL_REGISTRY
-      )) as unknown as Record<string, unknown>;
+      const local = await runLocalMcp();
+      rpcResponse = local.rpcResponse;
+      localOut = local.localOut;
     }
 
-    const hasError = Boolean(rpcResponse.error) || Boolean((rpcResponse.result as Record<string, unknown> | undefined)?.isError);
-    const formatted = JSON.stringify({ request: rpcRequest, response: rpcResponse }, null, 2);
+    const rpcResult = (rpcResponse.result && typeof rpcResponse.result === 'object'
+      ? (rpcResponse.result as Record<string, unknown>)
+      : undefined);
+    const hasError = Boolean(rpcResponse.error) || Boolean(rpcResult?.isError);
+    const structured =
+      rpcResult?.structuredContent && typeof rpcResult.structuredContent === 'object'
+        ? (rpcResult.structuredContent as Record<string, unknown>)
+        : undefined;
+
+    let nextWorkspace = workspace;
+    let producedArtifact: CraftArtifact | undefined;
+
+    if (localOut) {
+      nextWorkspace = localOut.nextWorkspace;
+      producedArtifact = localOut.artifact;
+    } else {
+      if (structured?.nextWorkspace) {
+        nextWorkspace = hydrateCraftWorkspaceFromRpc(structured.nextWorkspace);
+      }
+      if (structured?.artifact) {
+        producedArtifact = hydrateCraftArtifactFromRpc(structured.artifact);
+        if (producedArtifact) {
+          if (structured.nextWorkspace) {
+            const matched = nextWorkspace.artifacts.find((a) => a.sha256 === producedArtifact!.sha256 || a.fileName === producedArtifact!.fileName);
+            if (matched) producedArtifact = matched;
+          } else {
+            const merged = [...workspace.artifacts.filter((a) => a.fileName !== producedArtifact!.fileName), producedArtifact].slice(-8);
+            nextWorkspace = {
+              artifacts: merged,
+              activeArtifactId: producedArtifact.id,
+              groundedKnowledge: workspace.groundedKnowledge ?? [],
+            };
+          }
+        }
+      }
+      if (!producedArtifact && structured?.nextWorkspace) {
+        producedArtifact = getActiveCraftArtifact(nextWorkspace) ?? undefined;
+      }
+    }
+
+    const contentArr = Array.isArray(rpcResult?.content)
+      ? (rpcResult!.content as Array<{ text?: string }>)
+      : [];
+    const rpcText = contentArr.map((c) => c.text).filter(Boolean).join('\n').trim();
+    const rpcErrorObj = rpcResponse.error as { message?: string } | undefined;
+    const errorMsg = rpcErrorObj?.message || rpcText || `Craft MCP tools/call "${intent.toolName}" returned an error.`;
+
+    const previewPayload = {
+      request: {
+        jsonrpc: rpcRequest.jsonrpc,
+        id: rpcRequest.id,
+        method: rpcRequest.method,
+        params: { name: intent.toolName, arguments: intent.args },
+      },
+      response: sanitizeRpcResponseForPreview(rpcResponse),
+    };
+    const formatted = JSON.stringify(previewPayload, null, 2);
     const proofHash = await sha256Hex(formatted);
 
     return {
       status: hasError ? 'HALTED' : 'VERIFIED',
       summaryText: hasError
-        ? `Craft MCP tools/call "${intent.toolName}" returned an error via ${transport}.`
-        : `Dispatched live JSON-RPC 2.0 tools/call "${intent.toolName}" via ${transport} (SHA-256 ${proofHash.slice(0, 16)}…).`,
+        ? `Craft MCP tools/call "${intent.toolName}" halted via ${transport}: ${errorMsg}`
+        : `${rpcText ? `${rpcText}\n` : ''}Dispatched live JSON-RPC 2.0 tools/call "${intent.toolName}" via ${transport} (SHA-256 ${proofHash.slice(0, 16)}…).`,
       arabicHeadline: `تَنْفِيذُ أَدَاةِ MCP عَبْرَ JSON-RPC 2.0 (و-ص-ل · س-ي-ر): ${intent.toolName}`,
       toolName: 'mcp.call',
-      workspace,
+      workspace: nextWorkspace,
+      artifact: producedArtifact,
+      goalSummary: localOut?.goalSummary ?? (structured?.goalSummary as CraftGoalExecutionSummary | undefined),
+      crossVerification: localOut?.crossVerification ?? (structured?.crossVerification as CrossVerificationReport | undefined),
       codePreview: formatted,
-      suggestedActions: [
-        { label: 'Inspect MCP Bridge', prompt: '/craft mcp.bridge compact=true' },
-        { label: 'Call MCP exec_js', prompt: '/craft mcp.call exec_js code="const x = [3,6,9]; x.reduce((a,b)=>a+b,0);"' },
-        { label: 'Parse PNG → SVG', prompt: '/craft pipeline photo.create width=360 height=220 palette=emerald -> svg.parse' },
-      ],
+      suggestedActions: buildCraftFollowUpActions(
+        producedArtifact ?? getActiveCraftArtifact(nextWorkspace),
+        nextWorkspace
+      ),
       proofHash,
     };
   }
@@ -2629,4 +2717,534 @@ export async function executeCraftCommand(
     suggestedActions: buildCraftFollowUpActions(null, workspace),
     proofHash: fallbackHash,
   };
+}
+
+// ============================================================================
+// MCP JSON-RPC REAL EXECUTION & WORKSPACE SERIALIZATION
+// ============================================================================
+
+export interface McpToolExecutionOutcome {
+  ok: boolean;
+  text: string;
+  structured: Record<string, unknown>;
+  nextWorkspace: CraftWorkspaceState;
+  artifact?: CraftArtifact;
+  codePreview?: string;
+  goalSummary?: CraftGoalExecutionSummary;
+  crossVerification?: CrossVerificationReport;
+}
+
+function serializeCraftArtifactForRpc(art: CraftArtifact): Record<string, unknown> {
+  let rgbaSerialized: { width: number; height: number; rgbaBase64: string } | undefined;
+  if (art.rgbaCache) {
+    let canDecodePngDirectly = false;
+    if (art.mimeType === 'image/png' && art.base64Data) {
+      try {
+        canDecodePngDirectly = decodeStoredPngRgba(base64ToBytes(art.base64Data)) !== null;
+      } catch {
+        canDecodePngDirectly = false;
+      }
+    }
+    if (!canDecodePngDirectly && art.rgbaCache.rgba.length <= 1_200_000) {
+      rgbaSerialized = {
+        width: art.rgbaCache.width,
+        height: art.rgbaCache.height,
+        rgbaBase64: bytesToBase64(art.rgbaCache.rgba),
+      };
+    }
+  }
+  return {
+    id: art.id,
+    fileName: art.fileName,
+    mimeType: art.mimeType,
+    category: art.category,
+    byteLength: art.byteLength,
+    base64Data: art.base64Data,
+    sha256: art.sha256,
+    createdAt: art.createdAt,
+    toolOrigin: art.toolOrigin,
+    inspection: art.inspection,
+    svgScene: art.svgScene,
+    ocrResult: art.ocrResult,
+    execOutput: art.execOutput,
+    ...(rgbaSerialized ? { rgbaSerialized } : {}),
+  };
+}
+
+export function serializeCraftWorkspaceForRpc(workspace: CraftWorkspaceState): Record<string, unknown> {
+  return {
+    activeArtifactId: workspace.activeArtifactId,
+    artifacts: workspace.artifacts.slice(-8).map(serializeCraftArtifactForRpc),
+    groundedKnowledge: workspace.groundedKnowledge ?? [],
+  };
+}
+
+export function hydrateCraftArtifactFromRpc(raw: unknown): CraftArtifact | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.fileName !== 'string' || typeof r.base64Data !== 'string' || typeof r.mimeType !== 'string') {
+    return undefined;
+  }
+  let rgbaCache: { width: number; height: number; rgba: Uint8Array } | undefined;
+  const rgbaSer = r.rgbaSerialized as Record<string, unknown> | undefined;
+  if (
+    rgbaSer &&
+    typeof rgbaSer.width === 'number' &&
+    typeof rgbaSer.height === 'number' &&
+    typeof rgbaSer.rgbaBase64 === 'string'
+  ) {
+    rgbaCache = {
+      width: rgbaSer.width,
+      height: rgbaSer.height,
+      rgba: base64ToBytes(rgbaSer.rgbaBase64),
+    };
+  } else if (r.mimeType === 'image/png' && r.base64Data) {
+    try {
+      const decoded = decodeStoredPngRgba(base64ToBytes(r.base64Data));
+      if (decoded) rgbaCache = decoded;
+    } catch {
+      // Non-stored PNG
+    }
+  }
+  const bytes = base64ToBytes(r.base64Data);
+  const inspection =
+    r.inspection && typeof r.inspection === 'object'
+      ? (r.inspection as MediaInspectionReport)
+      : inspectBinaryArtifact(r.fileName, bytes, rgbaCache);
+
+  return {
+    id: typeof r.id === 'string' ? r.id : `craft-${Date.now()}`,
+    fileName: r.fileName,
+    mimeType: r.mimeType,
+    category: (typeof r.category === 'string' ? r.category : inspection.category) as MediaCategory,
+    byteLength: typeof r.byteLength === 'number' ? r.byteLength : bytes.length,
+    base64Data: r.base64Data,
+    sha256: typeof r.sha256 === 'string' ? r.sha256 : '',
+    createdAt: typeof r.createdAt === 'number' ? r.createdAt : Date.now(),
+    toolOrigin: typeof r.toolOrigin === 'string' ? r.toolOrigin : 'mcp.call',
+    inspection,
+    rgbaCache,
+    svgScene: r.svgScene as SvgSceneGraph | undefined,
+    ocrResult: r.ocrResult as TinyOcrResult | undefined,
+    execOutput: r.execOutput as CraftArtifact['execOutput'],
+  };
+}
+
+export function hydrateCraftWorkspaceFromRpc(raw: unknown): CraftWorkspaceState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return createEmptyCraftWorkspace();
+  }
+  const r = raw as Record<string, unknown>;
+  const rawArts = Array.isArray(r.artifacts) ? r.artifacts : [];
+  const artifacts: CraftArtifact[] = [];
+  for (const item of rawArts.slice(-8)) {
+    const hydrated = hydrateCraftArtifactFromRpc(item);
+    if (hydrated) artifacts.push(hydrated);
+  }
+  return {
+    artifacts,
+    activeArtifactId: typeof r.activeArtifactId === 'string' ? r.activeArtifactId : null,
+    groundedKnowledge: Array.isArray(r.groundedKnowledge)
+      ? (r.groundedKnowledge as CraftGroundedKnowledge[])
+      : [],
+  };
+}
+
+function sanitizeRpcResponseForPreview(rpcResponse: Record<string, unknown>): Record<string, unknown> {
+  const result =
+    rpcResponse.result && typeof rpcResponse.result === 'object'
+      ? (rpcResponse.result as Record<string, unknown>)
+      : undefined;
+  if (!result) return rpcResponse;
+  const sc =
+    result.structuredContent && typeof result.structuredContent === 'object'
+      ? ({ ...(result.structuredContent as Record<string, unknown>) } as Record<string, unknown>)
+      : undefined;
+  if (sc) {
+    if (sc.artifact && typeof sc.artifact === 'object') {
+      const a = sc.artifact as Record<string, unknown>;
+      sc.artifact = {
+        fileName: a.fileName,
+        mimeType: a.mimeType,
+        byteLength: a.byteLength,
+        sha256: a.sha256,
+      };
+    }
+    if (sc.nextWorkspace) {
+      const ws = sc.nextWorkspace as { artifacts?: Array<{ fileName?: string }> };
+      sc.nextWorkspace = {
+        artifactCount: ws.artifacts?.length ?? 0,
+        files: (ws.artifacts ?? []).map((a) => a.fileName),
+      };
+    }
+  }
+  return {
+    ...rpcResponse,
+    result: {
+      ...result,
+      ...(sc ? { structuredContent: sc } : {}),
+    },
+  };
+}
+
+function numArg(val: unknown, fallback: number): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim() !== '') {
+    const n = Number(val.trim());
+    if (Number.isFinite(n)) return n;
+  }
+  return fallback;
+}
+
+function strArg(val: unknown): string {
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+function boolArg(val: unknown): boolean {
+  return val === true || val === 'true' || val === '1' || val === 1;
+}
+
+/**
+ * Real deterministic executor binding ALL 25 Craft MCP tools (`[a-z0-9_]+`) directly
+ * to `executeCraftCommand(...)` and the live `CraftWorkspaceState` (zero mocks).
+ */
+export async function executeMcpToolCall(
+  mcpName: string,
+  args: Record<string, unknown>,
+  workspaceInput: CraftWorkspaceState,
+  execFetcher: CraftExecFetcher = fetchCraftSandboxExec
+): Promise<McpToolExecutionOutcome> {
+  let workingWs = workspaceInput;
+  const makeErr = (text: string, extra?: Record<string, unknown>): McpToolExecutionOutcome => ({
+    ok: false,
+    text,
+    structured: { tool: mcpName, status: 'HALTED', ...extra },
+    nextWorkspace: workingWs,
+  });
+
+  const runIntent = async (
+    intent: ParsedCraftIntent,
+    overrideExec?: CraftExecFetcher
+  ): Promise<McpToolExecutionOutcome> => {
+    const res = await executeCraftCommand(intent, workingWs, overrideExec ?? execFetcher);
+    const ok = res.status === 'VERIFIED';
+    const structured: Record<string, unknown> = {
+      tool: mcpName,
+      command: res.toolName,
+      status: res.status,
+      proofHash: res.proofHash,
+    };
+    if (res.artifact) {
+      structured.mimeType = res.artifact.mimeType;
+      structured.byteLength = res.artifact.byteLength;
+      structured.sha256 = res.artifact.sha256;
+      structured.fileName = res.artifact.fileName;
+      structured.artifact = serializeCraftArtifactForRpc(res.artifact);
+      if (res.artifact.svgScene) {
+        structured.stats = res.artifact.svgScene.stats;
+        structured.paletteHex = res.artifact.svgScene.paletteHex;
+      }
+      if (res.artifact.inspection.metadata) {
+        structured.metadata = res.artifact.inspection.metadata;
+      }
+      if (res.artifact.execOutput) {
+        structured.execOutput = res.artifact.execOutput;
+      }
+    }
+    if (res.goalSummary) {
+      structured.goalSummary = res.goalSummary;
+    }
+    if (res.crossVerification) {
+      structured.crossVerification = res.crossVerification;
+    }
+    structured.nextWorkspace = serializeCraftWorkspaceForRpc(res.workspace);
+    return {
+      ok,
+      text: res.summaryText,
+      structured,
+      nextWorkspace: res.workspace,
+      artifact: res.artifact,
+      codePreview: res.codePreview,
+      goalSummary: res.goalSummary,
+      crossVerification: res.crossVerification,
+    };
+  };
+
+  switch (mcpName) {
+    case 'mcp_call':
+      return makeErr('Recursive mcp_call invocation is disallowed.');
+
+    case 'craft_tools':
+      return runIntent({ kind: 'TOOLS', query: strArg(args.query) || undefined });
+
+    case 'craft_inspect':
+      return runIntent({ kind: 'INSPECT', fileName: strArg(args.fileName ?? args.file) || undefined });
+
+    case 'photo_create': {
+      const palRaw = (strArg(args.palette) || 'emerald').toLowerCase();
+      const palette = (['emerald', 'slate', 'amber', 'cobalt'].includes(palRaw) ? palRaw : 'emerald') as
+        | 'emerald'
+        | 'slate'
+        | 'amber'
+        | 'cobalt';
+      return runIntent({
+        kind: 'PHOTO_CREATE',
+        width: numArg(args.width, 360),
+        height: numArg(args.height, 220),
+        palette,
+      });
+    }
+
+    case 'photo_filter': {
+      const candidate = (strArg(args.filter) || 'grayscale').toLowerCase();
+      const valid: RasterFilterName[] = [
+        'grayscale', 'invert', 'sepia', 'brighten', 'darken', 'contrast', 'threshold', 'pixelate', 'flip_h', 'rotate90',
+      ];
+      if (!valid.includes(candidate as RasterFilterName)) {
+        return makeErr(`Invalid photo_filter "${candidate}". Allowed: ${valid.join(', ')}.`);
+      }
+      return runIntent({ kind: 'PHOTO_FILTER', filter: candidate as RasterFilterName });
+    }
+
+    case 'photo_resize':
+      return runIntent({
+        kind: 'PHOTO_RESIZE',
+        width: numArg(args.width, 240),
+        height: numArg(args.height, 160),
+      });
+
+    case 'photo_histogram':
+      return runIntent({ kind: 'PHOTO_HISTOGRAM' });
+
+    case 'pdf_create': {
+      const title = strArg(args.title) || 'Mizan Craft Report';
+      const body =
+        strArg(args.body) ||
+        (strArg(args.title)
+          ? 'Generated deterministically by Mizan Craft PDF 1.4 Writer.'
+          : 'Generated deterministically by Mizan Craft PDF 1.4 Writer.');
+      const subtitle = strArg(args.subtitle) || undefined;
+      return runIntent({ kind: 'PDF_CREATE', title, body, subtitle });
+    }
+
+    case 'pdf_from_workspace':
+      return runIntent({ kind: 'PDF_FROM_WORKSPACE', title: strArg(args.title) || undefined });
+
+    case 'audio_synthesize': {
+      const mRaw = (strArg(args.mode) || 'chime').toLowerCase();
+      const mode = (['chime', 'chord', 'sine', 'arpeggio'].includes(mRaw) ? mRaw : 'chime') as
+        | 'chime'
+        | 'chord'
+        | 'sine'
+        | 'arpeggio';
+      return runIntent({
+        kind: 'AUDIO_SYNTH',
+        mode,
+        freq: numArg(args.freq ?? args.frequency, 440),
+        duration: numArg(args.duration, 1.4),
+      });
+    }
+
+    case 'vector_chart': {
+      const title = strArg(args.title) || 'Mizan Data Chart';
+      let pairs: Array<{ label: string; value: number }> | undefined;
+      if (Array.isArray(args.data)) {
+        const mapped = args.data
+          .map((item) => {
+            if (!item || typeof item !== 'object') return null;
+            const rec = item as Record<string, unknown>;
+            const label = strArg(rec.label);
+            const val = typeof rec.value === 'number' ? rec.value : Number(rec.value);
+            return label && Number.isFinite(val) ? { label, value: val } : null;
+          })
+          .filter((x): x is { label: string; value: number } => x !== null);
+        if (mapped.length > 0) pairs = mapped;
+      } else if (typeof args.data === 'string' && args.data.trim()) {
+        const parsed = parseDataPairs(args.data);
+        if (parsed.length > 0) pairs = parsed;
+      }
+      return runIntent({ kind: 'VECTOR_CHART', title, dataPairs: pairs });
+    }
+
+    case 'grid_convert': {
+      const t = strArg(args.target).toLowerCase();
+      return runIntent({
+        kind: 'GRID_CONVERT',
+        target: t === 'json' || t === 'csv' ? t : undefined,
+      });
+    }
+
+    case 'doc_package_zip':
+      return runIntent({
+        kind: 'PACKAGE_ZIP',
+        fileName: strArg(args.fileName ?? args.filename) || undefined,
+      });
+
+    case 'exec_js': {
+      const code = strArg(args.code);
+      const customExec: CraftExecFetcher = async (c, ctxInput) =>
+        execFetcher(c, args.input !== undefined ? args.input : ctxInput);
+      return runIntent({ kind: 'EXEC_JS', code }, customExec);
+    }
+
+    case 'svg_parse': {
+      const active = getActiveCraftArtifact(workingWs);
+      const hasRaster = Boolean(
+        (active && active.rgbaCache) || workingWs.artifacts.some((a) => Boolean(a.rgbaCache))
+      );
+      const hasSynthHints =
+        args.width !== undefined || args.height !== undefined || args.palette !== undefined;
+      if (!hasRaster && hasSynthHints) {
+        const palRaw = (strArg(args.palette) || 'emerald').toLowerCase();
+        const palette = (['emerald', 'slate', 'amber', 'cobalt'].includes(palRaw) ? palRaw : 'emerald') as
+          | 'emerald'
+          | 'slate'
+          | 'amber'
+          | 'cobalt';
+        const synthOut = await executeCraftCommand(
+          {
+            kind: 'PHOTO_CREATE',
+            width: numArg(args.width, 360),
+            height: numArg(args.height, 220),
+            palette,
+          },
+          workingWs,
+          execFetcher
+        );
+        workingWs = synthOut.workspace;
+      }
+      const langRaw = (strArg(args.lang) || 'eng').toLowerCase();
+      const lang = (['eng', 'ara', 'eng+ara'].includes(langRaw) ? langRaw : 'eng') as 'eng' | 'ara' | 'eng+ara';
+      return runIntent({
+        kind: 'SVG_PARSE',
+        colors: numArg(args.colors, 7),
+        maxNodes: numArg(args.maxNodes ?? args.nodes, 48),
+        runOcr: boolArg(args.ocr),
+        lang,
+      });
+    }
+
+    case 'svg_inspect':
+      return runIntent({ kind: 'SVG_INSPECT' });
+
+    case 'svg_edit': {
+      const opRaw = strArg(args.op).toLowerCase();
+      let svgOp: SvgEditOp | null = null;
+      if (opRaw === 'add_text' || (!opRaw && args.text !== undefined && args.id === undefined)) {
+        svgOp = {
+          kind: 'ADD_TEXT',
+          text: strArg(args.text) || 'MIZAN VERIFIED',
+          x: args.x !== undefined ? numArg(args.x, 24) : undefined,
+          y: args.y !== undefined ? numArg(args.y, 40) : undefined,
+          color: args.color ? resolveColorToken(strArg(args.color)) : undefined,
+          fontSize: args.size !== undefined ? numArg(args.size, 14) : undefined,
+        };
+      } else if (opRaw === 'replace_text' || (!opRaw && args.from !== undefined && args.to !== undefined)) {
+        svgOp = {
+          kind: 'REPLACE_TEXT',
+          fromText: strArg(args.from) || 'MIZAN',
+          toText: strArg(args.to) || 'VERIFIED',
+        };
+      } else if (opRaw === 'set_text' || (!opRaw && args.id !== undefined && args.text !== undefined)) {
+        svgOp = {
+          kind: 'SET_NODE_TEXT',
+          nodeId: strArg(args.id) || 'text-1',
+          text: strArg(args.text),
+        };
+      } else if (opRaw === 'set_label' || (!opRaw && args.label !== undefined && args.value !== undefined)) {
+        svgOp = {
+          kind: 'SET_LABEL_VALUE',
+          label: strArg(args.label) || 'TOTAL',
+          value: strArg(args.value),
+        };
+      } else if (opRaw === 'remove') {
+        svgOp = {
+          kind: 'REMOVE_NODE',
+          nodeId: strArg(args.id ?? args.remove) || 'node-1',
+        };
+      } else if (opRaw === 'recolor' || args.color !== undefined || args.recolor !== undefined || args.to !== undefined) {
+        svgOp = {
+          kind: 'RECOLOR',
+          toHex: resolveColorToken(strArg(args.color ?? args.recolor ?? args.to), '#2563EB'),
+          fromHex: args.from ? resolveColorToken(strArg(args.from)) : undefined,
+        };
+      }
+      if (!svgOp) {
+        return makeErr(
+          'Invalid svg_edit operation. Specify op ("recolor", "add_text", "replace_text", "set_text", "set_label", "remove") with matching arguments.'
+        );
+      }
+      return runIntent({ kind: 'SVG_EDIT', op: svgOp });
+    }
+
+    case 'vision_ocr': {
+      const langRaw = (strArg(args.lang) || 'eng').toLowerCase();
+      const lang = (['eng', 'ara', 'eng+ara'].includes(langRaw) ? langRaw : 'eng') as 'eng' | 'ara' | 'eng+ara';
+      return runIntent({
+        kind: 'VISION_OCR',
+        lang,
+        offlineOnly: boolArg(args.offline),
+      });
+    }
+
+    case 'mcp_bridge': {
+      const compact = args.compact === false || args.compact === 'false' || boolArg(args.full) ? false : true;
+      return runIntent({
+        kind: 'MCP_BRIDGE',
+        compact,
+        root: strArg(args.root) || './craft-workspace',
+      });
+    }
+
+    case 'svg_rasterize':
+      return runIntent({ kind: 'SVG_RASTERIZE', scale: numArg(args.scale, 2) });
+
+    case 'craft_ground':
+      return runIntent({ kind: 'CRAFT_GROUND' });
+
+    case 'craft_verify':
+      return runIntent({ kind: 'CRAFT_VERIFY' });
+
+    case 'craft_reconcile':
+      return runIntent({
+        kind: 'CRAFT_RECONCILE',
+        slot: strArg(args.slot ?? args.field) || undefined,
+        value: strArg(args.value ?? args.to) || undefined,
+        targetFile: strArg(args.target ?? args.file) || undefined,
+      });
+
+    case 'craft_goal': {
+      const goalText = strArg(args.goal);
+      if (!goalText) {
+        return makeErr('Provide a non-empty natural-language `goal` argument for craft_goal.');
+      }
+      const plan = planNaturalLanguageCraftGoal(goalText, workingWs, true);
+      if (!plan) {
+        return makeErr(`Could not compile "${goalText}" into a deterministic Craft execution plan.`);
+      }
+      if (plan.steps.length === 1 && plan.steps[0].command === 'craft.verify') {
+        return runIntent({ kind: 'CRAFT_VERIFY' });
+      }
+      if (plan.steps.length === 1 && plan.steps[0].command === 'craft.reconcile') {
+        return runIntent({ kind: 'CRAFT_RECONCILE' });
+      }
+      return runIntent({ kind: 'CRAFT_GOAL', plan });
+    }
+
+    case 'craft_pipeline': {
+      let steps: string[] = [];
+      if (Array.isArray(args.steps)) {
+        steps = args.steps.map((s) => String(s).trim()).filter(Boolean);
+      } else if (typeof args.steps === 'string') {
+        steps = args.steps
+          .split(/\s*->\s*/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+      }
+      return runIntent({ kind: 'PIPELINE', steps });
+    }
+
+    default:
+      return makeErr(`Unknown Craft MCP tool "${mcpName}".`, { unknown: true });
+  }
 }

@@ -1,0 +1,1835 @@
+import {
+  AnaphoraRef,
+  ComparatorOp,
+  DiscourseEntityCandidate,
+  IRAtom,
+  IREquationNode,
+  IRFactNode,
+  IRLanguage,
+  IRMathNode,
+  IRQueryNode,
+  IRRuleNode,
+  IRTerm,
+  IRWordProblemNode,
+  MizanIR,
+  isNumericToken,
+  mathExprHasOperator,
+  parseMathExprAST,
+  resolveAnaphoraInWindow,
+} from './canonicalIR';
+import { parseCompositionalCCGToIR } from './ccgSemanticParser';
+import { parseCombinatorialRuleOrRelationIR } from './combinatorialRuleParser';
+import {
+  parseEntityCompareQueryIR,
+  parseScientificComputeQueryIR,
+} from './scientificReasoning';
+import {
+  LearnedLambdaSkill,
+  parseNaturalToLambdaIR,
+} from './lambdaLogicCore';
+import { inspectLinearEquation, solveLinearSystem, solveSymbolicEquation } from './symbolicAlgebra';
+import type { LearnedLexicalEntry } from './selfResearch';
+import { detectInputLanguage } from './crossLingual';
+import { LexiconCorpus, stripDiacritics } from './lexicon';
+import { getOrBuildLexiconIndex } from './lexiconIndex';
+import { normalizeSkeleton } from './morphology';
+import { deriveTriliteralRootFromArabicSurface } from './seedGenerator';
+
+/**
+ * ============================================================================
+ * COMPOSITIONAL TOKEN-CHART IR NORMALIZER (ZERO REGEX ROUTING)
+ * ============================================================================
+ *
+ * Maps structural English/Arabic token patterns—not memorized phrases or
+ * ad-hoc regexes—into canonical `MizanIR` nodes:
+ *   1. Exact arithmetic expressions (`MathExprNode`) independent of wrapper text
+ *   2. Multi-clause rate/time word problems with intra-sentential anaphora
+ *   3. Universal quantifier rules (`all/every/any/each/كل` + optional comparative
+ *      restrictor `greater than N`, `less than N`, etc.)
+ *   4. Grounded assertions with comparative restrictors (`17 is a prime greater than 2`)
+ *   5. Copula & Arabic verbal queries (`Is 17 odd?`, `هل يعلم الطالب الدرس؟`)
+ */
+
+export type IRLexKind =
+  | 'WORD'
+  | 'NUMBER'
+  | 'MATH_OP'
+  | 'LPAREN'
+  | 'RPAREN'
+  | 'PUNCT';
+
+export interface IRLexToken {
+  readonly kind: IRLexKind;
+  readonly raw: string;
+  readonly lower: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+const UNIVERSAL_QUANTIFIERS = new Set(['all', 'every', 'any', 'each', 'كل', 'جميع']);
+const COPULAS = new Set(['is', 'are', 'was', 'were']);
+const ARTICLES = new Set(['a', 'an', 'the']);
+const RELATIVE_MARKERS = new Set(['that', 'which', 'who', 'الذي', 'التي']);
+const NEGATIONS = new Set(['not', 'no', 'never', 'لا', 'ليس', 'ليست']);
+const MATH_OP_CHARS = new Set(['+', '-', '*', '/', '%', '^', '!', '×', '÷', '−']);
+const PUNCT_CHARS = new Set(['.', ',', ';', ':', '?', '؟', '،', '؛', '"', "'", '«', '»']);
+const COMP_SYMBOL_OPS: Record<string, ComparatorOp> = {
+  '>': 'gt',
+  '<': 'lt',
+  '>=': 'gte',
+  '<=': 'lte',
+  '≥': 'gte',
+  '≤': 'lte',
+  '=': 'eq',
+};
+
+function isDigitChar(ch: string): boolean {
+  const c = ch.charCodeAt(0);
+  return c >= 48 && c <= 57;
+}
+
+function isLetterChar(ch: string): boolean {
+  if (PUNCT_CHARS.has(ch)) return false;
+  const c = ch.charCodeAt(0);
+  return (
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    (c >= 0x0600 && c <= 0x06ff) ||
+    ch === '_'
+  );
+}
+
+/**
+ * Pure character-class lexer (zero regexes) producing typed tokens for compositional IR parsing.
+ */
+export function tokenizeForIR(input: string): IRLexToken[] {
+  const tokens: IRLexToken[] = [];
+  let i = 0;
+  const n = input.length;
+
+  while (i < n) {
+    const ch = input[i];
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      i++;
+      continue;
+    }
+
+    // Two-char comparison operators >=, <=
+    if ((ch === '>' || ch === '<') && input[i + 1] === '=') {
+      tokens.push({ kind: 'WORD', raw: input.slice(i, i + 2), lower: input.slice(i, i + 2), start: i, end: i + 2 });
+      i += 2;
+      continue;
+    }
+    if (ch === '>' || ch === '<' || ch === '=' || ch === '≥' || ch === '≤') {
+      tokens.push({ kind: 'WORD', raw: ch, lower: ch, start: i, end: i + 1 });
+      i++;
+      continue;
+    }
+
+    // Numbers (integers & decimals)
+    if (isDigitChar(ch) || (ch === '.' && i + 1 < n && isDigitChar(input[i + 1]))) {
+      const start = i;
+      let seenDot = false;
+      while (i < n) {
+        const c = input[i];
+        if (isDigitChar(c)) {
+          i++;
+        } else if (c === '.' && !seenDot && i + 1 < n && isDigitChar(input[i + 1])) {
+          seenDot = true;
+          i++;
+        } else {
+          break;
+        }
+      }
+      const raw = input.slice(start, i);
+      tokens.push({ kind: 'NUMBER', raw, lower: raw, start, end: i });
+      continue;
+    }
+
+    // Words (English or Arabic letters + Arabic diacritics)
+    if (isLetterChar(ch)) {
+      const start = i;
+      while (i < n && (isLetterChar(input[i]) || (input[i] === '-' && i + 1 < n && isLetterChar(input[i + 1])))) {
+        i++;
+      }
+      const raw = input.slice(start, i);
+      tokens.push({ kind: 'WORD', raw, lower: raw.toLowerCase(), start, end: i });
+      continue;
+    }
+
+    if (ch === '(') {
+      tokens.push({ kind: 'LPAREN', raw: ch, lower: ch, start: i, end: i + 1 });
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      tokens.push({ kind: 'RPAREN', raw: ch, lower: ch, start: i, end: i + 1 });
+      i++;
+      continue;
+    }
+    if (MATH_OP_CHARS.has(ch)) {
+      // Distinguish trailing sentence exclamation mark from factorial operator (`15!`)
+      const prev = tokens[tokens.length - 1];
+      if (ch === '!' && (!prev || (prev.kind !== 'NUMBER' && prev.kind !== 'RPAREN' && prev.raw !== '!'))) {
+        tokens.push({ kind: 'PUNCT', raw: ch, lower: ch, start: i, end: i + 1 });
+      } else {
+        tokens.push({ kind: 'MATH_OP', raw: ch, lower: ch, start: i, end: i + 1 });
+      }
+      i++;
+      continue;
+    }
+    if (PUNCT_CHARS.has(ch)) {
+      tokens.push({ kind: 'PUNCT', raw: ch, lower: ch, start: i, end: i + 1 });
+      i++;
+      continue;
+    }
+    i++;
+  }
+
+  return tokens;
+}
+
+function singularizeUnit(unit: string): string {
+  const low = unit.toLowerCase();
+  if (low === 'hrs' || low === 'hr' || low === 'hours' || low === 'hour' || low === 'h') return 'hour';
+  if (low === 'mins' || low === 'min' || low === 'minutes' || low === 'minute') return 'minute';
+  if (low === 'secs' || low === 'sec' || low === 'seconds' || low === 'second' || low === 's') return 'second';
+  if (low === 'kms' || low === 'km' || low === 'kilometers' || low === 'kilometres' || low === 'kilometer') return 'km';
+  if (low === 'miles' || low === 'mile' || low === 'mi') return 'mile';
+  if (low === 'meters' || low === 'metres' || low === 'meter' || low === 'm') return 'meter';
+  if (low.length > 3 && low.endsWith('s') && !low.endsWith('ss')) return low.slice(0, -1);
+  return low;
+}
+
+function normalizeTypeKey(raw: string): string {
+  const low = raw.toLowerCase().trim();
+  if (low.length > 4 && low.endsWith('ies')) return `${low.slice(0, -3)}y`;
+  if (low.length > 3 && low.endsWith('s') && !low.endsWith('ss') && !low.endsWith('us') && !low.endsWith('is')) {
+    return low.slice(0, -1);
+  }
+  return low;
+}
+
+function makeConstTerm(raw: string): IRTerm {
+  const clean = raw.trim();
+  const num = isNumericToken(clean) ? Number(clean) : undefined;
+  return {
+    kind: 'CONST',
+    key: num !== undefined ? String(num) : normalizeTypeKey(clean),
+    display: clean,
+    ...(num !== undefined && Number.isFinite(num) ? { numericValue: num } : {}),
+  };
+}
+
+function toIRLanguage(raw: string): IRLanguage {
+  const detected = detectInputLanguage(raw);
+  if (detected === 'ar') return 'ar';
+  if (detected === 'mixed') return 'mixed';
+  return 'en';
+}
+
+function normalizeArabicIndicDigitsForIR(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0x0660 && code <= 0x0669) {
+      out += String(code - 0x0660);
+    } else if (code >= 0x06f0 && code <= 0x06f9) {
+      out += String(code - 0x06f0);
+    } else {
+      out += raw[i];
+    }
+  }
+  return out;
+}
+
+/**
+ * Pure zero-regex multi-sentence detector.
+ * Returns true if `raw` contains 2+ sentences separated by sentence-ending
+ * punctuation (`.`, `?`, `!`, `؟`, `۔`, `;`, `؛`, or newline), while ignoring
+ * decimal dots (`0.917`), URL/domain dots (`example.org`), and factorials (`15!`).
+ */
+export function hasMultipleSentences(raw: string): boolean {
+  const trimmed = raw.trim();
+  const n = trimmed.length;
+  let seenContentBeforeTerm = false;
+  let seenTerminator = false;
+
+  for (let i = 0; i < n; i++) {
+    const ch = trimmed[i];
+    if (ch === ' ' || ch === '\t' || ch === '\r') continue;
+
+    if (ch === '\n' || ch === '؟' || ch === '?' || ch === '۔' || ch === '؛' || ch === ';') {
+      if (seenContentBeforeTerm) seenTerminator = true;
+      continue;
+    }
+
+    if (ch === '!') {
+      const prev = i > 0 ? trimmed[i - 1] : '';
+      const isFactorial = isDigitChar(prev) || prev === ')' || prev === '!';
+      if (!isFactorial && seenContentBeforeTerm) {
+        seenTerminator = true;
+      }
+      continue;
+    }
+
+    if (ch === '.') {
+      const prev = i > 0 ? trimmed[i - 1] : '';
+      const next = i + 1 < n ? trimmed[i + 1] : '';
+      const isDecimal = isDigitChar(prev) && isDigitChar(next);
+      const isUrlDot = (isLetterChar(prev) || isDigitChar(prev)) && (isLetterChar(next) || isDigitChar(next));
+      if (!isDecimal && !isUrlDot && seenContentBeforeTerm) {
+        seenTerminator = true;
+      }
+      continue;
+    }
+
+    if (isLetterChar(ch) || isDigitChar(ch)) {
+      if (seenTerminator) return true;
+      seenContentBeforeTerm = true;
+    }
+  }
+
+  return false;
+}
+
+// ============================================================================
+// 0B. COMPOSITIONAL SYMBOLIC EQUATION EXTRACTION (ZERO REGEX)
+// ============================================================================
+
+function isEquationSpanChar(ch: string): boolean {
+  const c = ch.charCodeAt(0);
+  return (
+    (c >= 48 && c <= 57) ||
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    ch === '.' ||
+    ch === '+' ||
+    ch === '-' ||
+    ch === '−' ||
+    ch === '*' ||
+    ch === '×' ||
+    ch === '/' ||
+    ch === '÷' ||
+    ch === '^' ||
+    ch === '(' ||
+    ch === ')' ||
+    ch === '=' ||
+    ch === ' '
+  );
+}
+
+function isAlgebraTokenAllowed(tok: string): boolean {
+  if (!tok) return false;
+  // Pure single Latin variable letter (e.g. x, y, n, t), single digit, or single operator/paren
+  if (tok.length === 1) {
+    const c = tok.charCodeAt(0);
+    const ch = tok[0];
+    return (
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      (c >= 48 && c <= 57) ||
+      ch === '+' ||
+      ch === '-' ||
+      ch === '−' ||
+      ch === '*' ||
+      ch === '×' ||
+      ch === '/' ||
+      ch === '÷' ||
+      ch === '^' ||
+      ch === '(' ||
+      ch === ')'
+    );
+  }
+  // Implicit coefficient+variable or variable^power like "2x", "3x^2", "x^2", "(x-2)"
+  let hasDigitOrOp = false;
+  let letterRun = 0;
+  let maxLetterRun = 0;
+  for (let i = 0; i < tok.length; i++) {
+    const ch = tok[i];
+    const c = ch.charCodeAt(0);
+    const isLet = (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+    if (isLet) {
+      letterRun++;
+      if (letterRun > maxLetterRun) maxLetterRun = letterRun;
+    } else {
+      letterRun = 0;
+      if (
+        (c >= 48 && c <= 57) ||
+        ch === '+' ||
+        ch === '-' ||
+        ch === '−' ||
+        ch === '*' ||
+        ch === '×' ||
+        ch === '/' ||
+        ch === '÷' ||
+        ch === '^' ||
+        ch === '(' ||
+        ch === ')' ||
+        ch === '=' ||
+        ch === '.'
+      ) {
+        hasDigitOrOp = true;
+      } else {
+        return false;
+      }
+    }
+  }
+  return maxLetterRun <= 1 && hasDigitOrOp;
+}
+
+function extractTargetVariableFromQuery(rawText: string, tokens: readonly IRLexToken[]): string | undefined {
+  const words = tokens.filter((t) => t.kind === 'WORD');
+  for (let i = 0; i + 1 < words.length; i++) {
+    const w = words[i].lower;
+    const next = words[i + 1];
+    // "what is x?", "find x", "solve for x", "قيمة x"
+    if (
+      (w === 'is' || w === 'find' || w === 'for' || stripDiacritics(words[i].raw) === 'قيمة') &&
+      next.raw.length === 1
+    ) {
+      const c = next.lower.charCodeAt(0);
+      if (c >= 97 && c <= 122) {
+        // Ensure it's not immediately part of an '=' equation like "is x = 5"
+        const afterEnd = next.end;
+        const rest = rawText.slice(afterEnd).trimStart();
+        if (!rest.startsWith('=') && !rest.startsWith('+') && !rest.startsWith('-')) {
+          return next.lower;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+function cleanSingleEquationSpan(rawSpan: string): string | null {
+  const eqIdxInSpan = rawSpan.indexOf('=');
+  if (eqIdxInSpan <= 0) return null;
+
+  const leftParts = rawSpan.slice(0, eqIdxInSpan).trim().split(' ').filter((p) => p.length > 0);
+  const rightParts = rawSpan.slice(eqIdxInSpan + 1).trim().split(' ').filter((p) => p.length > 0);
+
+  let lStart = leftParts.length;
+  while (lStart > 0 && isAlgebraTokenAllowed(leftParts[lStart - 1])) {
+    lStart--;
+  }
+  let rEnd = 0;
+  while (rEnd < rightParts.length && isAlgebraTokenAllowed(rightParts[rEnd])) {
+    rEnd++;
+  }
+
+  const cleanLhs = leftParts.slice(lStart).join(' ').trim();
+  const cleanRhs = rightParts.slice(0, rEnd).join(' ').trim();
+  if (!cleanLhs || !cleanRhs) return null;
+  return `${cleanLhs} = ${cleanRhs}`;
+}
+
+/**
+ * Extracts either a single-variable polynomial equation (degree ≤ 2) OR a multi-variable
+ * system of linear equations (e.g. "If x + y = 10 and x - y = 2, what is x?",
+ * "Solve 2x + y = 7; x - y = 2", "إذا كان x + y = 10 و x - y = 2 فما قيمة x؟")
+ * using pure character-class scanning (zero regexes).
+ */
+function extractEquationIR(
+  tokens: readonly IRLexToken[],
+  rawText: string,
+  language: IRLanguage
+): IREquationNode | null {
+  // Locate ALL standalone '=' positions (excluding '<=', '>=', '!=', '==')
+  const eqPositions: number[] = [];
+  for (let i = 0; i < rawText.length; i++) {
+    if (rawText[i] === '=') {
+      const prev = i > 0 ? rawText[i - 1] : '';
+      const next = i + 1 < rawText.length ? rawText[i + 1] : '';
+      if (prev === '<' || prev === '>' || prev === '!' || prev === '=' || next === '=') {
+        continue;
+      }
+      eqPositions.push(i);
+    }
+  }
+  if (eqPositions.length === 0) return null;
+
+  const extractedEqs: string[] = [];
+  let minLeft = 0;
+  for (let idx = 0; idx < eqPositions.length; idx++) {
+    const eqPos = eqPositions[idx];
+    const nextEqPos = idx + 1 < eqPositions.length ? eqPositions[idx + 1] : rawText.length;
+
+    let leftBound = eqPos;
+    while (leftBound > minLeft && isEquationSpanChar(rawText[leftBound - 1])) {
+      leftBound--;
+    }
+    let rightBound = eqPos + 1;
+    while (rightBound < nextEqPos && isEquationSpanChar(rawText[rightBound])) {
+      rightBound++;
+    }
+
+    const rawSpan = rawText.slice(leftBound, rightBound).trim();
+    const cleaned = cleanSingleEquationSpan(rawSpan);
+    if (cleaned) {
+      extractedEqs.push(cleaned);
+    }
+    minLeft = eqPos + 1;
+  }
+
+  if (extractedEqs.length === 0) return null;
+
+  // Multi-variable linear system (2+ equations)
+  if (extractedEqs.length >= 2) {
+    const targetVar = extractTargetVariableFromQuery(rawText, tokens);
+    const sysProbe = solveLinearSystem(extractedEqs, targetVar);
+    if (sysProbe.status !== 'UNSUPPORTED') {
+      return {
+        kind: 'EQUATION',
+        mode: 'SOLVE',
+        equationText: extractedEqs.join(' ; '),
+        equations: extractedEqs,
+        targetVariable: targetVar,
+        rawText,
+        language,
+      };
+    }
+  }
+
+  // Single-variable linear or quadratic equation
+  const candidateEq = extractedEqs[0];
+  const probe = solveSymbolicEquation(candidateEq);
+  if (probe.status !== 'UNSUPPORTED') {
+    return {
+      kind: 'EQUATION',
+      mode: 'SOLVE',
+      equationText: candidateEq,
+      rawText,
+      language,
+    };
+  }
+
+  // Single multi-variable linear constraint (e.g. "x + y = 10") for cross-turn stateful solving
+  const linCheck = inspectLinearEquation(candidateEq);
+  if (linCheck.valid && linCheck.variables.length >= 2) {
+    return {
+      kind: 'EQUATION',
+      mode: 'ASSERT_CONSTRAINT',
+      equationText: linCheck.normalized,
+      rawText,
+      language,
+    };
+  }
+
+  return null;
+}
+
+function isAlgebraQueryVarLetter(tok: string, allowArticleLetters: boolean): boolean {
+  if (tok.length !== 1) return false;
+  const c = tok.charCodeAt(0);
+  if (c < 97 || c > 122) return false;
+  if (!allowArticleLetters && (tok === 'a' || tok === 'i')) return false;
+  return true;
+}
+
+/**
+ * Extracts standalone single-variable algebraic value queries (zero regexes):
+ *   - "What is x?", "What is the value of x?", "Find x", "Solve for x"
+ *   - "ما قيمة x؟", "ما هي قيمة x؟", "أوجد قيمة x", "احسب x", "كم قيمة x؟"
+ */
+function extractAlgebraVarQueryIR(
+  tokens: readonly IRLexToken[],
+  rawText: string,
+  language: IRLanguage
+): IREquationNode | null {
+  const words = tokens.filter((t) => t.kind === 'WORD');
+  if (words.length < 2 || words.length > 6) return null;
+  // Never steal equations containing '='
+  if (words.some((w) => w.raw === '=')) return null;
+
+  const last = words[words.length - 1];
+  const lowers = words.map((w) => w.lower);
+  const arBares = words.map((w) => stripDiacritics(w.raw).replace(/[أإآٱ]/g, 'ا'));
+
+  let matched = false;
+  let allowArticle = false;
+
+  // English forms
+  if (lowers.length === 3 && lowers[0] === 'what' && lowers[1] === 'is') {
+    matched = true;
+  } else if (
+    lowers.length === 6 &&
+    lowers[0] === 'what' &&
+    lowers[1] === 'is' &&
+    lowers[2] === 'the' &&
+    lowers[3] === 'value' &&
+    lowers[4] === 'of'
+  ) {
+    matched = true;
+    allowArticle = true;
+  } else if (lowers.length === 2 && lowers[0] === 'find') {
+    matched = true;
+  } else if (
+    lowers.length === 5 &&
+    lowers[0] === 'find' &&
+    lowers[1] === 'the' &&
+    lowers[2] === 'value' &&
+    lowers[3] === 'of'
+  ) {
+    matched = true;
+    allowArticle = true;
+  } else if (lowers.length === 3 && lowers[0] === 'solve' && lowers[1] === 'for') {
+    matched = true;
+    allowArticle = true;
+  } else if (lowers.length === 3 && lowers[0] === 'value' && lowers[1] === 'of') {
+    matched = true;
+    allowArticle = true;
+  }
+
+  // Arabic forms
+  if (!matched) {
+    if (arBares.length === 3 && arBares[0] === 'ما' && arBares[1] === 'قيمة') {
+      matched = true;
+      allowArticle = true;
+    } else if (
+      arBares.length === 4 &&
+      arBares[0] === 'ما' &&
+      (arBares[1] === 'هي' || arBares[1] === 'هو') &&
+      arBares[2] === 'قيمة'
+    ) {
+      matched = true;
+      allowArticle = true;
+    } else if (
+      arBares.length === 2 &&
+      (arBares[0] === 'اوجد' || arBares[0] === 'احسب' || arBares[0] === 'كم')
+    ) {
+      matched = true;
+      allowArticle = true;
+    } else if (
+      arBares.length === 3 &&
+      (arBares[0] === 'اوجد' || arBares[0] === 'احسب' || arBares[0] === 'كم') &&
+      arBares[1] === 'قيمة'
+    ) {
+      matched = true;
+      allowArticle = true;
+    }
+  }
+
+  if (!matched || !isAlgebraQueryVarLetter(last.lower, allowArticle)) return null;
+
+  return {
+    kind: 'EQUATION',
+    mode: 'QUERY_VAR',
+    equationText: '',
+    targetVariable: last.lower,
+    rawText,
+    language,
+  };
+}
+
+// ============================================================================
+// 0C. COMPOSITIONAL VERBAL ALGEBRA COMPILER (EN & AR, ZERO REGEX)
+//     Compiles natural-language algebraic word problems without '=' signs into
+//     canonical IREquationNode (single linear equation or 2×2 linear system).
+// ============================================================================
+
+const VERBAL_NUM_WORDS: Readonly<Record<string, string>> = {
+  zero: '0',
+  one: '1',
+  two: '2',
+  three: '3',
+  four: '4',
+  five: '5',
+  six: '6',
+  seven: '7',
+  eight: '8',
+  nine: '9',
+  ten: '10',
+  eleven: '11',
+  twelve: '12',
+  ثلاثة: '3',
+  ثلاث: '3',
+  اربع: '4',
+  اربعة: '4',
+  خمس: '5',
+  خمسة: '5',
+  ست: '6',
+  ستة: '6',
+  سبع: '7',
+  سبعة: '7',
+  ثمان: '8',
+  ثمانية: '8',
+  تسع: '9',
+  تسعة: '9',
+  عشر: '10',
+  عشرة: '10',
+};
+
+function normalizeArBareWord(raw: string): string {
+  const s = stripDiacritics(raw);
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === 'أ' || ch === 'إ' || ch === 'آ' || ch === 'ٱ') out += 'ا';
+    else out += ch;
+  }
+  return out;
+}
+
+function readSignedNumberAt(
+  toks: readonly IRLexToken[],
+  idx: number
+): { value: string; nextIdx: number } | null {
+  if (idx >= toks.length) return null;
+  if (toks[idx].kind === 'MATH_OP' && toks[idx].raw === '-' && idx + 1 < toks.length && toks[idx + 1].kind === 'NUMBER') {
+    return { value: `-${toks[idx + 1].raw}`, nextIdx: idx + 2 };
+  }
+  if (toks[idx].kind === 'NUMBER') {
+    return { value: toks[idx].raw, nextIdx: idx + 1 };
+  }
+  return null;
+}
+
+function extractVerbalAlgebraIR(
+  tokens: readonly IRLexToken[],
+  rawText: string,
+  language: IRLanguage
+): IREquationNode | null {
+  // Skip inputs that already contain '=' (handled by extractEquationIR)
+  if (tokens.some((t) => t.raw === '=')) return null;
+
+  const contentToks = tokens.filter(
+    (t) => t.kind === 'WORD' || t.kind === 'NUMBER' || (t.kind === 'MATH_OP' && t.raw === '-')
+  );
+  if (contentToks.length < 5) return null;
+
+  // --------------------------------------------------------------------------
+  // Pattern A: Two-number Linear System (Sum, Difference, Ratio, Comparative Offset — EN & AR)
+  //   EN: "The sum of two numbers is 14 and their difference is 4. What are the numbers?"
+  //       "The sum of two numbers is 24 and one number is twice the other. What are the numbers?"
+  //       "The sum of two numbers is 26 and one number is 2 more than twice the other."
+  //       "The difference of two numbers is 10 and one number is 3 times the other."
+  //   AR: "مجموع عددين يساوي 14 والفرق بينهما 4، ما هما العددان؟"
+  //       "مجموع عددين 24 وأحدهما ضعف الآخر، ما هما العددان؟"
+  //       "مجموع عددين يساوي 20 وأحدهما أكبر من الآخر بمقدار 4"
+  // --------------------------------------------------------------------------
+  let sumVal: string | null = null;
+  let diffVal: string | null = null;
+  let relEq: string | null = null;
+  let hasTwoNumberCue = false;
+
+  for (let i = 0; i < contentToks.length; i++) {
+    const low = contentToks[i].lower;
+    const ar = normalizeArBareWord(contentToks[i].raw);
+    if (
+      (low === 'two' && i + 1 < contentToks.length && (contentToks[i + 1].lower === 'numbers' || contentToks[i + 1].lower === 'integers')) ||
+      low === 'their' ||
+      ar === 'عددين' ||
+      ar === 'العددين' ||
+      ar === 'بينهما' ||
+      ar === 'مجموعهما' ||
+      ar === 'ومجموعهما' ||
+      ar === 'احدهما' ||
+      ar === 'واحدهما'
+    ) {
+      hasTwoNumberCue = true;
+    }
+
+    const isSumAnchor =
+      low === 'sum' || ar === 'مجموع' || ar === 'ومجموع' || ar === 'مجموعهما' || ar === 'ومجموعهما';
+    if (isSumAnchor && sumVal === null) {
+      for (let j = i + 1; j < Math.min(contentToks.length, i + 8); j++) {
+        const jLow = contentToks[j].lower;
+        const jAr = normalizeArBareWord(contentToks[j].raw);
+        if (
+          jLow === 'difference' ||
+          jLow === 'one' ||
+          jAr === 'فرق' ||
+          jAr === 'الفرق' ||
+          jAr === 'والفرق' ||
+          jAr === 'احدهما' ||
+          jAr === 'واحدهما'
+        ) {
+          break;
+        }
+        const numHit = readSignedNumberAt(contentToks, j);
+        if (numHit) {
+          sumVal = numHit.value;
+          break;
+        }
+      }
+    }
+
+    const isDiffAnchor =
+      low === 'difference' ||
+      ar === 'فرق' ||
+      ar === 'الفرق' ||
+      ar === 'والفرق' ||
+      ar === 'وفرق';
+    if (isDiffAnchor && diffVal === null) {
+      for (let j = i + 1; j < Math.min(contentToks.length, i + 8); j++) {
+        const jLow = contentToks[j].lower;
+        const jAr = normalizeArBareWord(contentToks[j].raw);
+        if (
+          jLow === 'sum' ||
+          jLow === 'one' ||
+          jAr === 'مجموع' ||
+          jAr === 'مجموعهما' ||
+          jAr === 'ومجموعهما' ||
+          jAr === 'احدهما' ||
+          jAr === 'واحدهما'
+        ) {
+          break;
+        }
+        const numHit = readSignedNumberAt(contentToks, j);
+        if (numHit) {
+          diffVal = numHit.value;
+          break;
+        }
+      }
+    }
+
+    // English two-number relational clause:
+    //   "one (number)? is [D more/less than] [twice | triple | half | K times] the other"
+    //   "the first / larger is ..."
+    if (
+      relEq === null &&
+      (low === 'one' || low === 'first' || low === 'larger' || low === 'greater')
+    ) {
+      let cur = i + 1;
+      if (cur < contentToks.length && (contentToks[cur].lower === 'number' || contentToks[cur].lower === 'integer')) {
+        cur++;
+      }
+      if (cur < contentToks.length && (contentToks[cur].lower === 'is' || contentToks[cur].lower === 'equals')) {
+        cur++;
+        // Find end of relational clause at "other" / "another" / "second" / "smaller"
+        let endOther = -1;
+        for (let k = cur; k < Math.min(contentToks.length, cur + 10); k++) {
+          const kw = contentToks[k].lower;
+          if (kw === 'other' || kw === 'another' || kw === 'second' || kw === 'smaller') {
+            endOther = k;
+            break;
+          }
+        }
+        if (endOther > cur) {
+          const span = contentToks.slice(cur, endOther);
+          let offSign: '+' | '-' | null = null;
+          let offVal: string | null = null;
+          let mStart = 0;
+
+          // Optional comparative offset: `<D> more than ...` / `<D> less than ...`
+          const leadNum = readSignedNumberAt(span, 0);
+          if (leadNum && leadNum.nextIdx + 1 < span.length) {
+            const w1 = span[leadNum.nextIdx].lower;
+            const w2 = span[leadNum.nextIdx + 1].lower;
+            if ((w1 === 'more' || w1 === 'greater' || w1 === 'larger') && w2 === 'than') {
+              offSign = '+';
+              offVal = leadNum.value;
+              mStart = leadNum.nextIdx + 2;
+            } else if ((w1 === 'less' || w1 === 'smaller' || w1 === 'fewer') && w2 === 'than') {
+              offSign = '-';
+              offVal = leadNum.value;
+              mStart = leadNum.nextIdx + 2;
+            }
+          }
+
+          // Parse multiplier on `the other`
+          const rem = span.slice(mStart).filter((t) => {
+            const tl = t.lower;
+            return !ARTICLES.has(tl) && tl !== 'of' && tl !== 'as' && tl !== 'large' && tl !== 'big';
+          });
+          let mult = '1';
+          let validRel = false;
+          if (rem.length === 0 && offSign && offVal !== null) {
+            validRel = true;
+          } else if (rem.length >= 1) {
+            const r0 = rem[0].lower;
+            const r1 = rem.length > 1 ? rem[1].lower : '';
+            if (r0 === 'twice' || r0 === 'double') {
+              mult = '2';
+              validRel = true;
+            } else if (r0 === 'triple' || r0 === 'thrice') {
+              mult = '3';
+              validRel = true;
+            } else if (r0 === 'half') {
+              mult = '(1/2)';
+              validRel = true;
+            } else if (r0 === 'quarter') {
+              mult = '(1/4)';
+              validRel = true;
+            } else if (r0 === 'third') {
+              mult = '(1/3)';
+              validRel = true;
+            } else if ((rem[0].kind === 'NUMBER' || VERBAL_NUM_WORDS[r0]) && r1 === 'times') {
+              mult = rem[0].kind === 'NUMBER' ? rem[0].raw : VERBAL_NUM_WORDS[r0];
+              validRel = true;
+            }
+          }
+
+          if (validRel) {
+            const yTerm = mult === '1' ? 'y' : `${mult}*y`;
+            if (offSign === '+' && offVal !== null) {
+              relEq = `x - ${yTerm} = ${offVal}`;
+            } else if (offSign === '-' && offVal !== null) {
+              relEq = `x - ${yTerm} = -${offVal}`;
+            } else {
+              relEq = `x - ${yTerm} = 0`;
+            }
+          }
+        }
+      }
+    }
+
+    // Arabic two-number relational clause:
+    //   "أحدهما ضعف الآخر", "أحدهما ثلاثة أضعاف الآخر", "أحدهما نصف الآخر"
+    //   "أحدهما أكبر من الآخر بمقدار 4", "أحدهما يزيد عن الآخر بـ 4", "أحدهما أصغر من الآخر بمقدار 4"
+    if (
+      relEq === null &&
+      (ar === 'احدهما' || ar === 'واحدهما' || ar === 'احد' || ar === 'الاول' || ar === 'الاكبر')
+    ) {
+      let cur = i + 1;
+      if (cur < contentToks.length && normalizeArBareWord(contentToks[cur].raw) === 'العددين') {
+        cur++;
+      }
+      let endOther = -1;
+      for (let k = cur; k < Math.min(contentToks.length, cur + 10); k++) {
+        const kw = normalizeArBareWord(contentToks[k].raw);
+        if (kw === 'الاخر' || kw === 'الثاني' || kw === 'الاصغر' || kw === 'بالاخر' || kw === 'للاخر') {
+          endOther = k;
+          break;
+        }
+      }
+      if (endOther > cur) {
+        const span = contentToks.slice(cur, endOther);
+        const arWords = span.map((t) => normalizeArBareWord(t.raw));
+        // Ratio: ضعف / نصف / ربع / <N|word> اضعاف|امثال
+        if (arWords.includes('ضعف') || arWords.includes('ضعفا')) {
+          relEq = 'x - 2*y = 0';
+        } else if (arWords.includes('نصف')) {
+          relEq = '2*x - y = 0';
+        } else if (arWords.includes('ربع')) {
+          relEq = '4*x - y = 0';
+        } else if (arWords.includes('اضعاف') || arWords.includes('امثال')) {
+          for (let k = 0; k < span.length; k++) {
+            const w = arWords[k];
+            if (span[k].kind === 'NUMBER') {
+              relEq = `x - ${span[k].raw}*y = 0`;
+              break;
+            }
+            if (VERBAL_NUM_WORDS[w]) {
+              relEq = `x - ${VERBAL_NUM_WORDS[w]}*y = 0`;
+              break;
+            }
+          }
+        } else if (arWords.includes('اكبر') || arWords.includes('يزيد')) {
+          // Look for offset number right after "الآخر" (e.g. "أكبر من الآخر بمقدار 4" or "يزيد عن الآخر بـ 4")
+          for (let k = endOther + 1; k < Math.min(contentToks.length, endOther + 5); k++) {
+            const numHit = readSignedNumberAt(contentToks, k);
+            if (numHit) {
+              relEq = `x - y = ${numHit.value}`;
+              break;
+            }
+          }
+        } else if (arWords.includes('اصغر') || arWords.includes('يقل')) {
+          for (let k = endOther + 1; k < Math.min(contentToks.length, endOther + 5); k++) {
+            const numHit = readSignedNumberAt(contentToks, k);
+            if (numHit) {
+              relEq = `y - x = ${numHit.value}`;
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const twoNumEqs: string[] = [];
+  if (sumVal !== null) twoNumEqs.push(`x + y = ${sumVal}`);
+  if (diffVal !== null) twoNumEqs.push(`x - y = ${diffVal}`);
+  if (relEq !== null && twoNumEqs.length < 2) twoNumEqs.push(relEq);
+
+  if (twoNumEqs.length >= 2 && hasTwoNumberCue) {
+    const probe = solveLinearSystem(twoNumEqs);
+    if (probe.status !== 'UNSUPPORTED') {
+      return {
+        kind: 'EQUATION',
+        mode: 'SOLVE',
+        equationText: twoNumEqs.join(' ; '),
+        equations: twoNumEqs,
+        rawText,
+        language,
+      };
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Pattern B: Single-number Linear Verbal Equation (EN & AR)
+  //   EN: "Twice a number plus 3 is 11, what is the number?"
+  //       "Three times a number minus 5 is 10."
+  //       "A number increased by 7 is 15."
+  //       "5 more than twice a number is 17"
+  //   AR: "ضعف عدد زائد 3 يساوي 11، ما هو العدد؟"
+  //       "ثلاثة أضعاف عدد ناقص 5 يساوي 10"
+  //       "عدد زائد 7 يساوي 15"
+  // --------------------------------------------------------------------------
+  // Extract the first statement clause (up to ',', '،', '.', ';', '؛', '?', '؟')
+  const clauseToks: IRLexToken[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.kind === 'PUNCT') {
+      if (clauseToks.length >= 4) break;
+      continue;
+    }
+    if (t.kind === 'WORD' || t.kind === 'NUMBER' || (t.kind === 'MATH_OP' && (t.raw === '+' || t.raw === '-'))) {
+      clauseToks.push(t);
+    }
+  }
+  if (clauseToks.length < 5) return null;
+
+  // Locate equality pivot (`is`, `equals`, `equal to`, `gives`, `يساوي`, `تساوي`) followed by a number
+  let eqPivotIdx = -1;
+  let rhsVal: string | null = null;
+  for (let i = 2; i < clauseToks.length - 1; i++) {
+    const low = clauseToks[i].lower;
+    const ar = normalizeArBareWord(clauseToks[i].raw);
+    let rhsStart = -1;
+    if (low === 'is' || low === 'equals' || low === 'gives' || ar === 'يساوي' || ar === 'تساوي') {
+      rhsStart = i + 1;
+    } else if (low === 'equal' && i + 2 < clauseToks.length && clauseToks[i + 1].lower === 'to') {
+      rhsStart = i + 2;
+    }
+    if (rhsStart !== -1) {
+      const numHit = readSignedNumberAt(clauseToks, rhsStart);
+      if (numHit && numHit.nextIdx === clauseToks.length) {
+        eqPivotIdx = i;
+        rhsVal = numHit.value;
+        break;
+      }
+    }
+  }
+  if (eqPivotIdx === -1 || rhsVal === null) return null;
+
+  const lhs = clauseToks.slice(0, eqPivotIdx);
+  // Locate unknown anchor: `number` / `عدد` / `العدد` (reject `two numbers` / `عددين`)
+  let anchorIdx = -1;
+  for (let i = 0; i < lhs.length; i++) {
+    const low = lhs[i].lower;
+    const ar = normalizeArBareWord(lhs[i].raw);
+    if (low === 'number' || ar === 'عدد' || ar === 'العدد') {
+      anchorIdx = i;
+      break;
+    }
+  }
+  if (anchorIdx === -1) return null;
+
+  // Parse multiplier & optional prefix additive offset from lhs[0..anchorIdx)
+  let multExpr = '1';
+  let addSign: '+' | '-' | null = null;
+  let addVal: string | null = null;
+
+  const before = lhs.slice(0, anchorIdx);
+  let multStart = 0;
+
+  // Check prefix additive form: `<N> more than ...` / `<N> less than ...`
+  for (let i = 0; i + 2 < before.length; i++) {
+    const numHit = readSignedNumberAt(before, i);
+    if (numHit && numHit.nextIdx + 1 < before.length) {
+      const w1 = before[numHit.nextIdx].lower;
+      const w2 = before[numHit.nextIdx + 1].lower;
+      if ((w1 === 'more' || w1 === 'greater') && w2 === 'than') {
+        addSign = '+';
+        addVal = numHit.value;
+        multStart = numHit.nextIdx + 2;
+        break;
+      }
+      if ((w1 === 'less' || w1 === 'fewer') && w2 === 'than') {
+        addSign = '-';
+        addVal = numHit.value;
+        multStart = numHit.nextIdx + 2;
+        break;
+      }
+    }
+  }
+
+  const multSlice = before.slice(multStart).filter((t) => {
+    const low = t.lower;
+    const ar = normalizeArBareWord(t.raw);
+    return !ARTICLES.has(low) && low !== 'of' && low !== 'if' && ar !== 'اذا' && ar !== 'كان';
+  });
+
+  if (multSlice.length > 0) {
+    const m0Low = multSlice[0].lower;
+    const m0Ar = normalizeArBareWord(multSlice[0].raw);
+    const m1Low = multSlice.length > 1 ? multSlice[1].lower : '';
+    const m1Ar = multSlice.length > 1 ? normalizeArBareWord(multSlice[1].raw) : '';
+
+    if (m0Low === 'twice' || m0Low === 'double' || m0Ar === 'ضعف' || m0Ar === 'ضعفا') {
+      multExpr = '2';
+    } else if (m0Low === 'triple' || m0Low === 'thrice') {
+      multExpr = '3';
+    } else if (m0Low === 'half' || m0Ar === 'نصف') {
+      multExpr = '(1/2)';
+    } else if (m0Low === 'quarter' || m0Ar === 'ربع') {
+      multExpr = '(1/4)';
+    } else if (m0Low === 'third' || m0Ar === 'ثلث') {
+      multExpr = '(1/3)';
+    } else if (
+      (multSlice[0].kind === 'NUMBER' || VERBAL_NUM_WORDS[m0Low] || VERBAL_NUM_WORDS[m0Ar]) &&
+      (m1Low === 'times' || m1Ar === 'اضعاف' || m1Ar === 'امثال')
+    ) {
+      multExpr = multSlice[0].kind === 'NUMBER' ? multSlice[0].raw : (VERBAL_NUM_WORDS[m0Low] ?? VERBAL_NUM_WORDS[m0Ar]);
+    } else {
+      return null;
+    }
+  }
+
+  // Parse postfix additive offset from lhs[anchorIdx + 1 .. end)
+  const after = lhs.slice(anchorIdx + 1);
+  if (after.length > 0) {
+    if (addVal !== null) return null; // ambiguous double additive offset
+    const a0Low = after[0].lower;
+    const a0Ar = normalizeArBareWord(after[0].raw);
+    const a1Low = after.length > 1 ? after[1].lower : '';
+    const a1Ar = after.length > 1 ? normalizeArBareWord(after[1].raw) : '';
+
+    let numIdx = -1;
+    if (a0Low === 'plus' || after[0].raw === '+' || a0Ar === 'زائد') {
+      addSign = '+';
+      numIdx = 1;
+    } else if (a0Low === 'minus' || after[0].raw === '-' || a0Ar === 'ناقص') {
+      addSign = '-';
+      numIdx = 1;
+    } else if (
+      (a0Low === 'increased' && a1Low === 'by') ||
+      (a0Low === 'added' && a1Low === 'to') ||
+      ((a0Ar === 'مضافا' || a0Ar === 'مضاف') && (a1Ar === 'اليه' || a1Ar === 'له'))
+    ) {
+      addSign = '+';
+      numIdx = 2;
+    } else if (
+      (a0Low === 'decreased' && a1Low === 'by') ||
+      (a0Low === 'reduced' && a1Low === 'by') ||
+      ((a0Ar === 'مطروحا' || a0Ar === 'مطروح') && a1Ar === 'منه')
+    ) {
+      addSign = '-';
+      numIdx = 2;
+    } else {
+      return null;
+    }
+
+    const numHit = readSignedNumberAt(after, numIdx);
+    if (!numHit || numHit.nextIdx !== after.length) return null;
+    addVal = numHit.value;
+  }
+
+  // Must have either a non-trivial multiplier or an additive offset so plain "a number is 5" isn't over-eager
+  if (multExpr === '1' && addVal === null) return null;
+
+  const varTerm = multExpr === '1' ? 'x' : `${multExpr}*x`;
+  const lhsExpr = addSign && addVal !== null ? `${varTerm} ${addSign} ${addVal}` : varTerm;
+  const eqText = `${lhsExpr} = ${rhsVal}`;
+  const probe = solveSymbolicEquation(eqText);
+  if (probe.status === 'UNSUPPORTED') return null;
+
+  return {
+    kind: 'EQUATION',
+    mode: 'SOLVE',
+    equationText: eqText,
+    rawText,
+    language,
+  };
+}
+
+// ============================================================================
+// 1. COMPOSITIONAL FORMAL ARITHMETIC EXTRACTION
+// ============================================================================
+
+const MATH_LEAD_VERBS = new Set([
+  'calculate', 'compute', 'evaluate', 'solve', 'simplify', 'what', 'whats',
+  'find', 'احسب', 'ما', 'كم', 'ناتج', 'قيمة',
+]);
+
+function extractMathIR(
+  tokens: readonly IRLexToken[],
+  rawText: string,
+  language: IRLanguage
+): IRMathNode | null {
+  // Find maximal contiguous span of arithmetic tokens (NUMBER, MATH_OP, LPAREN, RPAREN)
+  let bestStart = -1;
+  let bestEnd = -1;
+
+  let i = 0;
+  while (i < tokens.length) {
+    const t = tokens[i];
+    if (t.kind === 'NUMBER' || t.kind === 'LPAREN' || (t.kind === 'MATH_OP' && t.raw === '-')) {
+      const start = i;
+      let j = i;
+      let hasOp = false;
+      let numCount = 0;
+      while (j < tokens.length) {
+        const cur = tokens[j];
+        if (cur.kind === 'NUMBER') {
+          numCount++;
+          j++;
+        } else if (cur.kind === 'MATH_OP') {
+          hasOp = true;
+          j++;
+        } else if (cur.kind === 'LPAREN' || cur.kind === 'RPAREN') {
+          j++;
+        } else {
+          break;
+        }
+      }
+      // Reject rate expressions like "60 km / h" where '/' is adjacent to unit words
+      const leftTok = start > 0 ? tokens[start - 1] : null;
+      const rightTok = j < tokens.length ? tokens[j] : null;
+      const isUnitSlash =
+        j - start === 1 &&
+        rightTok?.kind === 'WORD';
+
+      if (hasOp && numCount >= 1 && !isUnitSlash && j - start > bestEnd - bestStart) {
+        // Ensure surrounding words are either empty or math-command wrappers (not a full word problem)
+        const outsideWords = [
+          ...tokens.slice(0, start),
+          ...tokens.slice(j),
+        ].filter((tk) => tk.kind === 'WORD');
+        const allowedOutside =
+          outsideWords.length === 0 ||
+          (outsideWords.length <= 4 &&
+            outsideWords.some((w) => MATH_LEAD_VERBS.has(w.lower)) &&
+            !outsideWords.some((w) => w.lower === 'per' || w.lower === 'for' || w.lower === 'if'));
+        if (allowedOutside && !(leftTok?.kind === 'WORD' && leftTok.lower === 'than')) {
+          bestStart = start;
+          bestEnd = j;
+        }
+      }
+      i = j;
+    } else {
+      i++;
+    }
+  }
+
+  if (bestStart === -1) return null;
+  const rawExpr = rawText.slice(tokens[bestStart].start, tokens[bestEnd - 1].end).trim();
+  const ast = parseMathExprAST(rawExpr);
+  if (!ast || !mathExprHasOperator(ast)) return null;
+
+  return {
+    kind: 'MATH',
+    ast,
+    expression: rawExpr,
+    rawText,
+    language,
+  };
+}
+
+// ============================================================================
+// 2. COMPOSITIONAL RATE × DURATION WORD PROBLEM PARSER + ANAPHORA
+// ============================================================================
+
+function extractWordProblemIR(
+  tokens: readonly IRLexToken[],
+  rawText: string,
+  language: IRLanguage,
+  discourseEntities: readonly DiscourseEntityCandidate[]
+): IRWordProblemNode | null {
+  const wordsAndNums = tokens.filter((t) => t.kind === 'WORD' || t.kind === 'NUMBER' || t.raw === '/');
+  if (wordsAndNums.length < 8) return null;
+
+  const wordStrings = tokens
+    .filter((t) => t.kind === 'WORD' || t.kind === 'NUMBER')
+    .map((t) => t.raw);
+  const anaphora = resolveAnaphoraInWindow(wordStrings, discourseEntities);
+
+  // Locate a rate specification: `<NUMBER> <Unit1> (per | /) <Unit2>`
+  let rateIdx = -1;
+  let rateValue = '';
+  let rateNumUnit = '';
+  let rateDenUnit = '';
+
+  for (let i = 0; i + 3 < wordsAndNums.length; i++) {
+    const t0 = wordsAndNums[i];
+    const t1 = wordsAndNums[i + 1];
+    const t2 = wordsAndNums[i + 2];
+    const t3 = wordsAndNums[i + 3];
+    if (
+      t0.kind === 'NUMBER' &&
+      t1.kind === 'WORD' &&
+      (t2.lower === 'per' || t2.raw === '/') &&
+      t3.kind === 'WORD'
+    ) {
+      rateIdx = i;
+      rateValue = t0.raw;
+      rateNumUnit = singularizeUnit(t1.raw);
+      rateDenUnit = singularizeUnit(t3.raw);
+      break;
+    }
+  }
+  if (rateIdx === -1) return null;
+
+  // Locate duration specification after rate: `for <NUMBER> <Unit>` or `in <NUMBER> <Unit>`
+  let durationValue = '';
+  let durationUnit = '';
+  for (let i = rateIdx + 4; i + 2 < wordsAndNums.length; i++) {
+    const prep = wordsAndNums[i];
+    const num = wordsAndNums[i + 1];
+    const unit = wordsAndNums[i + 2];
+    if (
+      (prep.lower === 'for' || prep.lower === 'in' || prep.lower === 'over') &&
+      num.kind === 'NUMBER' &&
+      unit.kind === 'WORD'
+    ) {
+      durationValue = num.raw;
+      durationUnit = singularizeUnit(unit.raw);
+      break;
+    }
+  }
+  if (!durationValue || durationUnit !== rateDenUnit) return null;
+
+  // Locate subject entity and verb before rateIdx (`[If] [a/the] <Entity> <Verb>`)
+  let entity = '';
+  let verb = 'travels';
+  for (let i = 0; i < rateIdx; i++) {
+    const t = wordsAndNums[i];
+    if (t.lower === 'if' || ARTICLES.has(t.lower)) continue;
+    if (t.kind === 'WORD' && !entity) {
+      entity = t.raw;
+      if (i + 1 < rateIdx && wordsAndNums[i + 1].kind === 'WORD') {
+        verb = wordsAndNums[i + 1].raw;
+      }
+      break;
+    }
+  }
+  if (!entity) return null;
+
+  // Verify question clause (`how far ...` / `how much ...` / `what distance ...`)
+  const hasHowQuestion = wordsAndNums.some(
+    (t, idx) =>
+      (t.lower === 'how' &&
+        idx + 1 < wordsAndNums.length &&
+        (wordsAndNums[idx + 1].lower === 'far' || wordsAndNums[idx + 1].lower === 'much' || wordsAndNums[idx + 1].lower === 'many')) ||
+      t.lower === 'distance'
+  );
+  if (!hasHowQuestion) return null;
+
+  // Ensure any pronoun in the question resolved to our entity (never silently bypass unresolved pronouns)
+  const unresolvedRef = anaphora.find((a) => a.resolutionScope === 'UNRESOLVED');
+  if (unresolvedRef) return null;
+
+  const targetKind: 'DISTANCE' | 'TOTAL' =
+    rateNumUnit === 'km' || rateNumUnit === 'mile' || rateNumUnit === 'meter'
+      ? 'DISTANCE'
+      : 'TOTAL';
+
+  return {
+    kind: 'WORD_PROBLEM',
+    entity,
+    verb,
+    rateValue,
+    rateNumeratorUnit: rateNumUnit,
+    rateDenominatorUnit: rateDenUnit,
+    durationValue,
+    durationUnit,
+    targetKind,
+    anaphora,
+    rawText,
+    language,
+  };
+}
+
+// ============================================================================
+// 3. COMPOSITIONAL COMPARATIVE RESTRICTOR & QUANTIFIER PARSER
+// ============================================================================
+
+interface ParsedComparatorSpan {
+  readonly op: ComparatorOp;
+  readonly rhs: number;
+  readonly rhsRaw: string;
+  readonly nextIdx: number;
+}
+
+function parseComparativeRestrictor(
+  words: readonly IRLexToken[],
+  startIdx: number
+): ParsedComparatorSpan | null {
+  let i = startIdx;
+  if (i >= words.length) return null;
+
+  // Optional relative + copula prefix: `that is ...`, `which is ...`
+  if (RELATIVE_MARKERS.has(words[i].lower)) {
+    i++;
+    if (i < words.length && COPULAS.has(words[i].lower)) {
+      i++;
+    }
+  }
+
+  if (i >= words.length) return null;
+  const w0 = words[i].lower;
+  const w1 = i + 1 < words.length ? words[i + 1].lower : '';
+  const w2 = i + 2 < words.length ? words[i + 2] : null;
+
+  // Symbolic form: `> 2`, `>= 10`, `< 0`
+  if (w0 in COMP_SYMBOL_OPS && i + 1 < words.length && words[i + 1].kind === 'NUMBER') {
+    const rhsRaw = words[i + 1].raw;
+    return { op: COMP_SYMBOL_OPS[w0], rhs: Number(rhsRaw), rhsRaw, nextIdx: i + 2 };
+  }
+
+  // English 2-word comparatives: `greater than N`, `more than N`, `larger than N`, `less than N`, `smaller than N`, `equal to N`
+  if (w2 && w2.kind === 'NUMBER') {
+    if ((w0 === 'greater' || w0 === 'more' || w0 === 'larger' || w0 === 'bigger' || w0 === 'above') && w1 === 'than') {
+      return { op: 'gt', rhs: Number(w2.raw), rhsRaw: w2.raw, nextIdx: i + 3 };
+    }
+    if ((w0 === 'less' || w0 === 'smaller' || w0 === 'fewer' || w0 === 'below') && w1 === 'than') {
+      return { op: 'lt', rhs: Number(w2.raw), rhsRaw: w2.raw, nextIdx: i + 3 };
+    }
+    if (w0 === 'at' && w1 === 'least') {
+      return { op: 'gte', rhs: Number(w2.raw), rhsRaw: w2.raw, nextIdx: i + 3 };
+    }
+    if (w0 === 'at' && w1 === 'most') {
+      return { op: 'lte', rhs: Number(w2.raw), rhsRaw: w2.raw, nextIdx: i + 3 };
+    }
+    if (w0 === 'equal' && w1 === 'to') {
+      return { op: 'eq', rhs: Number(w2.raw), rhsRaw: w2.raw, nextIdx: i + 3 };
+    }
+    // Arabic comparatives: `أكبر من N`, `أصغر من N`
+    const bare0 = stripDiacritics(words[i].raw).replace(/[أإآ]/g, 'ا');
+    const bare1 = stripDiacritics(words[i + 1].raw);
+    if (bare0 === 'اكبر' && bare1 === 'من') {
+      return { op: 'gt', rhs: Number(w2.raw), rhsRaw: w2.raw, nextIdx: i + 3 };
+    }
+    if (bare0 === 'اصغر' && bare1 === 'من') {
+      return { op: 'lt', rhs: Number(w2.raw), rhsRaw: w2.raw, nextIdx: i + 3 };
+    }
+  }
+
+  // Single-word comparative prepositions: `above N`, `over N`, `below N`, `under N`
+  if (i + 1 < words.length && words[i + 1].kind === 'NUMBER') {
+    if (w0 === 'above' || w0 === 'over' || w0 === 'exceeding') {
+      return { op: 'gt', rhs: Number(words[i + 1].raw), rhsRaw: words[i + 1].raw, nextIdx: i + 2 };
+    }
+    if (w0 === 'below' || w0 === 'under') {
+      return { op: 'lt', rhs: Number(words[i + 1].raw), rhsRaw: words[i + 1].raw, nextIdx: i + 2 };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Parses quantified rules with comparative restrictors:
+ *   `Every prime greater than 2 is odd.`
+ *   `Each integer greater than 10 is large.`
+ *   `Any number less than 0 is negative.`
+ *   `All scores at least 90 are passing.`
+ * Note: Plain non-comparative rules (`All metals conduct electricity`) continue to flow
+ * seamlessly through the unified rule compiler as well unless they carry a comparative restrictor.
+ */
+function parseComparativeUniversalRuleIR(
+  tokens: readonly IRLexToken[],
+  rawText: string,
+  language: IRLanguage
+): IRRuleNode | null {
+  const words = tokens.filter((t) => t.kind === 'WORD' || t.kind === 'NUMBER');
+  if (words.length < 6) return null;
+  if (!UNIVERSAL_QUANTIFIERS.has(words[0].lower)) return null;
+
+  let idx = 1;
+  if (idx < words.length && ARTICLES.has(words[idx].lower)) idx++;
+  if (idx >= words.length || words[idx].kind !== 'WORD') return null;
+
+  const headTok = words[idx];
+  idx++;
+
+  // Require a comparative restrictor so plain rules stay on the existing bilingual pipeline while
+  // any comparative quantified rule compiles compositionally into IRRuleNode!
+  const comp = parseComparativeRestrictor(words, idx);
+  if (!comp) return null;
+  idx = comp.nextIdx;
+
+  if (idx >= words.length) return null;
+
+  // Expect copula (`is`/`are`) + optional negation + optional article + predicate
+  if (!COPULAS.has(words[idx].lower)) return null;
+  idx++;
+
+  let polarity: 'POSITIVE' | 'NEGATIVE' = 'POSITIVE';
+  if (idx < words.length && NEGATIONS.has(words[idx].lower)) {
+    polarity = 'NEGATIVE';
+    idx++;
+  }
+  let isNounType = false;
+  if (idx < words.length && ARTICLES.has(words[idx].lower)) {
+    isNounType = true;
+    idx++;
+  }
+  if (idx >= words.length || words[idx].kind !== 'WORD') return null;
+  const predTok = words[idx];
+
+  const varX: IRTerm = { kind: 'VAR', name: '?x' };
+  const headKey = normalizeTypeKey(headTok.raw);
+  const premises: IRAtom[] = [
+    {
+      kind: 'IS_A',
+      subject: varX,
+      typeKey: headKey,
+      typeDisplay: headTok.raw,
+      polarity: 'POSITIVE',
+    },
+    {
+      kind: 'COMP',
+      op: comp.op,
+      lhs: varX,
+      rhs: comp.rhs,
+      rhsRaw: comp.rhsRaw,
+      polarity: 'POSITIVE',
+    },
+  ];
+
+  const conclusion: IRAtom = isNounType
+    ? {
+        kind: 'IS_A',
+        subject: varX,
+        typeKey: normalizeTypeKey(predTok.raw),
+        typeDisplay: predTok.raw,
+        polarity,
+      }
+    : {
+        kind: 'PRED',
+        predKey: predTok.lower,
+        predDisplay: predTok.raw,
+        args: [varX],
+        polarity,
+        arabicRoot: null,
+        grounded: true,
+      };
+
+  return {
+    kind: 'RULE',
+    forallVars: ['?x'],
+    premises,
+    conclusion,
+    rawText,
+    language,
+  };
+}
+
+/**
+ * Parses grounded assertions with comparative restrictors:
+ *   `17 is a prime greater than 2.`
+ *   `25 is an integer greater than 10.`
+ *   `17 is odd.`
+ */
+function parseComparativeFactIR(
+  tokens: readonly IRLexToken[],
+  rawText: string,
+  language: IRLanguage
+): IRFactNode | null {
+  const words = tokens.filter((t) => t.kind === 'WORD' || t.kind === 'NUMBER');
+  if (words.length < 5) return null;
+  // Must not be a question or quantified rule
+  if (tokens.some((t) => t.raw === '?' || t.raw === '؟')) return null;
+  if (UNIVERSAL_QUANTIFIERS.has(words[0].lower)) return null;
+
+  let idx = 0;
+  if (ARTICLES.has(words[idx].lower)) idx++;
+  if (idx >= words.length) return null;
+  const subjTok = words[idx];
+  idx++;
+
+  if (idx >= words.length || !COPULAS.has(words[idx].lower)) return null;
+  idx++;
+
+  let polarity: 'POSITIVE' | 'NEGATIVE' = 'POSITIVE';
+  if (idx < words.length && NEGATIONS.has(words[idx].lower)) {
+    polarity = 'NEGATIVE';
+    idx++;
+  }
+  if (idx < words.length && ARTICLES.has(words[idx].lower)) idx++;
+  if (idx >= words.length || words[idx].kind !== 'WORD') return null;
+
+  const typeTok = words[idx];
+  idx++;
+
+  const comp = parseComparativeRestrictor(words, idx);
+  if (!comp) return null;
+
+  const subjTerm = makeConstTerm(subjTok.raw);
+  const atoms: IRAtom[] = [
+    {
+      kind: 'IS_A',
+      subject: subjTerm,
+      typeKey: normalizeTypeKey(typeTok.raw),
+      typeDisplay: typeTok.raw,
+      polarity,
+    },
+    {
+      kind: 'COMP',
+      op: comp.op,
+      lhs: subjTerm,
+      rhs: comp.rhs,
+      rhsRaw: comp.rhsRaw,
+      polarity: 'POSITIVE',
+    },
+  ];
+
+  return {
+    kind: 'FACT',
+    atoms,
+    provenance: 'USER_ASSERTION',
+    rawText,
+    language,
+    anaphora: [],
+  };
+}
+
+// ============================================================================
+// 4. COMPOSITIONAL QUERY PARSER (ENGLISH COPULA + ARABIC VERBAL HORN QUERIES)
+// ============================================================================
+
+function resolveArabicVerbRootFromLexicon(
+  surface: string,
+  corpus: LexiconCorpus
+): string | null {
+  const idx = getOrBuildLexiconIndex(corpus);
+  const skel = normalizeSkeleton(surface);
+  const verbHits = idx.morphIndex.verbMap.get(skel);
+  if (verbHits && verbHits.length > 0) {
+    return verbHits[0].root;
+  }
+  const derived = deriveTriliteralRootFromArabicSurface(surface, corpus);
+  if (
+    derived.method !== 'UNGROUNDED' &&
+    derived.root.includes('-') &&
+    corpus.roots.some((r) => r.root === derived.root)
+  ) {
+    return derived.root;
+  }
+  return null;
+}
+
+function parseQueryIR(
+  tokens: readonly IRLexToken[],
+  rawText: string,
+  language: IRLanguage,
+  corpus: LexiconCorpus,
+  discourseEntities: readonly DiscourseEntityCandidate[]
+): IRQueryNode | null {
+  const words = tokens.filter((t) => t.kind === 'WORD' || t.kind === 'NUMBER');
+  if (words.length < 3) return null;
+
+  const anaphora = resolveAnaphoraInWindow(
+    words.map((w) => w.raw),
+    discourseEntities
+  );
+
+  // A. English Copula Unary / Type Query: `Is 17 odd?`, `Is 25 large?`, `Is 17 a prime?`
+  if (COPULAS.has(words[0].lower)) {
+    let idx = 1;
+    if (idx < words.length && ARTICLES.has(words[idx].lower)) idx++;
+    if (idx >= words.length) return null;
+    const subjTok = words[idx];
+    idx++;
+
+    let isType = false;
+    if (idx < words.length && ARTICLES.has(words[idx].lower)) {
+      isType = true;
+      idx++;
+    }
+    if (idx === words.length - 1 && words[idx].kind === 'WORD') {
+      const predTok = words[idx];
+      const subjTerm = makeConstTerm(subjTok.raw);
+      const goal: IRAtom = isType
+        ? {
+            kind: 'IS_A',
+            subject: subjTerm,
+            typeKey: normalizeTypeKey(predTok.raw),
+            typeDisplay: predTok.raw,
+            polarity: 'POSITIVE',
+          }
+        : {
+            kind: 'PRED',
+            predKey: predTok.lower,
+            predDisplay: predTok.raw,
+            args: [subjTerm],
+            polarity: 'POSITIVE',
+            arabicRoot: null,
+            grounded: true,
+          };
+      return {
+        kind: 'QUERY',
+        queryKind: 'YES_NO',
+        isCopula: true,
+        goal,
+        rawText,
+        language,
+        anaphora,
+      };
+    }
+  }
+
+  // B. Arabic Yes/No Verbal Query: `هل <Verb> <Subject> [<Object>]؟`
+  const bare0 = stripDiacritics(words[0].raw);
+  if (bare0 === 'هل' && (words.length === 3 || words.length === 4)) {
+    const verbTok = words[1];
+    const subjTok = words[2];
+    const objTok = words[3];
+    const verbRoot = resolveArabicVerbRootFromLexicon(verbTok.raw, corpus);
+    if (verbRoot) {
+      const args: IRTerm[] = objTok
+        ? [makeConstTerm(subjTok.raw), makeConstTerm(objTok.raw)]
+        : [makeConstTerm(subjTok.raw)];
+      return {
+        kind: 'QUERY',
+        goal: {
+          kind: 'PRED',
+          predKey: verbRoot,
+          predDisplay: verbTok.raw,
+          args,
+          polarity: 'POSITIVE',
+          arabicRoot: verbRoot,
+          grounded: true,
+        },
+        rawText,
+        language: 'ar',
+        anaphora,
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Main compositional IR normalizer entry point.
+ * Returns `null` when an input is outside the compositional IR fragments so the
+ * remaining core Arabic syntactic verifier / situation calculus can process it cleanly.
+ */
+export function normalizeToMizanIR(
+  rawInput: string,
+  corpus: LexiconCorpus,
+  discourseEntities: readonly DiscourseEntityCandidate[] = [],
+  learnedLexicon: readonly LearnedLexicalEntry[] = [],
+  learnedSkills: readonly LearnedLambdaSkill[] = []
+): MizanIR | null {
+  const trimmed = normalizeArabicIndicDigitsForIR(rawInput.trim());
+  if (!trimmed) return null;
+  if (trimmed.toLowerCase() === '/sleep') {
+    return {
+      kind: 'SLEEP_COMPRESS',
+      rawText: trimmed,
+      language: 'en',
+    };
+  }
+  if (trimmed.startsWith('/')) return null;
+
+  const language = toIRLanguage(trimmed);
+  const tokens = tokenizeForIR(trimmed);
+  if (tokens.length === 0) return null;
+
+  // 1. Multi-clause quantitative word problems (before arithmetic so "60 km/h" isn't split)
+  const wordProb = extractWordProblemIR(tokens, trimmed, language, discourseEntities);
+  if (wordProb) return wordProb;
+
+  // 1A. Compositional verbal algebra word problems without '=' signs (EN & AR)
+  const verbalAlgIR = extractVerbalAlgebraIR(tokens, trimmed, language);
+  if (verbalAlgIR) return verbalAlgIR;
+
+  // Multi-sentence paragraph guard: never swallow a multi-sentence discourse paragraph
+  // (e.g. "Birds normally fly. Penguins are birds that do not fly. Pingu is a penguin. Does Pingu fly?")
+  // into a single-sentence IR/CCG/Lambda parse — yield to sequential paragraph execution!
+  const isMultiSentence = hasMultipleSentences(trimmed);
+
+  // 1A-LAMBDA. Phase 1 & 2 Compositional Lambda-Logic Programs, Counting/Sequence Pipelines,
+  //            Number Theory, User-Defined Skills, and DreamCoder Wake-Sleep Templates
+  if (!isMultiSentence) {
+    const lambdaIntent = parseNaturalToLambdaIR(trimmed, language, learnedSkills);
+    if (lambdaIntent) {
+      if (lambdaIntent.kind === 'SLEEP_COMPRESS') {
+        return {
+          kind: 'SLEEP_COMPRESS',
+          rawText: trimmed,
+          language,
+        };
+      }
+      if (lambdaIntent.kind === 'SKILL_LIST') {
+        return {
+          kind: 'SKILL_LIST',
+          rawText: trimmed,
+          language,
+        };
+      }
+      if (lambdaIntent.kind === 'SKILL_DEF') {
+        return {
+          kind: 'SKILL_DEF',
+          name: lambdaIntent.name,
+          params: lambdaIntent.params,
+          bodyProgram: lambdaIntent.bodyProgram,
+          rawText: trimmed,
+          language,
+        };
+      }
+      return {
+        kind: 'LAMBDA_PROGRAM',
+        programText: lambdaIntent.programText,
+        matchedTemplateId: lambdaIntent.matchedTemplateId,
+        rawText: trimmed,
+        language,
+      };
+    }
+  }
+
+  // 1B. Exact symbolic algebraic equations (single-var, N×N linear systems, stateful constraints)
+  const eqIR = extractEquationIR(tokens, trimmed, language);
+  if (eqIR) return eqIR;
+
+  if (isMultiSentence) return null;
+
+  // 1C. Standalone algebraic variable query ("What is x?", "Find x", "ما قيمة x؟")
+  const algVarQueryIR = extractAlgebraVarQueryIR(tokens, trimmed, language);
+  if (algVarQueryIR) return algVarQueryIR;
+
+  // 1D. Cross-Entity Comparative / Superlative Queries & Unit-Aware Scientific Formula Composition (EN & AR)
+  const sciComputeIR = parseScientificComputeQueryIR(trimmed, language);
+  if (sciComputeIR) return sciComputeIR;
+
+  const entCompareIR = parseEntityCompareQueryIR(trimmed, language);
+  if (entCompareIR) return entCompareIR;
+
+  // 2A. Combinatorial Multi-Variable Relational (Conjunctive/Disjunctive), Formula Laws, Attribute-Threshold, Numeric Attribute Facts & Defeasible Rules
+  const combRuleIR = parseCombinatorialRuleOrRelationIR(trimmed, language, 'RULES_AND_ATTR');
+  if (combRuleIR) return combRuleIR;
+
+  // 2B. Formal exact arithmetic expressions (independent of natural wrapper phrasing)
+  const mathIR = extractMathIR(tokens, trimmed, language);
+  if (mathIR) return mathIR;
+
+  // 3. Universal quantifier rules with comparative restrictors
+  const ruleIR = parseComparativeUniversalRuleIR(tokens, trimmed, language);
+  if (ruleIR) return ruleIR;
+
+  // 4. Grounded assertions with comparative restrictors
+  const factIR = parseComparativeFactIR(tokens, trimmed, language);
+  if (factIR) return factIR;
+
+  // 5. Queries (copula unary/type queries and Arabic verbal Horn queries)
+  const queryIR = parseQueryIR(tokens, trimmed, language, corpus, discourseEntities);
+  if (queryIR) return queryIR;
+
+  // 5B. Attribute-Threshold Queries & English 2-Place Relational Facts/Queries
+  const combRelQueryIR = parseCombinatorialRuleOrRelationIR(
+    trimmed,
+    language,
+    'ATTR_AND_REL_QUERIES'
+  );
+  if (combRelQueryIR) return combRelQueryIR;
+
+  // 6. Morphology-Driven Lexicalized CCG/ACCG Compositional Parser
+  //    (defeasible defaults, taxonomy+exception relative clauses, numeric attributes, WHY/action queries)
+  const ccgIR = parseCompositionalCCGToIR(trimmed, corpus, learnedLexicon);
+  if (ccgIR) return ccgIR;
+
+  // 7. Combinatorial Relational Fallback (Arabic relational queries/facts & singular negated action facts)
+  const combFallbackIR = parseCombinatorialRuleOrRelationIR(
+    trimmed,
+    language,
+    'RELATIONS_FALLBACK'
+  );
+  if (combFallbackIR) return combFallbackIR;
+
+  return null;
+}

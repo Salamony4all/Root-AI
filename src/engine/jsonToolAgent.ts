@@ -1826,7 +1826,7 @@ export async function runJsonAgentPipeline(
 
     if (call.function.name === 'math_eval') {
       const expression = String(args.expression);
-      const useExact = /[!^]/.test(expression);
+      const useExact = /[!^]/.test(expression) || /\b\d{10,}\b/.test(expression);
       if (useExact) {
         const exact = await runExactMathSolver(expression);
         const outObj = exact.ok

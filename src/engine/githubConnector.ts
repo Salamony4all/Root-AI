@@ -7,6 +7,8 @@
  * connector context in DiscourseState, and generates reactive follow-up executions.
  */
 
+import { mizanApiFetch } from './apiSession';
+
 export interface GithubRepoSummary {
   name: string;
   fullName: string;
@@ -314,7 +316,7 @@ export function buildReactiveGithubActions(
  */
 export async function fetchGithubConnect(target: string): Promise<GithubConnectApiResponse> {
   try {
-    const res = await fetch('/api/github/connect', {
+    const res = await mizanApiFetch('/api/github/connect', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ target: target.trim() }),
@@ -338,7 +340,7 @@ export async function fetchGithubRepoFile(params: {
   ref?: string;
 }): Promise<GithubFileApiResponse> {
   try {
-    const res = await fetch('/api/github/fetch-file', {
+    const res = await mizanApiFetch('/api/github/fetch-file', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),

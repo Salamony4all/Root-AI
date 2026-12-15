@@ -19,6 +19,11 @@ export type WordOrder =
 
 export type ClauseType = 'VERBAL' | 'IS_A' | 'IN' | 'NEGATED' | 'KANA' | 'INNA' | 'PHRASE';
 export type ClausePolarity = 'POSITIVE' | 'NEGATIVE';
+export type HaltCategory =
+  | 'UNGRAMMATICAL'
+  | 'UNSUPPORTED_CONSTRUCTION'
+  | 'OOV_LEXICON'
+  | 'AMBIGUOUS_TIE';
 
 export const BASE_ORDER_COST: Record<WordOrder, number> = {
   VSO: 1,
@@ -70,6 +75,8 @@ export interface VerificationResult {
   polarity: ClausePolarity;
   status: 'VERIFIED' | 'HALT';
   haltReason: string | null;
+  /** Additive fine-grained diagnostic taxonomy when status === 'HALT' */
+  haltCategory?: HaltCategory;
   /** True when >= 2 valid parses tied at exact minimum Tropical cost (e.g. Maqṣūr identical-gender tie) */
   ambiguityTie?: boolean;
   /** All distinct tied readings when ambiguityTie === true */
@@ -135,6 +142,31 @@ function evaluateVerbalGuards(
   if (object.case !== 'Acc') {
     violations.push(
       `Object case violation: "${object.surface}" has case "${object.case}", expected "Acc"`
+    );
+  }
+
+  const bareNeg = negationParticle ? stripDiacritics(negationParticle) : '';
+  if (bareNeg === 'لم') {
+    if (verb.mood && verb.mood !== 'jussive') {
+      violations.push(
+        `Jussive mood violation: "${negationParticle}" requires a jussive verb (مجزوم), got "${verb.surface}" (${verb.mood})`
+      );
+    }
+  } else if (bareNeg === 'لن') {
+    if (verb.mood && verb.mood !== 'subjunctive') {
+      violations.push(
+        `Subjunctive mood violation: "${negationParticle}" requires a subjunctive verb (منصوب), got "${verb.surface}" (${verb.mood})`
+      );
+    }
+  } else if (bareNeg === 'ما') {
+    if (verb.mood && verb.mood !== 'past') {
+      violations.push(
+        `Past negation violation: "${negationParticle}" requires a past-tense verb (ماضٍ), got "${verb.surface}" (${verb.mood})`
+      );
+    }
+  } else if (verb.mood === 'jussive' || verb.mood === 'subjunctive') {
+    violations.push(
+      `Unlicensed verb mood violation: "${verb.surface}" (${verb.mood}) requires a governing particle (لَمْ / لَنْ)`
     );
   }
 
@@ -216,6 +248,32 @@ function evaluateNominalIsAGuards(
       target.nonHumanPluralRuleApplied
         ? `Non-human plural number violation: [-human] plural "${subject.surface}" requires Feminine Singular (F/SG) predicate, got "${predicate.surface}" (${predicate.gender}/${predNum})`
         : `Nominal number mismatch: subject "${subject.surface}" is ${subject.number ?? 'SG'}, predicate "${predicate.surface}" is ${predNum}`
+    );
+  }
+  const subjectIsHuman =
+    subject.isHuman === true ||
+    subject.role === 'doer' ||
+    subject.role === 'proper_noun' ||
+    subject.pattern === 'فَاعِل';
+  const predIsBareMasdar =
+    !predicate.definite &&
+    (predicate.role === 'action' || predicate.role === 'result') &&
+    (predicate.pattern === 'فَعْل' || predicate.pattern === 'فَعَل');
+  if (subjectIsHuman && predIsBareMasdar) {
+    violations.push(
+      `Semantic predication violation: [+human] subject "${subject.surface}" cannot take bare Form I maṣdar "${predicate.surface}" as an IS_A predicate`
+    );
+  }
+  const subjDefinite = subject.definite || Boolean(subject.clitics?.enclitic);
+  const predDefinite = predicate.definite || Boolean(predicate.clitics?.enclitic);
+  if (subjDefinite && predDefinite) {
+    violations.push(
+      `Definiteness predication violation: two definite simple nouns ("${subject.surface}" + "${predicate.surface}") form an attributive Naʿt phrase, not an indefinite IS_A predicate`
+    );
+  }
+  if (!subjDefinite && predDefinite) {
+    violations.push(
+      `Mubtada definiteness violation: bare indefinite subject "${subject.surface}" cannot take definite predicate "${predicate.surface}" in an IS_A clause`
     );
   }
 
@@ -313,7 +371,8 @@ function rankAndFinalize(
   tokens: UnzippedToken[],
   parses: EvaluatedParse[],
   clauseType: ClauseType,
-  polarity: ClausePolarity
+  polarity: ClausePolarity,
+  hasNearMissDiagnostics = false
 ): VerificationResult {
   const surviving = parses.filter((p) => p.valid);
   const minCost = surviving.reduce((acc, p) => Math.min(acc, p.cost), Infinity);
@@ -335,12 +394,17 @@ function rankAndFinalize(
   });
 
   if (surviving.length === 0) {
+    const haltCategory: HaltCategory =
+      parses.length > 0 || hasNearMissDiagnostics
+        ? 'UNGRAMMATICAL'
+        : 'UNSUPPORTED_CONSTRUCTION';
     return {
       sentence: normalized,
       tokens,
       clauseType,
       polarity,
       status: 'HALT',
+      haltCategory,
       haltReason: `All ${parses.length} Cartesian parse hypotheses violated one or more hard syntactic constraints (min cost = ∞).`,
       evaluatedCount: parses.length,
       survivingCount: 0,
@@ -411,6 +475,7 @@ function rankAndFinalize(
             clauseType,
             polarity,
             status: 'HALT',
+            haltCategory: 'AMBIGUOUS_TIE',
             ambiguityTie: true,
             tiedReadings: uniqueTies,
             haltReason: `AMBIGUOUS_TIE: ${uniqueTies.length} distinct readings tied at minimum Tropical cost ${minCost} (${uniqueTies.map((t) => t.label).join(' vs ')}); Mīzān refuses to guess.`,
@@ -467,6 +532,7 @@ export function verifySentence(sentence: string, corpus: LexiconCorpus): Verific
       clauseType: 'VERBAL',
       polarity: 'POSITIVE',
       status: 'HALT',
+      haltCategory: 'UNSUPPORTED_CONSTRUCTION',
       haltReason:
         'Empty input: enter a Classical Arabic verbal, nominal (IS-A), prepositional (فِي), or negated (لَمْ/لَا) clause.',
       evaluatedCount: 0,
@@ -484,6 +550,7 @@ export function verifySentence(sentence: string, corpus: LexiconCorpus): Verific
       clauseType: 'VERBAL',
       polarity: 'POSITIVE',
       status: 'HALT',
+      haltCategory: 'UNSUPPORTED_CONSTRUCTION',
       haltReason: `Arity violation: Arabic clause or phrase verification requires at least 2 tokens; received ${tokens.length}.`,
       evaluatedCount: 0,
       survivingCount: 0,
@@ -502,6 +569,7 @@ export function verifySentence(sentence: string, corpus: LexiconCorpus): Verific
       clauseType: 'VERBAL',
       polarity: 'POSITIVE',
       status: 'HALT',
+      haltCategory: 'OOV_LEXICON',
       haltReason: `Lexical OOV halt: token ${names} produced 0 morphological candidates in the active corpus.`,
       evaluatedCount: 0,
       survivingCount: 0,
@@ -589,7 +657,8 @@ export function verifySentence(sentence: string, corpus: LexiconCorpus): Verific
       tokens,
       mapped,
       defaultClauseType,
-      defaultPolarity
+      defaultPolarity,
+      pg.diagnostics.length > 0
     );
 
     if (finalized.status === 'HALT' && pg.diagnostics.length > 0 && mapped.length === 0) {
@@ -601,15 +670,146 @@ export function verifySentence(sentence: string, corpus: LexiconCorpus): Verific
     return finalized;
   };
 
-  // Detect Sprint 3 operators (Kāna / Inna), multi-token clauses (>4), or clitic-attached objects/prepositions
-  const startsWithOperator = tokens[0].candidates.some((c) => c.pos === 'OP');
+  // Clause Coordination (العطف بين الجمل: ثم / و) with optional pro-drop shared subject
+  const conjIdx = tokens.findIndex(
+    (t, idx) =>
+      idx >= 2 &&
+      idx < tokens.length - 1 &&
+      t.candidates.some((c) => c.pos === 'OP' && c.operatorFamily === 'CONJ')
+  );
+  if (conjIdx !== -1) {
+    const leftSurface = tokens
+      .slice(0, conjIdx)
+      .map((t) => t.surface)
+      .join(' ');
+    const rightTokens = tokens.slice(conjIdx + 1);
+    const leftRes = verifySentence(leftSurface, corpus);
+    if (leftRes.status !== 'VERIFIED' || !leftRes.winner) {
+      return {
+        ...leftRes,
+        sentence: normalized,
+        tokens,
+      };
+    }
+
+    const leftSubj = leftRes.winner.subject;
+    if (rightTokens.length === 1) {
+      const verbTarget = resolveVerbAgreementGender(leftSubj);
+      const expectedNum = verbTarget.nonHumanPluralRuleApplied
+        ? 'SG'
+        : leftSubj.number ?? 'SG';
+      const validRightVerbs = rightTokens[0].candidates.filter((c) => {
+        if (c.pos !== 'V') return false;
+        if (c.mood === 'jussive' || c.mood === 'subjunctive') return false;
+        if (c.gender !== verbTarget.expectedGender) return false;
+        if (c.number && c.number !== expectedNum) return false;
+        return true;
+      });
+      if (validRightVerbs.length > 0) {
+        return {
+          ...leftRes,
+          sentence: normalized,
+          tokens,
+          evaluatedCount: leftRes.evaluatedCount + rightTokens[0].candidates.length,
+        };
+      }
+      return {
+        sentence: normalized,
+        tokens,
+        clauseType: leftRes.clauseType,
+        polarity: leftRes.polarity,
+        status: 'HALT',
+        haltCategory: 'UNGRAMMATICAL',
+        haltReason: `Coordinated pro-drop verb agreement violation: "${rightTokens[0].surface}" does not agree with shared subject "${leftSubj.surface}" (${verbTarget.expectedGender}/${expectedNum}).`,
+        evaluatedCount: leftRes.evaluatedCount + rightTokens[0].candidates.length,
+        survivingCount: 0,
+        minCost: Infinity,
+        parses: leftRes.parses,
+        winner: null,
+      };
+    }
+
+    const rightSurface = rightTokens.map((t) => t.surface).join(' ');
+    const rightRes = verifySentence(rightSurface, corpus);
+    if (rightRes.status === 'VERIFIED' && rightRes.winner) {
+      return {
+        ...leftRes,
+        sentence: normalized,
+        tokens,
+        evaluatedCount: leftRes.evaluatedCount + rightRes.evaluatedCount,
+      };
+    }
+
+    // Pro-drop multi-token second clause (e.g. ثُمَّ قَرَأَ الْكِتَابَ / ثُمَّ ذَهَبَ إِلَى الْمَدْرَسَةِ)
+    if (rightTokens[0].candidates.some((c) => c.pos === 'V')) {
+      const proDropSurface = [
+        rightTokens[0].surface,
+        leftSubj.surface,
+        ...rightTokens.slice(1).map((t) => t.surface),
+      ].join(' ');
+      const proDropRes = verifySentence(proDropSurface, corpus);
+      if (proDropRes.status === 'VERIFIED' && proDropRes.winner) {
+        return {
+          ...leftRes,
+          sentence: normalized,
+          tokens,
+          evaluatedCount:
+            leftRes.evaluatedCount + rightRes.evaluatedCount + proDropRes.evaluatedCount,
+        };
+      }
+      return {
+        sentence: normalized,
+        tokens,
+        clauseType: leftRes.clauseType,
+        polarity: leftRes.polarity,
+        status: 'HALT',
+        haltCategory:
+          proDropRes.haltCategory === 'UNGRAMMATICAL' || rightRes.haltCategory === 'UNGRAMMATICAL'
+            ? 'UNGRAMMATICAL'
+            : rightRes.haltCategory ?? 'UNGRAMMATICAL',
+        haltReason:
+          proDropRes.haltReason ??
+          rightRes.haltReason ??
+          `Coordinated clause "${rightSurface}" failed syntactic verification.`,
+        evaluatedCount:
+          leftRes.evaluatedCount + rightRes.evaluatedCount + proDropRes.evaluatedCount,
+        survivingCount: 0,
+        minCost: Infinity,
+        parses: [...leftRes.parses, ...proDropRes.parses],
+        winner: null,
+      };
+    }
+
+    return {
+      ...rightRes,
+      sentence: normalized,
+      tokens,
+    };
+  }
+
+  // Detect Sprint 3 operators (Kāna / Inna / Relative / Demonstrative), multi-token clauses (>4), or clitic-attached objects/prepositions
+  const startsWithOperator = tokens[0].candidates.some(
+    (c) => c.pos === 'OP' && (c.operatorFamily === 'KANA' || c.operatorFamily === 'INNA')
+  );
+  const hasRelativePronoun = tokens.some((t) =>
+    t.candidates.some((c) => c.pos === 'OP' && c.operatorFamily === 'REL')
+  );
+  const hasDemonstrative = tokens.some((t) =>
+    t.candidates.some((c) => c.pos === 'OP' && c.operatorFamily === 'DEM')
+  );
   const hasCliticObjectOrPrep = tokens.some((t) =>
     t.candidates.some(
       (c) => (c.pos === 'V' && Boolean(c.clitics?.enclitic)) || Boolean(c.clitics?.hasPrepositionProclitic)
     )
   );
 
-  if (startsWithOperator || hasCliticObjectOrPrep || tokens.length > 4) {
+  if (
+    startsWithOperator ||
+    hasRelativePronoun ||
+    hasDemonstrative ||
+    hasCliticObjectOrPrep ||
+    tokens.length > 4
+  ) {
     return finalizePhraseGrammar();
   }
 
@@ -621,9 +821,9 @@ export function verifySentence(sentence: string, corpus: LexiconCorpus): Verific
     const [t0, t1] = tokens;
     const t0IsVerbOnly = t0.candidates.every((c) => c.pos === 'V');
     const bothDefiniteNouns =
-      t0.candidates.some((c) => c.pos === 'N' && c.definite) &&
-      t1.candidates.some((c) => c.pos === 'N' && c.definite) &&
-      !t1.candidates.some((c) => c.pos === 'N' && !c.definite);
+      t0.candidates.some((c) => c.pos === 'N' && (c.definite || Boolean(c.clitics?.enclitic))) &&
+      t1.candidates.some((c) => c.pos === 'N' && (c.definite || Boolean(c.clitics?.enclitic))) &&
+      !t1.candidates.some((c) => c.pos === 'N' && !c.definite && !c.clitics?.enclitic);
 
     // Intransitive V + S (e.g. يَصِلُ الطَّالِبُ) or Definite + Definite Na't (الطَّالِبُ الْمُجْتَهِدُ)
     if (t0IsVerbOnly || bothDefiniteNouns) {

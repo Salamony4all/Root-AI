@@ -149,6 +149,8 @@ function resolveSharedTemplate(
     case 'present_active_3fs':
     case 'present_active_jussive_3ms':
     case 'present_active_jussive_3fs':
+    case 'present_active_subjunctive_3ms':
+    case 'present_active_subjunctive_3fs':
     case 'present_active_3md':
     case 'present_active_3mp':
     case 'imperative_2ms':
@@ -209,7 +211,7 @@ function inflectNominalStem(
   }
 
   if (num === 'DU') {
-    const base = g === 'F' ? `${clean}ت` : clean;
+    const base = g === 'F' ? (clean.endsWith('ة') ? `${clean.slice(0, -1)}ت` : `${clean}َت`) : clean;
     const ending = c === 'Nom' ? 'َانِ' : 'َيْنِ';
     return `${base}${ending}`;
   }
@@ -276,9 +278,13 @@ function attachCliticsToStem(
 
   // Enclitic pronoun
   if (enclitic) {
-    // Harmonize 3ms ـهُ -> ـهِ after kasra (e.g. بِكِتَابِهِ)
+    // Classical Arabic orthography: feminine ة opens to ت before attached enclitics (مَدْرَسَةِ + هُ -> مَدْرَسَتِهِ)
+    out = out.replace(/ة([\u064B-\u0652]*)$/, 'ت$1');
+    // Harmonize 3ms ـهُ -> ـهِ after kasra (e.g. بِكِتَابِهِ / مَدْرَسَتِهِ)
     if (enclitic === 'هُ' && out.endsWith('ِ')) {
       out = `${out}هِ`;
+    } else if (enclitic === 'هُمْ' && out.endsWith('ِ')) {
+      out = `${out}هِمْ`;
     } else {
       out = `${out}${enclitic}`;
     }
@@ -326,7 +332,19 @@ export function fstGenerate(req: FstGenerateRequest): FstGenerateResult {
   }
 
   // Shared template substitution + phonological rewrites (iʿlāl / ibdāl / idghām / fakk / hamza)
-  const underlying = applyTemplate(template, radicals);
+  // Apply jussive (ْ) / subjunctive (َ) mood endings on non-defective present stems BEFORE
+  // phonological/hamza orthography rules so final-hamza jussives (e.g. يَقْرَأْ) keep their authentic seat!
+  let underlying = applyTemplate(template, radicals);
+  if (pos === 'V' && !traits.isDefective) {
+    if (req.slot === 'present_active_jussive_3ms' || req.slot === 'present_active_jussive_3fs') {
+      underlying = `${underlying.replace(/[\u064E-\u0650\u0652]$/, '')}\u0652`;
+    } else if (
+      req.slot === 'present_active_subjunctive_3ms' ||
+      req.slot === 'present_active_subjunctive_3fs'
+    ) {
+      underlying = `${underlying.replace(/[\u064E-\u0650\u0652]$/, '')}\u064E`;
+    }
+  }
   const rewritten = applyPhonologicalRewrites(underlying, radicals, {
     form: req.form,
     slot: isBrokenPlural ? 'broken_plural' : req.slot,
@@ -354,6 +372,19 @@ export function fstGenerate(req: FstGenerateRequest): FstGenerateResult {
       if (!traits.isDefective) {
         const trimmedV = fStem.replace(/[\u064E-\u0650]$/, '');
         inflectedStem = trimmedV.endsWith('\u0652') ? trimmedV : `${trimmedV}\u0652`;
+      } else {
+        inflectedStem = fStem;
+      }
+    } else if (req.slot === 'present_active_subjunctive_3ms') {
+      if (!traits.isDefective) {
+        const trimmedV = inflectedStem.replace(/[\u064E-\u0650\u0652]$/, '');
+        inflectedStem = `${trimmedV}\u064E`;
+      }
+    } else if (req.slot === 'present_active_subjunctive_3fs') {
+      const fStem = inflectedStem.startsWith('ي') ? `ت${inflectedStem.slice(1)}` : inflectedStem;
+      if (!traits.isDefective) {
+        const trimmedV = fStem.replace(/[\u064E-\u0650\u0652]$/, '');
+        inflectedStem = `${trimmedV}\u064E`;
       } else {
         inflectedStem = fStem;
       }

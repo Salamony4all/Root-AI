@@ -7,6 +7,8 @@ export type PhraseNodeKind =
   | 'NP_SIMPLE'
   | 'NP_IDAFAH'
   | 'NP_NAT'
+  | 'NP_DEM'
+  | 'NP_REL'
   | 'PP'
   | 'VP'
   | 'CLAUSE_VERBAL'
@@ -151,6 +153,30 @@ export function buildPhraseChart(tokens: UnzippedToken[]): {
   for (let i = 0; i < n; i++) {
     const tok = tokens[i];
     for (const c of tok.candidates) {
+      if (c.pos === 'OP' && c.operatorFamily === 'DEM') {
+        for (const demCase of ['Nom', 'Acc', 'Gen'] as GrammaticalCase[]) {
+          addNP(i, i + 1, {
+            kind: 'NP_SIMPLE',
+            surface: tok.surface,
+            startIdx: i,
+            endIdx: i + 1,
+            head: {
+              ...c,
+              pos: 'N',
+              case: demCase,
+              case_type: 'taqdiri',
+            },
+            gender: c.gender,
+            number: getNumber(c),
+            case: demCase,
+            definite: true,
+            hasTanwin: false,
+            ruleLabel: `Demonstrative NP (${tok.surface})`,
+            cost: 0,
+          });
+        }
+        continue;
+      }
       if (c.pos !== 'N') continue;
 
       if (c.clitics?.hasPrepositionProclitic) {
@@ -265,6 +291,47 @@ export function buildPhraseChart(tokens: UnzippedToken[]): {
         }
       }
 
+      // A2. Demonstrative + Definite NP -> NP_DEM (هَذَا الطَّالِبُ / هَذِهِ الْمَدْرَسَةُ / هَذَا الْكِتَابَ)
+      const demCands = firstTok.candidates.filter(
+        (c) => c.pos === 'OP' && c.operatorFamily === 'DEM'
+      );
+      if (demCands.length > 0) {
+        const rightNPs = npChart.get(spanKey(i + 1, j)) ?? [];
+        for (const dem of demCands) {
+          for (const right of rightNPs) {
+            if (!right.definite) continue;
+            const target = resolveNominalAgreementTarget(right);
+            const demNum = getNumber(dem);
+            if (dem.gender === target.expectedGender && demNum === target.expectedNumber) {
+              addNP(i, j, {
+                kind: 'NP_DEM',
+                surface: joinSurfaces(tokens, i, j),
+                startIdx: i,
+                endIdx: j,
+                head: {
+                  ...right.head,
+                  surface: joinSurfaces(tokens, i, j),
+                },
+                gender: right.gender,
+                number: right.number,
+                case: right.case,
+                definite: true,
+                hasTanwin: false,
+                ...(right.isBrokenPlural ? { isBrokenPlural: true } : {}),
+                ...(typeof right.isHuman === 'boolean' ? { isHuman: right.isHuman } : {}),
+                ruleLabel: `Demonstrative NP (${dem.surface} + ${right.surface})`,
+                cost: right.cost,
+                children: [right],
+              });
+            } else {
+              rejectedNotes.push(
+                `Demonstrative agreement mismatch: "${dem.surface}" (${dem.gender}/${demNum}) vs "${right.surface}" (${target.expectedGender}/${target.expectedNumber}).`
+              );
+            }
+          }
+        }
+      }
+
       // B. Binary NP composition: Iḍāfah (الإضافة) and Naʿt (النعت)
       for (let k = i + 1; k < j; k++) {
         const leftNPs = npChart.get(spanKey(i, k)) ?? [];
@@ -333,11 +400,36 @@ export function buildPhraseChart(tokens: UnzippedToken[]): {
                 // while preserving Badal apposition (e.g. الطَّالِبُ مُوسَى).
                 const bothProper =
                   left.head.role === 'proper_noun' && right.head.role === 'proper_noun';
+                const leftBare = left.head.surface.replace(/[\u064B-\u0652\u0670]/g, '').replace(/^ال/, '');
+                const rightBare = right.head.surface.replace(/[\u064B-\u0652\u0670]/g, '').replace(/^ال/, '');
+                const CONCRETE_HUMAN_ENTITY_NOUNS = new Set([
+                  'طالب', 'طالبة', 'طلاب', 'معلم', 'معلمة', 'معلمون', 'معلمين',
+                  'طبيب', 'طبيبة', 'ولد', 'بنت', 'طفل', 'رجل', 'مرأة', 'امرأة',
+                  'فلاح', 'مسافر', 'مدير', 'مهندس', 'موظف', 'صديق', 'عميل', 'ملك', 'إنسان', 'انسان',
+                ]);
+                const bothDistinctHumanEntities =
+                  leftBare !== rightBare &&
+                  CONCRETE_HUMAN_ENTITY_NOUNS.has(leftBare) &&
+                  CONCRETE_HUMAN_ENTITY_NOUNS.has(rightBare);
+                const isConcreteNonAdjTemplate =
+                  right.head.role === 'noun_template' &&
+                  (right.head.pattern === 'فِعَال' ||
+                    right.head.pattern === 'فُعَال' ||
+                    right.head.pattern === 'فَعَّال' ||
+                    right.head.pattern === 'مَفْعَل' ||
+                    right.head.pattern === 'مَفْعَلَة' ||
+                    right.head.pattern === 'فُعْل');
                 const invalidNatModifier =
                   bothProper ||
+                  bothDistinctHumanEntities ||
+                  right.head.operatorFamily === 'DEM' ||
+                  right.head.role === 'common_noun' ||
                   right.head.role === 'location' ||
                   right.head.role === 'action' ||
-                  right.head.pattern === 'فَعْل';
+                  right.head.role === 'result' ||
+                  right.head.role === 'masdar' ||
+                  right.head.pattern === 'فَعْل' ||
+                  isConcreteNonAdjTemplate;
                 if (!invalidNatModifier) {
                   addNP(i, j, {
                     kind: 'NP_NAT',
@@ -374,17 +466,182 @@ export function buildPhraseChart(tokens: UnzippedToken[]): {
           }
         }
       }
+      // C. Relative Clause NP (الاسم الموصول + الصلة): Antecedent NP(Def) + REL_PRON + Relative Clause -> NP_REL
+      for (let r = i + 1; r < j - 1; r++) {
+        const antNPs = npChart.get(spanKey(i, r)) ?? [];
+        const relCands = tokens[r].candidates.filter(
+          (c) => c.pos === 'OP' && c.operatorFamily === 'REL'
+        );
+        if (antNPs.length === 0 || relCands.length === 0) continue;
+
+        const relStart = r + 1;
+        const relSpanLen = j - relStart;
+        const innerPPs = ppChart.get(spanKey(relStart, j)) ?? [];
+        const innerVerbCands = tokens[relStart].candidates.filter((c) => c.pos === 'V');
+
+        for (const ant of antNPs) {
+          for (const rel of relCands) {
+            if (!ant.definite) {
+              rejectedNotes.push(
+                `Relative clause violation: antecedent "${ant.surface}" must be definite before "${rel.surface}".`
+              );
+              continue;
+            }
+            const relTarget = resolveNominalAgreementTarget(ant);
+            if (rel.gender !== relTarget.expectedGender || rel.number !== relTarget.expectedNumber) {
+              rejectedNotes.push(
+                `Relative pronoun agreement mismatch: "${ant.surface}" (${relTarget.expectedGender}/${relTarget.expectedNumber}) vs "${rel.surface}" (${rel.gender}/${rel.number}).`
+              );
+              continue;
+            }
+            if (rel.case !== 'None' && ant.case !== 'None' && rel.case !== ant.case) {
+              rejectedNotes.push(
+                `Dual relative pronoun case mismatch: "${ant.surface}" (${ant.case}) vs "${rel.surface}" (${rel.case}).`
+              );
+              continue;
+            }
+
+            const pushRelNP = (clauseCost: number, clauseRule: string, clauseChildren: PhraseNode[]) => {
+              addNP(i, j, {
+                kind: 'NP_REL',
+                surface: joinSurfaces(tokens, i, j),
+                startIdx: i,
+                endIdx: j,
+                head: {
+                  ...ant.head,
+                  surface: joinSurfaces(tokens, i, j),
+                },
+                gender: ant.gender,
+                number: ant.number,
+                case: ant.case,
+                definite: true,
+                hasTanwin: false,
+                ...(ant.isBrokenPlural ? { isBrokenPlural: true } : {}),
+                ...(typeof ant.isHuman === 'boolean' ? { isHuman: ant.isHuman } : {}),
+                ruleLabel: `Relative NP (${ant.surface} + ${rel.surface} + ${clauseRule})`,
+                cost: ant.cost + clauseCost,
+                children: [ant, ...clauseChildren],
+              });
+            };
+
+            // 1. Prepositional relative clause: الطالب الذي في المدرسة
+            for (const pp of innerPPs) {
+              pushRelNP(pp.cost, `PP(${pp.head.surface})`, [pp]);
+            }
+
+            // 2. Verbal relative clauses:
+            const antVerbTarget = resolveVerbAgreementGender(ant);
+            for (const v of innerVerbCands) {
+              const vNum = getNumber(v);
+              const enclitic = v.clitics?.enclitic ?? null;
+
+              // 2a. Resumptive object enclitic + overt nominative subject: الكتاب الذي قرأه الطالب
+              if (enclitic && relSpanLen >= 2) {
+                const subjNPs = npChart.get(spanKey(relStart + 1, j)) ?? [];
+                for (const subj of subjNPs) {
+                  const vViol = checkVerbSubjectAgreement(v, subj);
+                  if (vViol.length === 0) {
+                    pushRelNP(subj.cost, `V+ObjClitic+Subj`, [subj]);
+                  }
+                }
+                continue;
+              }
+
+              // Subject-gap relative verb must agree with antecedent
+              if (v.gender !== antVerbTarget.expectedGender) {
+                rejectedNotes.push(
+                  `Relative verb gender mismatch: antecedent "${ant.surface}" expects ${antVerbTarget.expectedGender}, got verb "${v.surface}" (${v.gender}).`
+                );
+                continue;
+              }
+              if (vNum !== 'SG' && vNum !== ant.number) {
+                rejectedNotes.push(
+                  `Relative verb number mismatch: antecedent "${ant.surface}" (${ant.number}) vs verb "${v.surface}" (${vNum}).`
+                );
+                continue;
+              }
+
+              if (relSpanLen === 1) {
+                // Intransitive V: الطالب الذي نجح
+                pushRelNP(0, `V(${v.surface})`, []);
+              } else {
+                // V + ObjNP(Acc): الطالب الذي كتب الدرس
+                const objNPs = npChart.get(spanKey(relStart + 1, j)) ?? [];
+                for (const obj of objNPs) {
+                  if (obj.case === 'Acc') {
+                    pushRelNP(obj.cost, `V+Obj(${obj.surface})`, [obj]);
+                  } else {
+                    rejectedNotes.push(
+                      `Relative clause object case violation: "${obj.surface}" is "${obj.case}", expected "Acc".`
+                    );
+                  }
+                }
+                // V + PP: الطالب الذي ذهب إلى المدرسة
+                const tailPPs = ppChart.get(spanKey(relStart + 1, j)) ?? [];
+                for (const pp of tailPPs) {
+                  pushRelNP(pp.cost, `V+PP(${pp.head.surface})`, [pp]);
+                }
+                // V + ObjNP(Acc) + PP: الطالب الذي كتب الدرس في المدرسة
+                for (let m = relStart + 2; m < j; m++) {
+                  const midObjs = npChart.get(spanKey(relStart + 1, m)) ?? [];
+                  const endPPs = ppChart.get(spanKey(m, j)) ?? [];
+                  for (const obj of midObjs) {
+                    if (obj.case !== 'Acc') continue;
+                    for (const pp of endPPs) {
+                      pushRelNP(obj.cost + pp.cost, `V+Obj+PP`, [obj, pp]);
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 
   return { npChart, ppChart, rejectedNotes };
 }
 
+const DITRANSITIVE_ROOTS = new Set([
+  'ع-ط-و', 'ع-ط-ي', 'م-ن-ح', 'و-ه-ب', 'ع-ل-م', 'س-أ-ل', 'ك-س-و', 'ل-ب-س',
+  'ج-ع-ل', 'ظ-ن-ن', 'ح-س-ب', 'ع-د-د', 'و-ج-د', 'ص-ي-ر', 'ط-ع-م', 'س-ق-ي',
+  'ر-ز-ق', 'ز-و-د', 'خ-ب-ر',
+]);
+
+function checkVerbMoodGuard(verb: CandidateTuple, negSurface?: string): string[] {
+  const bareNeg = negSurface ? negSurface.replace(/[\u064B-\u0652\u0670]/g, '').trim() : '';
+  const mood = verb.mood;
+  if (bareNeg === 'لم') {
+    if (mood && mood !== 'jussive') {
+      return [`Jussive negation "لَمْ" requires a jussive verb (مجزوم), got "${verb.surface}" (${mood}).`];
+    }
+    return [];
+  }
+  if (bareNeg === 'لن') {
+    if (mood && mood !== 'subjunctive') {
+      return [`Subjunctive negation "لَنْ" requires a subjunctive verb (منصوب), got "${verb.surface}" (${mood}).`];
+    }
+    return [];
+  }
+  if (bareNeg === 'ما') {
+    if (mood && mood !== 'past') {
+      return [`Past negation "مَا" requires a past-tense verb (ماضٍ), got "${verb.surface}" (${mood}).`];
+    }
+    return [];
+  }
+  if (mood === 'jussive' || mood === 'subjunctive') {
+    return [`Verb "${verb.surface}" (${mood}) requires a governing jussive/subjunctive particle (لَمْ / لَنْ).`];
+  }
+  return [];
+}
+
 function checkVerbSubjectAgreement(
   verb: CandidateTuple,
-  subjectNP: PhraseNode
+  subjectNP: PhraseNode,
+  negSurface?: string
 ): string[] {
-  const violations: string[] = [];
+  const violations: string[] = [...checkVerbMoodGuard(verb, negSurface)];
   const verbTarget = resolveVerbAgreementGender(subjectNP);
   if (verb.gender !== verbTarget.expectedGender) {
     violations.push(
@@ -685,7 +942,7 @@ export function parseWithPhraseGrammar(tokens: UnzippedToken[]): PhraseGrammarRe
         );
 
         for (const subj of subjNPs) {
-          const violations = checkVerbSubjectAgreement(verb, subj);
+          const violations = checkVerbSubjectAgreement(verb, subj, negSurface);
           const valid = violations.length === 0;
           parses.push({
             kind: 'VERBAL_CLITIC_OBJ',
@@ -728,7 +985,7 @@ export function parseWithPhraseGrammar(tokens: UnzippedToken[]): PhraseGrammarRe
             for (const np2 of secondNPs) {
               // VSO: subject = np1, object = np2
               const vsoViolations = [
-                ...checkVerbSubjectAgreement(verb, np1),
+                ...checkVerbSubjectAgreement(verb, np1, negSurface),
                 ...(np2.case !== 'Acc'
                   ? [`Object case violation: "${np2.surface}" is "${np2.case}", expected "Acc"`]
                   : []),
@@ -763,7 +1020,7 @@ export function parseWithPhraseGrammar(tokens: UnzippedToken[]): PhraseGrammarRe
 
               // VOS: object = np1, subject = np2
               const vosViolations = [
-                ...checkVerbSubjectAgreement(verb, np2),
+                ...checkVerbSubjectAgreement(verb, np2, negSurface),
                 ...(np1.case !== 'Acc'
                   ? [`Object case violation: "${np1.surface}" is "${np1.case}", expected "Acc"`]
                   : []),
@@ -802,7 +1059,7 @@ export function parseWithPhraseGrammar(tokens: UnzippedToken[]): PhraseGrammarRe
           const trailingPPs = ppChart.get(spanKey(s1, n)) ?? [];
           for (const subj of firstNPs) {
             for (const pp of trailingPPs) {
-              const violations = checkVerbSubjectAgreement(verb, subj);
+              const violations = checkVerbSubjectAgreement(verb, subj, negSurface);
               const valid = violations.length === 0;
               parses.push({
                 kind: 'VERBAL_INTRANS',
@@ -837,44 +1094,92 @@ export function parseWithPhraseGrammar(tokens: UnzippedToken[]): PhraseGrammarRe
           for (let s2 = s1 + 1; s2 < n; s2++) {
             const objNPs = npChart.get(spanKey(s1, s2)) ?? [];
             const endPPs = ppChart.get(spanKey(s2, n)) ?? [];
-            if (objNPs.length === 0 || endPPs.length === 0) continue;
+            if (objNPs.length > 0 && endPPs.length > 0) {
+              for (const subj of firstNPs) {
+                for (const obj of objNPs) {
+                  for (const pp of endPPs) {
+                    const violations = [
+                      ...checkVerbSubjectAgreement(verb, subj, negSurface),
+                      ...(obj.case !== 'Acc'
+                        ? [`Object case violation: "${obj.surface}" is "${obj.case}", expected "Acc"`]
+                        : []),
+                    ];
+                    const valid = violations.length === 0;
+                    parses.push({
+                      kind: 'VERBAL_VSO',
+                      polarity,
+                      ...(negSurface ? { negationParticle: negSurface } : {}),
+                      cost: valid ? 1 + subj.cost + obj.cost + pp.cost : Infinity,
+                      valid,
+                      verb,
+                      subject: subj.head,
+                      object: obj.head,
+                      violations,
+                      tree: {
+                        kind: hasLeadingNeg ? 'CLAUSE_NEGATED' : 'CLAUSE_VERBAL',
+                        surface: joinSurfaces(tokens, 0, n),
+                        startIdx: 0,
+                        endIdx: n,
+                        head: verb,
+                        gender: verb.gender,
+                        number: subj.number,
+                        case: 'None',
+                        definite: subj.definite,
+                        hasTanwin: false,
+                        ruleLabel: `Extended VSO + PP Clause (V + Subj + Obj + PP)`,
+                        cost: valid ? 1 : Infinity,
+                        children: [subj, obj, pp],
+                      },
+                    });
+                  }
+                }
+              }
+            }
 
-            for (const subj of firstNPs) {
-              for (const obj of objNPs) {
-                for (const pp of endPPs) {
-                  const violations = [
-                    ...checkVerbSubjectAgreement(verb, subj),
-                    ...(obj.case !== 'Acc'
-                      ? [`Object case violation: "${obj.surface}" is "${obj.case}", expected "Acc"`]
-                      : []),
-                  ];
-                  const valid = violations.length === 0;
-                  parses.push({
-                    kind: 'VERBAL_VSO',
-                    polarity,
-                    ...(negSurface ? { negationParticle: negSurface } : {}),
-                    cost: valid ? 1 + subj.cost + obj.cost + pp.cost : Infinity,
-                    valid,
-                    verb,
-                    subject: subj.head,
-                    object: obj.head,
-                    violations,
-                    tree: {
-                      kind: hasLeadingNeg ? 'CLAUSE_NEGATED' : 'CLAUSE_VERBAL',
-                      surface: joinSurfaces(tokens, 0, n),
-                      startIdx: 0,
-                      endIdx: n,
-                      head: verb,
-                      gender: verb.gender,
-                      number: subj.number,
-                      case: 'None',
-                      definite: subj.definite,
-                      hasTanwin: false,
-                      ruleLabel: `Extended VSO + PP Clause (V + Subj + Obj + PP)`,
-                      cost: valid ? 1 : Infinity,
-                      children: [subj, obj, pp],
-                    },
-                  });
+            // Case 4: Ditransitive Double-Accusative Clause (أفعال العطاء والظن والتصيير):
+            // V + SubjNP(Nom) + Obj1NP(Acc) + Obj2NP(Acc) (e.g. أَعْطَى الْمُعَلِّمُ الطَّالِبَ كِتَابًا)
+            if (DITRANSITIVE_ROOTS.has(verb.root) && objNPs.length > 0) {
+              const obj2NPs = npChart.get(spanKey(s2, n)) ?? [];
+              for (const subj of firstNPs) {
+                for (const obj1 of objNPs) {
+                  for (const obj2 of obj2NPs) {
+                    const violations = [
+                      ...checkVerbSubjectAgreement(verb, subj, negSurface),
+                      ...(obj1.case !== 'Acc'
+                        ? [`First object (مفعول به أول) case violation: "${obj1.surface}" is "${obj1.case}", expected "Acc"`]
+                        : []),
+                      ...(obj2.case !== 'Acc'
+                        ? [`Second object (مفعول به ثانٍ) case violation: "${obj2.surface}" is "${obj2.case}", expected "Acc"`]
+                        : []),
+                    ];
+                    const valid = violations.length === 0;
+                    parses.push({
+                      kind: 'VERBAL_VSO',
+                      polarity,
+                      ...(negSurface ? { negationParticle: negSurface } : {}),
+                      cost: valid ? 1 + subj.cost + obj1.cost + obj2.cost : Infinity,
+                      valid,
+                      verb,
+                      subject: subj.head,
+                      object: obj2.head,
+                      violations,
+                      tree: {
+                        kind: hasLeadingNeg ? 'CLAUSE_NEGATED' : 'CLAUSE_VERBAL',
+                        surface: joinSurfaces(tokens, 0, n),
+                        startIdx: 0,
+                        endIdx: n,
+                        head: verb,
+                        gender: verb.gender,
+                        number: subj.number,
+                        case: 'None',
+                        definite: subj.definite,
+                        hasTanwin: false,
+                        ruleLabel: `Ditransitive VSO2 Clause (V + Subj + Obj1(Acc) + Obj2(Acc))`,
+                        cost: valid ? 1 : Infinity,
+                        children: [subj, obj1, obj2],
+                      },
+                    });
+                  }
                 }
               }
             }
@@ -886,7 +1191,7 @@ export function parseWithPhraseGrammar(tokens: UnzippedToken[]): PhraseGrammarRe
       if (!enclitic && argStart < n) {
         const subjNPs = npChart.get(spanKey(argStart, n)) ?? [];
         for (const subj of subjNPs) {
-          const violations = checkVerbSubjectAgreement(verb, subj);
+          const violations = checkVerbSubjectAgreement(verb, subj, negSurface);
           const valid = violations.length === 0;
           const emptyObj = makeSyntheticCandidate(
             '∅',
@@ -926,6 +1231,53 @@ export function parseWithPhraseGrammar(tokens: UnzippedToken[]): PhraseGrammarRe
             },
           });
         }
+
+        // 3D. Pro-drop Intransitive V + PP (e.g. ذَهَبَ إِلَى مَدْرَسَتِهِ / دَخَلَ فِي الْبَيْتِ)
+        const directPPs = ppChart.get(spanKey(argStart, n)) ?? [];
+        if (directPPs.length > 0) {
+          const moodViolations = checkVerbMoodGuard(verb, negSurface);
+          const implicitSubj = makeSyntheticCandidate(
+            verb.gender === 'F' ? 'هِيَ' : 'هُوَ',
+            'PRON',
+            'PRO_DROP_SUBJ',
+            'N',
+            verb.gender,
+            'Nom',
+            true,
+            'implicit_subject',
+            'Implicit pro-drop subject pronoun (ضمير مستتر)',
+            getNumber(verb)
+          );
+          for (const pp of directPPs) {
+            const valid = moodViolations.length === 0;
+            parses.push({
+              kind: 'VERBAL_INTRANS',
+              polarity,
+              ...(negSurface ? { negationParticle: negSurface } : {}),
+              cost: valid ? 2 + pp.cost : Infinity,
+              valid,
+              verb,
+              subject: implicitSubj,
+              object: pp.children?.[0]?.head ?? pp.head,
+              violations: moodViolations,
+              tree: {
+                kind: hasLeadingNeg ? 'CLAUSE_NEGATED' : 'CLAUSE_VERBAL',
+                surface: joinSurfaces(tokens, 0, n),
+                startIdx: 0,
+                endIdx: n,
+                head: verb,
+                gender: verb.gender,
+                number: getNumber(verb),
+                case: 'None',
+                definite: true,
+                hasTanwin: false,
+                ruleLabel: `Pro-drop Verbal Clause (V + PP ${pp.head.surface})`,
+                cost: valid ? 2 : Infinity,
+                children: [pp],
+              },
+            });
+          }
+        }
       }
     }
   }
@@ -944,8 +1296,31 @@ export function parseWithPhraseGrammar(tokens: UnzippedToken[]): PhraseGrammarRe
         // Crucially, distinguish Definite + Indefinite (الطَّالِبُ مُجْتَهِدٌ -> IS_A) from
         // Definite + Definite (الطَّالِبُ الْمُجْتَهِدُ -> Na't phrase, handled in section 5!).
         for (const pred of predNPs) {
-          if (subj.definite && pred.definite && subj.kind === 'NP_SIMPLE' && pred.kind === 'NP_SIMPLE') {
+          const subjDef = subj.definite || Boolean(subj.head.clitics?.enclitic);
+          const predDef = pred.definite || Boolean(pred.head.clitics?.enclitic);
+          if (subjDef && predDef && subj.kind === 'NP_SIMPLE' && pred.kind === 'NP_SIMPLE') {
             // Two definite simple nouns with matching gender/number/case form an NP_NAT phrase, not an IS_A clause
+            continue;
+          }
+          if (!subjDef && predDef && subj.kind === 'NP_SIMPLE' && pred.kind === 'NP_SIMPLE') {
+            // Classical Arabic forbids a bare indefinite Mubtada with a definite Khabar
+            continue;
+          }
+          // In Classical Arabic nominal predication (مبتدأ وخبر), a [+human] subject
+          // (e.g. الطَّالِبُ / الطَّالِبُ الَّذِي كَتَبَ الدَّرْسَ) cannot take a bare Form I
+          // event/action/result maṣdar (فَعْل / فَعَل) as an IS_A identity predicate
+          // (e.g. "الطالبُ نَجْحٌ" / "الطالبُ نَجَحٌ"), separating verbs like نَجَحَ from maṣdar homographs.
+          const subjectIsHuman =
+            subj.isHuman === true ||
+            subj.head.role === 'doer' ||
+            subj.head.role === 'proper_noun' ||
+            subj.head.pattern === 'فَاعِل';
+          const predIsBareMasdar =
+            pred.kind === 'NP_SIMPLE' &&
+            !pred.definite &&
+            (pred.head.role === 'action' || pred.head.role === 'result') &&
+            (pred.head.pattern === 'فَعْل' || pred.head.pattern === 'فَعَل');
+          if (subjectIsHuman && predIsBareMasdar) {
             continue;
           }
           const violations: string[] = [];
@@ -1023,10 +1398,11 @@ export function parseWithPhraseGrammar(tokens: UnzippedToken[]): PhraseGrammarRe
             );
           }
           const valid = violations.length === 0;
+          const indefMubtadaPenalty = subj.definite || Boolean(subj.head.clitics?.enclitic) ? 0 : 1.2;
           parses.push({
             kind: 'PREP_CLAUSE',
             polarity: 'POSITIVE',
-            cost: valid ? 1 + subj.cost + pp.cost : Infinity,
+            cost: valid ? 1 + subj.cost + pp.cost + indefMubtadaPenalty : Infinity,
             valid,
             verb: pp.head,
             subject: subj.head,
@@ -1048,6 +1424,163 @@ export function parseWithPhraseGrammar(tokens: UnzippedToken[]): PhraseGrammarRe
               children: [subj, pp],
             },
           });
+        }
+
+        // Topic-Comment Verbal Predicate (مبتدأ + خبر جملة فعلية: e.g. الطَّالِبُ الَّذِي كَتَبَ الدَّرْسَ نَجَحَ)
+        const predVerbs = tokens[split].candidates.filter((c) => c.pos === 'V');
+        if (predVerbs.length > 0) {
+          const predSpanLen = n - split;
+          for (const pv of predVerbs) {
+            const subjViol = checkVerbSubjectAgreement(pv, subj);
+            if (predSpanLen === 1) {
+              const valid = subjViol.length === 0;
+              const emptyObj = makeSyntheticCandidate(
+                '∅',
+                'INTRANS',
+                'INTRANS',
+                'N',
+                subj.gender,
+                'None',
+                false,
+                'intransitive_none',
+                'Intransitive verb (no direct object)'
+              );
+              parses.push({
+                kind: 'VERBAL_INTRANS',
+                polarity: 'POSITIVE',
+                cost: valid ? 1 + subj.cost : Infinity,
+                valid,
+                verb: pv,
+                subject: subj.head,
+                object: emptyObj,
+                violations: subjViol,
+                tree: {
+                  kind: 'CLAUSE_VERBAL',
+                  surface: joinSurfaces(tokens, 0, n),
+                  startIdx: 0,
+                  endIdx: n,
+                  head: pv,
+                  gender: pv.gender,
+                  number: subj.number,
+                  case: 'None',
+                  definite: subj.definite,
+                  hasTanwin: false,
+                  ruleLabel: 'Topic-Comment Verbal Clause (Subj NP + Intransitive V)',
+                  cost: valid ? 1 : Infinity,
+                  children: [subj],
+                },
+              });
+            } else {
+              const predObjs = npChart.get(spanKey(split + 1, n)) ?? [];
+              for (const obj of predObjs) {
+                const violations = [
+                  ...subjViol,
+                  ...(obj.case !== 'Acc'
+                    ? [`Object case violation: "${obj.surface}" is "${obj.case}", expected "Acc"`]
+                    : []),
+                ];
+                const valid = violations.length === 0;
+                parses.push({
+                  kind: 'VERBAL_VSO',
+                  polarity: 'POSITIVE',
+                  cost: valid ? 1 + subj.cost + obj.cost : Infinity,
+                  valid,
+                  verb: pv,
+                  subject: subj.head,
+                  object: obj.head,
+                  violations,
+                  tree: {
+                    kind: 'CLAUSE_VERBAL',
+                    surface: joinSurfaces(tokens, 0, n),
+                    startIdx: 0,
+                    endIdx: n,
+                    head: pv,
+                    gender: pv.gender,
+                    number: subj.number,
+                    case: 'None',
+                    definite: subj.definite,
+                    hasTanwin: false,
+                    ruleLabel: 'Topic-Comment Verbal Clause (Subj NP + V + Obj NP)',
+                    cost: valid ? 1 : Infinity,
+                    children: [subj, obj],
+                  },
+                });
+              }
+
+              const predTrailingPPs = ppChart.get(spanKey(split + 1, n)) ?? [];
+              for (const pp of predTrailingPPs) {
+                const valid = subjViol.length === 0;
+                parses.push({
+                  kind: 'VERBAL_INTRANS',
+                  polarity: 'POSITIVE',
+                  cost: valid ? 1 + subj.cost + pp.cost : Infinity,
+                  valid,
+                  verb: pv,
+                  subject: subj.head,
+                  object: pp.children?.[0]?.head ?? pp.head,
+                  violations: subjViol,
+                  tree: {
+                    kind: 'CLAUSE_VERBAL',
+                    surface: joinSurfaces(tokens, 0, n),
+                    startIdx: 0,
+                    endIdx: n,
+                    head: pv,
+                    gender: pv.gender,
+                    number: subj.number,
+                    case: 'None',
+                    definite: subj.definite,
+                    hasTanwin: false,
+                    ruleLabel: `Topic-Comment Verbal + PP Clause (Subj NP + V + ${pp.head.surface} PP)`,
+                    cost: valid ? 1 : Infinity,
+                    children: [subj, pp],
+                  },
+                });
+              }
+
+              // Topic-Comment V + ObjNP + PP (e.g. الطَّالِبُ كَتَبَ الدَّرْسَ فِي الْمَدْرَسَةِ)
+              for (let s2 = split + 2; s2 < n; s2++) {
+                const tcObjs = npChart.get(spanKey(split + 1, s2)) ?? [];
+                const tcEndPPs = ppChart.get(spanKey(s2, n)) ?? [];
+                if (tcObjs.length === 0 || tcEndPPs.length === 0) continue;
+                for (const obj of tcObjs) {
+                  for (const pp of tcEndPPs) {
+                    const violations = [
+                      ...subjViol,
+                      ...(obj.case !== 'Acc'
+                        ? [`Object case violation: "${obj.surface}" is "${obj.case}", expected "Acc"`]
+                        : []),
+                    ];
+                    const valid = violations.length === 0;
+                    parses.push({
+                      kind: 'VERBAL_VSO',
+                      polarity: 'POSITIVE',
+                      cost: valid ? 1 + subj.cost + obj.cost + pp.cost : Infinity,
+                      valid,
+                      verb: pv,
+                      subject: subj.head,
+                      object: obj.head,
+                      violations,
+                      tree: {
+                        kind: 'CLAUSE_VERBAL',
+                        surface: joinSurfaces(tokens, 0, n),
+                        startIdx: 0,
+                        endIdx: n,
+                        head: pv,
+                        gender: pv.gender,
+                        number: subj.number,
+                        case: 'None',
+                        definite: subj.definite,
+                        hasTanwin: false,
+                        ruleLabel: 'Topic-Comment Extended Clause (Subj NP + V + Obj + PP)',
+                        cost: valid ? 1 : Infinity,
+                        children: [subj, obj, pp],
+                      },
+                    });
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }

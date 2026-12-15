@@ -122,6 +122,12 @@ const MULTI_WORD_DIALECT_RULES: MultiWordDialectRule[] = [
   { pattern: /(?:^|\s)لاباس\s+عليك(?=\s|[؟?!.,،]|$)/g, replacement: ' كيف حالك', dialect: 'maghrebi', label: 'Maghrebi greeting', hint: 'HOW_ARE_YOU' },
   { pattern: /(?:^|\s)بغيت\s+نكتب(?=\s|$)/g, replacement: ' أريد أن أكتب', dialect: 'maghrebi', label: 'Maghrebi volitive', hint: 'REQUEST_DRAFT' },
   { pattern: /(?:^|\s)بغيت\s+[أا]كتب(?=\s|$)/g, replacement: ' أريد أن أكتب', dialect: 'maghrebi', label: 'Maghrebi volitive', hint: 'REQUEST_DRAFT' },
+
+  // Generalized pan-Arabic volitive construction ("عايز اشرب" / "بدي اروح" / "أبي آكل" / "بغيت نشرب" -> "أريد أن أ<verb>")
+  { pattern: /(?:^|\s)(?:عايز|عاوز|عايزة|عاوزة)\s+[أا]([\u0621-\u064A]{2,})(?=\s|[؟?!.,،]|$)/g, replacement: ' أريد أن أ$1', dialect: 'egyptian', label: 'Egyptian generalized volitive' },
+  { pattern: /(?:^|\s)(?:أبي|ابي|أبغى|ابغى|ودي)\s+[أا]([\u0621-\u064A]{2,})(?=\s|[؟?!.,،]|$)/g, replacement: ' أريد أن أ$1', dialect: 'gulf', label: 'Gulf generalized volitive' },
+  { pattern: /(?:^|\s)بدي\s+[أا]([\u0621-\u064A]{2,})(?=\s|[؟?!.,،]|$)/g, replacement: ' أريد أن أ$1', dialect: 'levantine', label: 'Levantine generalized volitive' },
+  { pattern: /(?:^|\s)بغيت\s+[نأا]([\u0621-\u064A]{2,})(?=\s|[؟?!.,،]|$)/g, replacement: ' أريد أن أ$1', dialect: 'maghrebi', label: 'Maghrebi generalized volitive' },
 ];
 
 /**
@@ -168,6 +174,19 @@ const SINGLE_WORD_DIALECT_MAP: Record<string, SingleWordDialectEntry> = {
   'بتاعة': { msa: 'خاصة بـ', dialect: 'egyptian', gloss: 'belonging to (f)' },
   'دي': { msa: 'هذه', dialect: 'egyptian', gloss: 'this (f)' },
   'ده': { msa: 'هذا', dialect: 'egyptian', gloss: 'this (m)' },
+  'مية': { msa: 'ماء', dialect: 'egyptian', gloss: 'water' },
+  'ميه': { msa: 'ماء', dialect: 'egyptian', gloss: 'water' },
+  'ماية': { msa: 'ماء', dialect: 'egyptian', gloss: 'water' },
+  'مايه': { msa: 'ماء', dialect: 'egyptian', gloss: 'water' },
+  'احنا': { msa: 'نحن', dialect: 'egyptian', gloss: 'we' },
+  'إحنا': { msa: 'نحن', dialect: 'egyptian', gloss: 'we' },
+  'اشرب': { msa: 'أشرب', dialect: 'egyptian', gloss: 'drink (1sg)' },
+  'اروح': { msa: 'أذهب', dialect: 'egyptian', gloss: 'go (1sg)' },
+  'أروح': { msa: 'أذهب', dialect: 'egyptian', gloss: 'go (1sg)' },
+  'انزل': { msa: 'أنزل', dialect: 'egyptian', gloss: 'go down (1sg)' },
+  'اجي': { msa: 'آتي', dialect: 'egyptian', gloss: 'come (1sg)' },
+  'أجي': { msa: 'آتي', dialect: 'egyptian', gloss: 'come (1sg)' },
+  'اتعلم': { msa: 'أتعلم', dialect: 'egyptian', gloss: 'learn (1sg)' },
   'دول': { msa: 'هؤلاء', dialect: 'egyptian', gloss: 'these' },
   'ماشي': { msa: 'حسنا', dialect: 'egyptian', gloss: 'okay', hint: 'ACKNOWLEDGE' },
   'كويس': { msa: 'جيد', dialect: 'egyptian', gloss: 'good' },

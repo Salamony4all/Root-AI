@@ -67,7 +67,7 @@ export function ThinkingTraceDisclosure({ trace }: ThinkingTraceDisclosureProps)
             expanded ? 'rotate-90' : ''
           }`}
         />
-        <span className="truncate font-medium">Thought via Arabic Roots</span>
+        <span className="truncate font-medium">Arabic Spec Core</span>
         <span className="text-slate-300 dark:text-slate-700">·</span>
         <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
           {trace.durationMs.toFixed(2)} ms
@@ -96,7 +96,7 @@ export function ThinkingTraceDisclosure({ trace }: ThinkingTraceDisclosureProps)
                   1. Bidirectional FST Unzip
                 </span>
                 <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-                  {trace.step1IngressIR.language} → Arabic IR
+                  {trace.step1IngressIR.language} → Arabic Spec IR
                 </span>
               </div>
 

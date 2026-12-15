@@ -1,4 +1,4 @@
-import net from 'node:net';
+import { isPrivateOrLoopbackIp } from './ssrfGuard';
 
 export const TRUSTED_GITHUB_HOSTS = new Set<string>([
   'github.com',
@@ -45,38 +45,6 @@ export interface GithubUrlValidation {
 const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 const REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const REF_RE = /^[A-Za-z0-9._/-]{1,120}$/;
-
-function isPrivateOrLoopbackIp(ip: string): boolean {
-  const family = net.isIP(ip);
-  if (family === 4) {
-    const parts = ip.split('.').map(Number);
-    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
-      return true;
-    }
-    const [a, b] = parts;
-    if (a === 127 || a === 10 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    return false;
-  }
-  if (family === 6) {
-    const lower = ip.toLowerCase();
-    return (
-      lower === '::1' ||
-      lower === '::' ||
-      lower.startsWith('fc') ||
-      lower.startsWith('fd') ||
-      lower.startsWith('fe80') ||
-      lower.startsWith('::ffff:127.') ||
-      lower.startsWith('::ffff:10.') ||
-      lower.startsWith('::ffff:169.254.') ||
-      lower.startsWith('::ffff:192.168.')
-    );
-  }
-  return false;
-}
 
 export function sanitizeGithubFilePath(rawPath: string): string | null {
   const trimmed = rawPath.trim().replace(/^\/+|\/+$/g, '');
