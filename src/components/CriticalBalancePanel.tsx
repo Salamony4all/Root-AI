@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { BarChart3, GitMerge, Globe, Scale, Sparkles } from 'lucide-react';
+import { BarChart3, GitBranch, GitMerge, Globe, Scale, Sparkles } from 'lucide-react';
 import {
   analyzePrimeShadow,
   CriticalBalanceReport,
@@ -17,6 +17,11 @@ import {
   MizanBenchmarkReport,
   runMizanVsUngovernedBenchmark,
 } from '../engine/mizanBenchmark';
+import {
+  runTreePrimeMultiSuiteBenchmark,
+  TreePrimeMultiSuiteBenchmarkReport,
+} from '../engine/treePrimeBenchmark';
+import { RootIntelligenceTreePanel } from './RootIntelligenceTreePanel';
 
 interface CriticalBalancePanelProps {
   report: CriticalBalanceReport;
@@ -85,6 +90,9 @@ export function CriticalBalancePanel({
 
   const [benchmarkRunning, setBenchmarkRunning] = useState(false);
   const [benchmarkReport, setBenchmarkReport] = useState<MizanBenchmarkReport | null>(null);
+  const [treeBenchmarkRunning, setTreeBenchmarkRunning] = useState(false);
+  const [treeBenchmarkReport, setTreeBenchmarkReport] =
+    useState<TreePrimeMultiSuiteBenchmarkReport | null>(null);
   const [webTopicInput, setWebTopicInput] = useState('Cairo, Alexandria, Giza');
   const [webRunning, setWebRunning] = useState<'search' | 'graph' | null>(null);
 
@@ -104,6 +112,16 @@ export function CriticalBalancePanel({
       setBenchmarkReport(res);
     } finally {
       setBenchmarkRunning(false);
+    }
+  };
+
+  const handleRunTreeBenchmark = async () => {
+    setTreeBenchmarkRunning(true);
+    try {
+      const res = await runTreePrimeMultiSuiteBenchmark();
+      setTreeBenchmarkReport(res);
+    } finally {
+      setTreeBenchmarkRunning(false);
     }
   };
 
@@ -273,6 +291,53 @@ export function CriticalBalancePanel({
                 {report.balanceScore.toFixed(4)}
               </strong>
             </span>
+          </div>
+
+          <div
+            data-testid="unified-mdl-summary"
+            className="mt-2 rounded-md border border-emerald-200/70 bg-emerald-50/50 px-2.5 py-2 font-mono text-[11px] text-slate-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-slate-300"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-emerald-200/60 pb-1 dark:border-emerald-900/50">
+              <span className="font-semibold text-emerald-800 dark:text-emerald-300">
+                Zero-LLM MDL Core
+              </span>
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                {report.mdl.regime}
+              </span>
+            </div>
+            <div className="mt-1.5 grid grid-cols-4 gap-2 text-[11px] tabular-nums">
+              <div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400">L_raw</div>
+                <strong className="text-slate-900 dark:text-slate-100">
+                  {report.mdl.rawDataBits.toFixed(1)}b
+                </strong>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400">L_theory</div>
+                <strong className="text-slate-900 dark:text-slate-100">
+                  {report.mdl.theoryBits.toFixed(1)}b
+                </strong>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400">Δ_MDL</div>
+                <strong
+                  className={
+                    report.mdl.compressionGainBits >= 0
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-amber-700 dark:text-amber-400'
+                  }
+                >
+                  {report.mdl.compressionGainBits >= 0 ? '+' : ''}
+                  {report.mdl.compressionGainBits.toFixed(1)}b
+                </strong>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400">Ratio η</div>
+                <strong className="text-slate-900 dark:text-slate-100">
+                  {report.mdl.compressionRatio.toFixed(2)}
+                </strong>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -706,6 +771,124 @@ export function CriticalBalancePanel({
                   π{idx + 1}: {detail}
                 </div>
               ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Unbounded Root Intelligence Tree (Fixed Root, Infinite Growth) */}
+      <RootIntelligenceTreePanel onSealInChat={onRunBalanceCommand} />
+
+      {/* Balanced Prime Tree Multi-Suite Benchmark (Filtered MRR / Hits@1 / Hits@3 / F1) */}
+      <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900/50">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <GitBranch className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-700 dark:text-slate-300">
+              Balanced Prime Tree · <span className="font-arabic">الشجرة الموزونة</span>
+            </h3>
+          </div>
+          {treeBenchmarkReport && (
+            <span className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400">
+              {treeBenchmarkReport.executionMs}ms · MRR{' '}
+              {treeBenchmarkReport.macroGoverned.mrr.toFixed(4)}
+            </span>
+          )}
+        </div>
+        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          Bidirectional Tree-Geodesic Prime Algebra (inverse r⁻¹, symmetry, LCA fork, variable-depth
+          trunk r⁺, 3-hop latent) evaluated via Filtered MRR &amp; Hits@1 across 3 suites.
+        </p>
+
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={treeBenchmarkRunning}
+            onClick={() => void handleRunTreeBenchmark()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-800 disabled:opacity-50 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+          >
+            <GitBranch className="h-3.5 w-3.5" />
+            {treeBenchmarkRunning ? 'Evaluating…' : 'Run Tree MRR Suite'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void onRunBalanceCommand('/balance tree')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            Seal in Chat (/balance tree)
+          </button>
+        </div>
+
+        {treeBenchmarkReport && (
+          <div className="mt-3 space-y-2.5 rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 font-mono text-[11px] dark:border-slate-800 dark:bg-slate-950/60">
+            <div className="grid grid-cols-3 gap-1.5 border-b border-slate-200/80 pb-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
+              <span>Macro Metric (3 Suites)</span>
+              <span>Forward Base</span>
+              <span className="text-emerald-700 dark:text-emerald-400">Prime Tree</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 text-slate-700 dark:text-slate-300">
+              <span>Filtered MRR</span>
+              <span>{treeBenchmarkReport.macroBaseline.mrr.toFixed(4)}</span>
+              <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                {treeBenchmarkReport.macroGoverned.mrr.toFixed(4)}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 text-slate-700 dark:text-slate-300">
+              <span>Hits@1 / Hits@3</span>
+              <span>
+                {treeBenchmarkReport.macroBaseline.hitsAt1.toFixed(3)} /{' '}
+                {treeBenchmarkReport.macroBaseline.hitsAt3.toFixed(3)}
+              </span>
+              <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                {treeBenchmarkReport.macroGoverned.hitsAt1.toFixed(3)} /{' '}
+                {treeBenchmarkReport.macroGoverned.hitsAt3.toFixed(3)}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 text-slate-700 dark:text-slate-300">
+              <span>Set F1 / FP</span>
+              <span>
+                {treeBenchmarkReport.macroBaseline.f1.toFixed(3)} /{' '}
+                {treeBenchmarkReport.macroBaseline.totalFalsePositives}
+              </span>
+              <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                {treeBenchmarkReport.macroGoverned.f1.toFixed(3)} /{' '}
+                {treeBenchmarkReport.macroGoverned.totalFalsePositives}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 text-slate-700 dark:text-slate-300">
+              <span>Contradictions</span>
+              <span className="text-rose-600 dark:text-rose-400">
+                {treeBenchmarkReport.macroBaseline.totalContradictions}
+              </span>
+              <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                {treeBenchmarkReport.macroGoverned.totalContradictions}
+              </span>
+            </div>
+
+            <div className="space-y-1 border-t border-slate-200/70 pt-2 text-[10px] text-slate-600 dark:border-slate-800 dark:text-slate-400">
+              {treeBenchmarkReport.suites.map((suite) => (
+                <div
+                  key={suite.suiteId}
+                  className="flex flex-wrap items-center justify-between gap-1"
+                >
+                  <span className="font-sans font-medium text-slate-700 dark:text-slate-300">
+                    {suite.title}
+                  </span>
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    MRR {suite.governed.ranking.mrr.toFixed(3)} · H@1{' '}
+                    {suite.governed.ranking.hitsAt1.toFixed(3)} · F1{' '}
+                    {suite.governed.ranking.f1.toFixed(3)}
+                  </span>
+                </div>
+              ))}
+              <div className="pt-1 text-slate-500 dark:text-slate-400">
+                Motifs: Ascent {treeBenchmarkReport.totalMotifCounts.ascentChain} · Inv{' '}
+                {treeBenchmarkReport.totalMotifCounts.inverseMirror} · Sym{' '}
+                {treeBenchmarkReport.totalMotifCounts.symmetry} · LCA{' '}
+                {treeBenchmarkReport.totalMotifCounts.lcaFork} · Trunk r⁺{' '}
+                {treeBenchmarkReport.totalMotifCounts.treeTrunkAscent} · 3-Hop{' '}
+                {treeBenchmarkReport.totalMotifCounts.latent3Hop}
+              </div>
             </div>
           </div>
         )}

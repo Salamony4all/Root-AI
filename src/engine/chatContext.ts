@@ -934,17 +934,18 @@ export async function resolveChatContextAndKbQuery(params: {
     );
 
     const extraFacts = allEnStatements.slice(1);
+    const factRef = primaryFact?.id ?? primaryDerived?.ruleId;
     const answerText =
       intent.language === 'AR'
         ? extraFacts.length > 0
-          ? `${primaryAr} (الْحَقِيقَةُ ${primaryFact?.id ?? primaryDerived?.ruleId}). وَكَذَلِكَ: ${prioritizedBase
+          ? `${primaryAr} (${factRef}). وَكَذَلِكَ: ${prioritizedBase
               .slice(1, 3)
               .map((f) => `${f.sentence} (${f.id})`)
               .join('؛ ')}.`
-          : `${primaryAr} (الْحَقِيقَةُ ${primaryFact?.id ?? primaryDerived?.ruleId}).`
+          : `${primaryAr} (${factRef}).`
         : extraFacts.length > 0
-          ? `${primaryEn} (from verified fact ${primaryFact?.id ?? primaryDerived?.ruleId} in our conversation). Furthermore, our active knowledge base also records: ${extraFacts.join('; ')}.`
-          : `${primaryEn} (from verified fact ${primaryFact?.id ?? primaryDerived?.ruleId} in our conversation).`;
+          ? `${primaryEn} (${factRef}). Additionally: ${extraFacts.join('; ')}.`
+          : `${primaryEn} (${factRef}).`;
 
     const subjAr = primaryFact?.subject ?? primaryDerived?.subject ?? target.preferredArabic ?? target.queryRaw;
     const subjGender = primaryFact?.subjectGender ?? primaryDerived?.subjectGender ?? target.preferredGender ?? 'M';

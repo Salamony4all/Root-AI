@@ -18,6 +18,10 @@ import {
   evaluateMathTheoryPredicate,
   seedCoreBilingualEquivalences,
 } from './egraphDatalog';
+import {
+  saturateArabicMorphologyInEGraph,
+  unifyArabicMorphOperatorsInEGraph,
+} from './arabicAlgebraicCore';
 import { ProofDerivationStep } from './proofCertificate';
 
 /**
@@ -330,6 +334,18 @@ export function solveDefeasibleGoal(params: {
   }
   kernel.rebuild();
 
+  // 1B. Unified Arabic Morpho-Algebraic Operator Unification:
+  //     Decomposes Arabic verbal/participial predicates via FST (`morph:<root>:<form>:<slot>`)
+  //     and unifies vocalized, bare, and feminine agreement surfaces into canonical E-classes
+  //     BEFORE ground facts and Datalog rules are interned.
+  unifyArabicMorphOperatorsInEGraph({
+    kernel,
+    irFacts: params.irFacts,
+    irRules: params.irRules,
+    goal: params.goal,
+    predLabelMap,
+  });
+
   // 2. Load ground attribute facts (e.g., density(ice) = 0.917 g/cm³)
   for (let i = 0; i < params.irAttrFacts.length; i++) {
     const af = params.irAttrFacts[i];
@@ -358,6 +374,17 @@ export function solveDefeasibleGoal(params: {
       });
     }
   }
+
+  // 3A. Universal Classical Arabic Morphological Algebra Saturation (Laws M1–M5):
+  //     Fires one-way FST-verified causative, reflexive, ditransitive, mediative,
+  //     participle, and reciprocal entailments directly into EgglogKernel so they
+  //     compose seamlessly with Datalog rules and defeasible defaults!
+  saturateArabicMorphologyInEGraph({
+    kernel,
+    irFacts: params.irFacts,
+    internTermFn: (key, display) => internTerm({ kind: 'CONST', key, display }, kernel),
+    predLabelMap,
+  });
 
   // 3B. Reflexive Generic Class Skolemization:
   //     When querying a class type itself (e.g., "هل يطير البطريق؟", "Do wrecks move?",

@@ -44,6 +44,7 @@ import {
 } from './engine/memoryPersistence';
 import { DrawerSection, MinimalHeader } from './components/MinimalHeader';
 import { MinimalChatView } from './components/MinimalChatView';
+import type { LivePendingTurnState } from './components/ProgressiveThinkingThrobber';
 import { bytesToBase64 } from './engine/craftInspector';
 import { fetchCraftPdfInflate } from './engine/craftRuntime';
 import { createEmptySituationState } from './engine/situationEngine';
@@ -63,6 +64,7 @@ export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerSection, setDrawerSection] = useState<DrawerSection>('tests');
+  const [pendingTurn, setPendingTurn] = useState<LivePendingTurnState | null>(null);
 
   const [activePacks, setActivePacks] = useState<DomainPackId[]>(['general']);
   const [corpus, setCorpus] = useState<LexiconCorpus>(() =>
@@ -113,7 +115,6 @@ export default function App() {
     };
   });
   const [chatMessages, setChatMessages] = useState<DialogueMessage[]>([]);
-  const [jsonOutputMode, setJsonOutputMode] = useState<boolean>(false);
   const [autoResearchEnabled, setAutoResearchEnabled] = useState<boolean>(() =>
     loadAutoResearchPreference()
   );
@@ -164,7 +165,6 @@ export default function App() {
   const multiClauseMemoryRef = useRef<MultiClauseMemory>(multiClauseMemory);
   const discourseStateRef = useRef<DiscourseState>(discourseState);
   const chatMessagesRef = useRef<DialogueMessage[]>(chatMessages);
-  const jsonOutputModeRef = useRef<boolean>(jsonOutputMode);
   const autoResearchEnabledRef = useRef<boolean>(autoResearchEnabled);
   const codeArtifactsRef = useRef<SynthesizedCodeArtifact[]>([]);
   const neuralModelRef = useRef<RootGraphNeuralTransformer>(new RootGraphNeuralTransformer());
@@ -476,10 +476,6 @@ export default function App() {
   }, [chatMessages]);
 
   useEffect(() => {
-    jsonOutputModeRef.current = jsonOutputMode;
-  }, [jsonOutputMode]);
-
-  useEffect(() => {
     autoResearchEnabledRef.current = autoResearchEnabled;
     saveAutoResearchPreference(autoResearchEnabled);
   }, [autoResearchEnabled]);
@@ -585,94 +581,126 @@ export default function App() {
         inflatedPdfText?: string;
       }
     ) => {
-      let turnCorpus = corpusRef.current;
-      if (turnCorpus.roots.length < BULK_ROM_MIN_ROOTS) {
-        const selected = await selectTurnCorpus(text, turnCorpus, () => loadRom(turnCorpus));
-        if (selected.escalated) {
-          turnCorpus = selected.corpus;
-          corpusRef.current = selected.corpus;
-          setCorpus(selected.corpus);
-        }
-      }
-      const outcome = await processDialogueTurn({
-        userInput: text,
-        state: discourseStateRef.current,
-        corpus: turnCorpus,
-        proofCache: cacheRef.current,
-        facts: factStoreRef.current.getAll(),
-        rules: rulesRef.current,
-        ontology: ontologyRef.current,
-        quantStore: quantStoreRef.current,
-        multiClauseMemory: multiClauseMemoryRef.current,
-        codeArtifacts: codeArtifactsRef.current.map(toAuditableArtifact),
-        neuralModel: neuralModelRef.current,
-        recentMessages: chatMessagesRef.current,
-        attachedFile,
-        jsonOutputMode: jsonOutputModeRef.current,
-        autoResearchGaps: autoResearchEnabledRef.current,
-        onNeuralModelUpdated: (nextModel) => {
-          neuralModelRef.current = nextModel;
-        },
-        onCorpusUpdated: (nextCorpus) => {
-          corpusRef.current = nextCorpus;
-          setCorpus(nextCorpus);
-        },
-        onRuleCompiled: (rule) => {
-          setRules((prev) => {
-            if (prev.some((r) => r.id === rule.id)) return prev;
-            const next = [...prev, rule];
-            rulesRef.current = next;
-            return next;
-          });
-        },
-        onRulesUpdated: (nextRules) => {
-          rulesRef.current = nextRules;
-          setRules(nextRules);
-        },
-        onQuantStoreUpdated: (nextQuant) => {
-          quantStoreRef.current = nextQuant;
-          setQuantStore(nextQuant);
-        },
-        onMultiClauseMemoryUpdated: (nextMem) => {
-          multiClauseMemoryRef.current = nextMem;
-          setMultiClauseMemory(nextMem);
-        },
-        onCommitVerifiedRun: (verifiedRun, provenance) => {
-          const commitOut = commitRunToFactStore(verifiedRun, provenance);
-          return {
-            committedFact: commitOut.fact,
-            updatedFacts: factStoreRef.current.getAll(),
-            contradiction: commitOut.contradiction,
-            contradictionReason: commitOut.reason,
-          };
-        },
-        onCodeArtifactSynthesized: (artifact) => {
-          registerCodeArtifact(artifact);
+      const turnStartedAt = Date.now();
+      setPendingTurn({
+        prompt: text,
+        startedAtMs: turnStartedAt,
+        steps: [
+          {
+            id: 'step-0-boot',
+            phase: 'OPEN_EQUATION',
+            status: 'active',
+            titleAr: 'جارٍ التفكير وقراءة الجذور الحية…',
+            titleEn: 'Thinking & scanning living roots…',
+            startedAtMs: turnStartedAt,
+          },
+        ],
+        headline: {
+          ar: 'جارٍ التفكير وقراءة الجذور الحية…',
+          en: 'Thinking & scanning living roots…',
         },
       });
 
-      if (outcome.nextQuantStore) {
-        quantStoreRef.current = outcome.nextQuantStore;
-        setQuantStore(outcome.nextQuantStore);
-      }
-      if (outcome.nextMultiClauseMemory) {
-        multiClauseMemoryRef.current = outcome.nextMultiClauseMemory;
-        setMultiClauseMemory(outcome.nextMultiClauseMemory);
-      }
-      if (outcome.assistantMessage.proofHash) {
-        setProofChain((prev) => [...prev, outcome.assistantMessage.proofHash!]);
-      }
+      try {
+        let turnCorpus = corpusRef.current;
+        if (turnCorpus.roots.length < BULK_ROM_MIN_ROOTS) {
+          const selected = await selectTurnCorpus(text, turnCorpus, () => loadRom(turnCorpus));
+          if (selected.escalated) {
+            turnCorpus = selected.corpus;
+            corpusRef.current = selected.corpus;
+            setCorpus(selected.corpus);
+          }
+        }
+        const outcome = await processDialogueTurn({
+          userInput: text,
+          state: discourseStateRef.current,
+          corpus: turnCorpus,
+          proofCache: cacheRef.current,
+          facts: factStoreRef.current.getAll(),
+          rules: rulesRef.current,
+          ontology: ontologyRef.current,
+          quantStore: quantStoreRef.current,
+          multiClauseMemory: multiClauseMemoryRef.current,
+          codeArtifacts: codeArtifactsRef.current.map(toAuditableArtifact),
+          neuralModel: neuralModelRef.current,
+          recentMessages: chatMessagesRef.current,
+          attachedFile,
+          jsonOutputMode: false,
+          autoResearchGaps: autoResearchEnabledRef.current,
+          onProgress: (steps, headline) => {
+            setPendingTurn({
+              prompt: text,
+              startedAtMs: turnStartedAt,
+              steps,
+              headline,
+            });
+          },
+          onNeuralModelUpdated: (nextModel) => {
+            neuralModelRef.current = nextModel;
+          },
+          onCorpusUpdated: (nextCorpus) => {
+            corpusRef.current = nextCorpus;
+            setCorpus(nextCorpus);
+          },
+          onRuleCompiled: (rule) => {
+            setRules((prev) => {
+              if (prev.some((r) => r.id === rule.id)) return prev;
+              const next = [...prev, rule];
+              rulesRef.current = next;
+              return next;
+            });
+          },
+          onRulesUpdated: (nextRules) => {
+            rulesRef.current = nextRules;
+            setRules(nextRules);
+          },
+          onQuantStoreUpdated: (nextQuant) => {
+            quantStoreRef.current = nextQuant;
+            setQuantStore(nextQuant);
+          },
+          onMultiClauseMemoryUpdated: (nextMem) => {
+            multiClauseMemoryRef.current = nextMem;
+            setMultiClauseMemory(nextMem);
+          },
+          onCommitVerifiedRun: (verifiedRun, provenance) => {
+            const commitOut = commitRunToFactStore(verifiedRun, provenance);
+            return {
+              committedFact: commitOut.fact,
+              updatedFacts: factStoreRef.current.getAll(),
+              contradiction: commitOut.contradiction,
+              contradictionReason: commitOut.reason,
+            };
+          },
+          onCodeArtifactSynthesized: (artifact) => {
+            registerCodeArtifact(artifact);
+          },
+        });
 
-      dirtyForPersistRef.current = true;
-      discourseStateRef.current = outcome.nextState;
-      setDiscourseState(outcome.nextState);
-      chatMessagesRef.current = [
-        ...chatMessagesRef.current,
-        outcome.userMessage,
-        outcome.assistantMessage,
-      ];
-      setChatMessages((prev) => [...prev, outcome.userMessage, outcome.assistantMessage]);
-      return outcome;
+        if (outcome.nextQuantStore) {
+          quantStoreRef.current = outcome.nextQuantStore;
+          setQuantStore(outcome.nextQuantStore);
+        }
+        if (outcome.nextMultiClauseMemory) {
+          multiClauseMemoryRef.current = outcome.nextMultiClauseMemory;
+          setMultiClauseMemory(outcome.nextMultiClauseMemory);
+        }
+        if (outcome.assistantMessage.proofHash) {
+          setProofChain((prev) => [...prev, outcome.assistantMessage.proofHash!]);
+        }
+
+        dirtyForPersistRef.current = true;
+        discourseStateRef.current = outcome.nextState;
+        setDiscourseState(outcome.nextState);
+        chatMessagesRef.current = [
+          ...chatMessagesRef.current,
+          outcome.userMessage,
+          outcome.assistantMessage,
+        ];
+        setChatMessages((prev) => [...prev, outcome.userMessage, outcome.assistantMessage]);
+        return outcome;
+      } finally {
+        setPendingTurn(null);
+      }
     },
     [commitRunToFactStore, registerCodeArtifact]
   );
@@ -852,14 +880,6 @@ export default function App() {
     setDrawerOpen(true);
   }, []);
 
-  const handleToggleJsonOutputMode = useCallback(() => {
-    setJsonOutputMode((prev) => {
-      const next = !prev;
-      jsonOutputModeRef.current = next;
-      return next;
-    });
-  }, []);
-
   const handleUploadSkillFilesInChat = useCallback(
     async (files: FileList | null) => {
       if (!files || files.length === 0) return;
@@ -942,12 +962,8 @@ export default function App() {
       <MinimalHeader
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
-        autoResearchEnabled={autoResearchEnabled}
-        onToggleAutoResearch={() => setAutoResearchEnabled((prev) => !prev)}
         onOpenDrawer={handleOpenDrawer}
         onResetChat={handleResetDialogue}
-        factCount={facts.length}
-        skillCount={activeSkillCount}
         messageCount={chatMessages.length}
       />
 
@@ -955,14 +971,13 @@ export default function App() {
         <MinimalChatView
           messages={chatMessages}
           discourseState={discourseState}
-          factCount={facts.length}
-          jsonOutputMode={jsonOutputMode}
-          onToggleJsonOutputMode={handleToggleJsonOutputMode}
+          pendingTurn={pendingTurn}
+          autoResearchEnabled={autoResearchEnabled}
+          onToggleAutoResearch={() => setAutoResearchEnabled((prev) => !prev)}
           onSendTurn={async (t) => {
             await handleSendChatTurn(t);
           }}
           onUploadSkillFiles={handleUploadSkillFilesInChat}
-          onOpenDrawer={handleOpenDrawer}
         />
       </main>
 

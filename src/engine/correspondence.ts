@@ -350,8 +350,13 @@ export function detectAndRespondConversation(
         priority: 'CORE',
         person: '1sg',
         verb: { root: 'ع-و-ن', form: 'IV', tense: 'present', enclitic: 'كَ', encliticEn: 'you' },
-        preposition: { ar: 'فِي', en: 'with', root: 'ف-ح-ص', slot: 'masdar', definite: true },
-        secondaryPrep: { ar: 'وَ', en: 'and', literalAr: expandRootViaFst('ر-س-ل', corpus).arabicMasdar, literalEn: expandRootViaFst('ر-س-ل', corpus).englishNoun },
+        preposition: { ar: 'فِي', en: 'with', root: 'ع-ل-م', slot: 'masdar', definite: true },
+        secondaryPrep: {
+          ar: 'وَ',
+          en: 'and',
+          literalAr: expandRootViaFst('ف-ه-م', corpus).arabicMasdar,
+          literalEn: expandRootViaFst('ف-ه-م', corpus).englishNoun,
+        },
         baseCost: 1.2,
       }
     );
@@ -435,7 +440,12 @@ export function detectAndRespondConversation(
         person: '1pl',
         verb: { root: 'ن-ق-ل', form: 'I', tense: 'present' },
         object: { root: 'ع-ل-م', slot: 'masdar', definite: true },
-        preposition: { ar: 'بِـ', en: 'via', literalAr: '/dict, /draft, /prompt, /instruct, /grow, /calc, /compile', literalEn: '/dict, /draft, /prompt, /instruct, /grow, /calc, /compile' },
+        preposition: {
+          ar: 'عَبْرَ',
+          en: 'through',
+          literalAr: 'الحوار الطبيعي وتوليد المعرفة والأدوات والتصميم من الجذور العربية',
+          literalEn: 'natural conversation, knowledge synthesis, tools, code, and design grown from Arabic roots',
+        },
         baseCost: 1.3,
       }
     );

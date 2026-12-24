@@ -34,7 +34,6 @@ import {
   performBroadWebSearch,
   performWikidataRelationalGraphResearch,
 } from './src/server/broadKnowledgeService';
-import { runServerAutoformalize } from './src/server/autoformalizerService';
 import {
   fetchAllowlistedGithubUrl,
   GithubRepoInspectPayload,
@@ -264,40 +263,6 @@ async function startServer() {
       const hops = rawHops === 1 ? 1 : 2;
       const result = await performWikidataRelationalGraphResearch({ rawTopics, lang, hops });
       res.status(result.status).json(result.body);
-    }
-  );
-
-  // 2C. Phase 3 Server-Side Certified Autoformalizer (strictly outside TCB)
-  //     Protected by same-origin session guard + heavy rate limiter; never leaks keys or executes code.
-  app.post(
-    '/api/autoformalize',
-    security.requireSessionAndOrigin,
-    heavyApiLimiter,
-    async (req, res) => {
-      const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt : '';
-      const language =
-        req.body?.language === 'ar' || req.body?.language === 'en' || req.body?.language === 'mixed'
-          ? req.body.language
-          : undefined;
-      const repairFeedback =
-        typeof req.body?.repairFeedback === 'string' ? req.body.repairFeedback : undefined;
-      const knownSkills = Array.isArray(req.body?.knownSkills)
-        ? req.body.knownSkills.filter((s: unknown): s is string => typeof s === 'string')
-        : undefined;
-
-      const outcome = await runServerAutoformalize({
-        prompt,
-        language,
-        repairFeedback,
-        knownSkills,
-      });
-
-      res.status(outcome.status).json({
-        ok: outcome.ok,
-        unavailable: outcome.unavailable,
-        proposal: outcome.proposal,
-        error: outcome.error,
-      });
     }
   );
 

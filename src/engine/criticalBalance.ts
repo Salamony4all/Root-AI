@@ -52,6 +52,10 @@ import {
   induceRelationalPrimeLawsByGcd,
   InventedLatentPredicate,
 } from './relationalGcdInduction';
+import {
+  computeUnifiedMdlBalance,
+  type UnifiedMdlReport,
+} from './arabicAlgebraicCore';
 
 // ============================================================================
 // 1. TYPES
@@ -148,6 +152,8 @@ export interface CriticalBalanceReport {
   readonly redundancies: readonly RedundancyCandidate[];
   /** Operational control policy governing bounded auto-research & compression */
   readonly policy: CriticalExpansionPolicy;
+  /** Exact information-theoretic Minimum Description Length (MDL) compression report */
+  readonly mdl: UnifiedMdlReport;
   /** Arabic root-algebra projection of the equilibrium equation */
   readonly arabicAlgebraExpr: string;
 }
@@ -615,8 +621,23 @@ export function evaluateCriticalBalance(inputs: CriticalBalanceInputs): Critical
     totalPrimeMass,
     totalShadowMass
   );
+  const morphoTheory = inputs.situationState?.morphoTheoryState;
+  const mdl = computeUnifiedMdlBalance({
+    facts: inputs.facts,
+    rules: activeHornRules,
+    irFacts,
+    irAttrFacts,
+    irRules,
+    irFormulaLaws,
+    learnedSkills,
+    entailedShadowCount: totalShadowMass,
+    isolatedFactCount,
+    morphoTheoryObservedAtoms: morphoTheory?.totalObservedAtoms ?? 0,
+    morphoTheoryLawCount:
+      (morphoTheory?.concreteLaws.length ?? 0) + (morphoTheory?.rootMetaLaws.length ?? 0),
+  });
 
-  const arabicAlgebraExpr = `${wrapLtrIsolate(`σ=${round4(sigma)}`)} · \u2067و-ز-ن\u2069(${wrapLtrIsolate(`Λ+=${round4(expansionPressure)}, Λ-=${round4(contractionPressure)}, B_χ=${round4(riemannReflection.reflectionBalance)}`)}) · \u2067أ-و-ل\u2069(${totalPrimeMass}) → \u2067ظ-ل-ل\u2069(${totalShadowMass})`;
+  const arabicAlgebraExpr = `${wrapLtrIsolate(`σ=${round4(sigma)}`)} · \u2067و-ز-ن\u2069(${wrapLtrIsolate(`Λ+=${round4(expansionPressure)}, Λ-=${round4(contractionPressure)}, B_χ=${round4(riemannReflection.reflectionBalance)}`)}) · ${mdl.arabicMdlExpr}`;
 
   return {
     sigma: round4(sigma),
@@ -655,6 +676,7 @@ export function evaluateCriticalBalance(inputs: CriticalBalanceInputs): Critical
     },
     redundancies,
     policy,
+    mdl,
     arabicAlgebraExpr,
   };
 }
@@ -1485,14 +1507,17 @@ export async function inducePrimeLawsByGcd(
     inducedIRRules.push(irChain);
   }
   for (const rc of relationalOutcome.candidates) {
+    const premSymbols = rc.thirdRelation
+      ? [rc.firstRelation, rc.secondRelation, rc.thirdRelation]
+      : rc.secondRelation
+        ? [rc.firstRelation, rc.secondRelation]
+        : [rc.firstRelation];
     candidates.push({
       id: rc.id,
       kind: rc.track === 'HORN_CHAIN' ? 'RELATIONAL_HORN_CHAIN' : 'RELATIONAL_IR_CHAIN',
       supportCount: rc.supportCount,
       sharedPrimeGcd: rc.sharedPrimeGcd,
-      sharedPremiseSymbols: rc.thirdRelation
-        ? [rc.firstRelation, rc.secondRelation, rc.thirdRelation]
-        : [rc.firstRelation, rc.secondRelation],
+      sharedPremiseSymbols: premSymbols,
       consequentSymbol: rc.consequentRelation,
       formalNotation: rc.formalNotation,
       arabicNotation: rc.arabicNotation,

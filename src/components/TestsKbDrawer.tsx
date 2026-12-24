@@ -59,6 +59,9 @@ import {
 import { BottleneckStressReport, runBottleneckStressSuite } from '../engine/stressSuite';
 import { projectLambdaToArabicRootAlgebra } from '../engine/stitchCompression';
 import { evaluateCriticalBalance } from '../engine/criticalBalance';
+import { computeArabicRuleCoverageLedger } from '../engine/arabicFourPillarRules';
+import { getArabicSlabBaseSnapshot } from '../engine/arabicAutonomousRuleLearner';
+import { compileLearnedRulesToOperators } from '../engine/executableRuleComposer';
 import type { SituationWorldState } from '../engine/situationEngine';
 import { CriticalBalancePanel } from './CriticalBalancePanel';
 import type { DrawerSection } from './MinimalHeader';
@@ -609,29 +612,243 @@ export function TestsKbDrawer({
         {/* Drawer Body */}
         <div className="flex-1 overflow-y-auto px-5 py-4">
           {section === 'balance' ? (
-            <CriticalBalancePanel
-              report={evaluateCriticalBalance({
-                corpus,
-                facts,
-                rules,
-                closure,
-                situationState,
-                learnedSkills,
-                openGapCount,
-                failedGapCount,
-              })}
-              onRunRebalance={async () => {
-                if (onRunBalanceCommand) {
-                  await onRunBalanceCommand('/balance stabilize');
-                }
-              }}
-              onRunBalanceCommand={async (cmd) => {
-                if (onRunBalanceCommand) {
-                  await onRunBalanceCommand(cmd);
-                  onClose();
-                }
-              }}
-            />
+            <div className="space-y-3">
+              {(() => {
+                const arLedger = computeArabicRuleCoverageLedger(
+                  situationState?.webArabicRules ?? []
+                );
+                const slabBase = getArabicSlabBaseSnapshot();
+                const autoState = situationState?.autonomousLanguageLearning;
+                const seededRootsCount = autoState?.seededRoots.length ?? 0;
+                const drillsPassed = autoState?.totalDrillsPassed ?? 0;
+                const drillsTotal = autoState?.totalDrillsRun ?? 0;
+                const masteryPct = autoState?.cumulativeFluencyMasteryPct ?? 0;
+                const episodesCount = autoState?.trainingEpisodes.length ?? 0;
+                const compiledOps = compileLearnedRulesToOperators(
+                  situationState?.webArabicRules ?? [],
+                  autoState
+                );
+                const learnedCompiledOps = compiledOps.filter(
+                  (o) => o.origin === 'WEB_LEARNED'
+                );
+                const compositionsExecuted = autoState?.compositionsExecuted ?? 0;
+                return (
+                  <div
+                    data-testid="drawer-arabic-four-pillar-coverage"
+                    className="rounded-xl border border-indigo-200/80 bg-indigo-50/35 p-3.5 dark:border-indigo-900/60 dark:bg-indigo-950/25"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200/60 pb-2 dark:border-indigo-900/50">
+                      <div>
+                        <h3 className="text-xs font-semibold uppercase tracking-wide text-indigo-900 dark:text-indigo-300">
+                          Autonomous Arabic Rules &amp; Fluency Engine
+                        </h3>
+                        <div dir="rtl" lang="ar" className="font-arabic text-[11px] text-slate-500 dark:text-slate-400">
+                          الأساس البرمجي ({slabBase.totalSlabBaseRules} قاعدة) ← توسّع وتدريب تلقائي من مقصد المستخدم
+                        </div>
+                      </div>
+                      <span className="font-mono text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {arLedger.totalActiveRules}/{arLedger.finiteCanonicalTarget} ({arLedger.overallCoveragePercent}%)
+                      </span>
+                    </div>
+                    <div className="mt-2.5 grid grid-cols-4 gap-2 font-mono text-[11px] tabular-nums">
+                      {arLedger.pillars.map((p) => (
+                        <div
+                          key={p.pillar}
+                          className="rounded-lg border border-slate-200/80 bg-white/90 px-2 py-1.5 dark:border-slate-800 dark:bg-slate-950/60"
+                        >
+                          <div dir="rtl" lang="ar" className="font-arabic text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            {p.labelAr}
+                          </div>
+                          <div className="mt-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                            {p.coveragePercent}%
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                            {p.builtInRules}+{p.webAcquiredRules}w
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="mt-2.5 grid grid-cols-3 gap-2 rounded-lg border border-indigo-200/60 bg-white/85 px-2.5 py-2 font-mono text-[10px] tabular-nums dark:border-indigo-900/50 dark:bg-slate-950/60 sm:grid-cols-6">
+                      <div>
+                        <div className="text-slate-500 dark:text-slate-400">Slab Base</div>
+                        <strong className="text-xs text-slate-900 dark:text-slate-100">
+                          {slabBase.totalSlabBaseRules}
+                        </strong>
+                      </div>
+                      <div>
+                        <div className="text-slate-500 dark:text-slate-400">Seeded Roots</div>
+                        <strong className="text-xs text-emerald-700 dark:text-emerald-400">
+                          {seededRootsCount}
+                        </strong>
+                      </div>
+                      <div>
+                        <div className="text-slate-500 dark:text-slate-400">FST Drills</div>
+                        <strong className="text-xs text-slate-900 dark:text-slate-100">
+                          {drillsPassed}/{drillsTotal}
+                        </strong>
+                      </div>
+                      <div>
+                        <div className="text-slate-500 dark:text-slate-400">Live Ops</div>
+                        <strong
+                          data-testid="drawer-live-ops-count"
+                          className="text-xs text-indigo-700 dark:text-indigo-300"
+                        >
+                          {compiledOps.length}
+                          {learnedCompiledOps.length > 0 ? ` (+${learnedCompiledOps.length}w)` : ''}
+                        </strong>
+                      </div>
+                      <div>
+                        <div className="text-slate-500 dark:text-slate-400">Composed</div>
+                        <strong
+                          data-testid="drawer-compositions-count"
+                          className="text-xs text-emerald-700 dark:text-emerald-400"
+                        >
+                          {compositionsExecuted}
+                        </strong>
+                      </div>
+                      <div>
+                        <div className="text-slate-500 dark:text-slate-400">Mastery</div>
+                        <strong className="text-xs text-indigo-700 dark:text-indigo-300">
+                          {episodesCount > 0 ? `${masteryPct}%` : 'Auto'}
+                        </strong>
+                      </div>
+                    </div>
+                    {autoState && autoState.seededRoots.length > 0 && (
+                      <div dir="rtl" lang="ar" className="mt-2 flex flex-wrap gap-1.5 font-arabic text-[11px]">
+                        {autoState.seededRoots.slice(0, 8).map((r) => (
+                          <span
+                            key={r.root}
+                            className="rounded-md border border-emerald-200/80 bg-white px-2 py-0.5 text-emerald-900 dark:border-emerald-900/50 dark:bg-slate-950/70 dark:text-emerald-300"
+                          >
+                            ({r.root}) · {r.rootClassAr}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {onRunBalanceCommand && (
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Auto-expands on any Arabic utterance with unseen rules
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onRunBalanceCommand('تغطية القواعد العربية');
+                            onClose();
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                        >
+                          Inspect Ledger
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+              {situationState?.morphoTheoryState &&
+                (situationState.morphoTheoryState.concreteLaws.length > 0 ||
+                  situationState.morphoTheoryState.rootMetaLaws.length > 0 ||
+                  (situationState.morphoTheoryState.latentHypotheses?.length ?? 0) > 0) && (
+                  <div
+                    data-testid="drawer-morpho-theory-summary"
+                    className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3.5 dark:border-emerald-900/60 dark:bg-emerald-950/30"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/60 pb-2 dark:border-emerald-900/50">
+                      <h3 className="text-xs font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-300">
+                        Active Arabic Morpho-Algebraic Theory
+                      </h3>
+                      <span className="font-mono text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                        Δ_MDL +{situationState.morphoTheoryState.totalMdlGainBits.toFixed(1)}b
+                      </span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-4 gap-2 font-mono text-[11px] tabular-nums">
+                      <div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">Episodes</div>
+                        <strong className="text-slate-900 dark:text-slate-100">
+                          {situationState.morphoTheoryState.episodes.length}
+                        </strong>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">Meta-Laws</div>
+                        <strong className="text-emerald-700 dark:text-emerald-400">
+                          {situationState.morphoTheoryState.rootMetaLaws.length}
+                        </strong>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">Causal / Ref</div>
+                        <strong className="text-slate-900 dark:text-slate-100">
+                          {situationState.morphoTheoryState.concreteLaws.length}
+                          {situationState.morphoTheoryState.concreteLaws.some((l) => l.status === 'REFINED')
+                            ? ` (${situationState.morphoTheoryState.concreteLaws.filter((l) => l.status === 'REFINED').length}R)`
+                            : ''}
+                        </strong>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">Latent π</div>
+                        <strong className="text-amber-700 dark:text-amber-400">
+                          {situationState.morphoTheoryState.latentHypotheses?.length ?? 0}
+                        </strong>
+                      </div>
+                    </div>
+                    <div className="mt-2 space-y-1.5 border-t border-emerald-200/60 pt-2 dark:border-emerald-900/50">
+                      {situationState.morphoTheoryState.rootMetaLaws.map((m) => (
+                        <div
+                          key={m.id}
+                          dir="ltr"
+                          className="truncate font-mono text-[11px] text-emerald-900 dark:text-emerald-200"
+                        >
+                          {m.id}: {m.formalNotation}
+                        </div>
+                      ))}
+                      {situationState.morphoTheoryState.concreteLaws.map((l) => (
+                        <div
+                          key={l.id}
+                          dir="ltr"
+                          className={`truncate font-mono text-[11px] ${
+                            l.status === 'REFINED'
+                              ? 'text-sky-800 dark:text-sky-300'
+                              : 'text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {l.id}{l.status === 'REFINED' ? ' [REFINED]' : ''}: {l.formalNotation}
+                        </div>
+                      ))}
+                      {(situationState.morphoTheoryState.latentHypotheses ?? []).map((lc) => (
+                        <div
+                          key={lc.id}
+                          dir="ltr"
+                          className="truncate font-mono text-[11px] text-amber-800 dark:text-amber-300"
+                        >
+                          {lc.id}({lc.targetVarName}): S+=[{lc.positiveEntities.join(',')}] vs S-=[{lc.counterexampleEntities.join(',')}]
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              <CriticalBalancePanel
+                report={evaluateCriticalBalance({
+                  corpus,
+                  facts,
+                  rules,
+                  closure,
+                  situationState,
+                  learnedSkills,
+                  openGapCount,
+                  failedGapCount,
+                })}
+                onRunRebalance={async () => {
+                  if (onRunBalanceCommand) {
+                    await onRunBalanceCommand('/balance stabilize');
+                  }
+                }}
+                onRunBalanceCommand={async (cmd) => {
+                  if (onRunBalanceCommand) {
+                    await onRunBalanceCommand(cmd);
+                    onClose();
+                  }
+                }}
+              />
+            </div>
           ) : section === 'tests' ? (
             <div className="space-y-4">
               {/* Golden Suite Header */}

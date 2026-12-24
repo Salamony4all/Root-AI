@@ -62,6 +62,21 @@ import {
 } from './unifiedSpine';
 import { getVerifiableAxiomPack, VERIFIABLE_AXIOM_PACKS } from './domainAxiomPacks';
 import { AbductiveGap } from './defeasibleSolver';
+import { containsArabicScript } from './arabicAlgebraicCore';
+import {
+  createEmptyMorphoTheoryState,
+  formatLawSummaryLine,
+  induceMorphoAlgebraicTheory,
+  isContextualPropertyAtom,
+  parseOpenArabicEpisodes,
+} from './universalArabicTheoryEngine';
+import {
+  computeStructuralAnalogy,
+  evaluateCounterfactualIntervention,
+  parseUniversalTheoryRequest,
+  planToAchieveGoal,
+  type UniversalTheoryCardPayload,
+} from './universalArabicTransferPlanner';
 import {
   evaluateAutoResearchEligibility,
   MAX_AUTO_RESEARCH_HOPS,
@@ -92,12 +107,49 @@ import {
   parseStrictRealNumber,
 } from './riemannMizan';
 import { runMizanVsUngovernedBenchmark } from './mizanBenchmark';
+import { runTreePrimeMultiSuiteBenchmark } from './treePrimeBenchmark';
 import {
   AutoformalizerProvider,
-  fetchServerAutoformalization,
   isCausalWhyHallucinationTrap,
+  pureAlgebraicAutoformalizerProvider,
   runCertifiedAutoformalizationLoop,
 } from './certifiedAutoformalizer';
+import {
+  compileArabicRootAlgebraToLambda,
+  parseInductiveWitnessRequest,
+  synthesizeProgramFromWitnesses,
+} from './pureAlgebraicSynthesizer';
+import {
+  analyzeArabicFourPillars,
+  computeArabicRuleCoverageLedger,
+} from './arabicFourPillarRules';
+import {
+  ArabicRulesCoverageCardPayload,
+  harvestArabicRulesFromWeb,
+  parseArabicRulesCoverageRequest,
+} from './arabicWebRuleHarvester';
+import {
+  createEmptyAutonomousLearningState,
+  detectUnseenArabicRuleGaps,
+  runAutonomousArabicRuleLearningCycle,
+} from './arabicAutonomousRuleLearner';
+import {
+  composeAndSynthesizeFluentArabicAnswer,
+  parseOpenUnseenArabicQuestion,
+} from './executableRuleComposer';
+import {
+  buildAutonomousCycleActionBrief,
+  buildComposedAnswerActionBrief,
+  buildGeneralTurnActionBrief,
+  detectQueryDomainZeroRegex,
+  extractLivingRootsPreview,
+  LivingReasoningTracer,
+  ReasoningProgressCallback,
+  ReasoningTraceStep,
+  TurnActionBrief,
+} from './livingReasoningTrace';
+import { evaluateLambdaExpr, validateLambdaBindings } from './lambdaLogicCore';
+import { wrapLtrIsolate } from './stitchCompression';
 import {
   abduceLexicalAmbiguityTie,
   abduceSituationQuery,
@@ -128,6 +180,17 @@ import {
 } from './canonicalEntity';
 export type { ArabicCoreThinkingTrace, TokenUnzipTraceItem, TreeOfWordsGenerationResult, AbductiveHypothesis, CommunicativeIntent, EntitySalienceRegister };
 import {
+  composeConceptsAlgebraically,
+  createEmptyRootAlgebraLattice,
+  normalizeConceptKey,
+  parseSelfCompositionIntent,
+  registerConceptInLattice,
+  RootAlgebraLattice,
+  SelfComposedBlueprint,
+  summarizeInducedLatticeLaws,
+} from './selfComposingAlgebra';
+export type { RootAlgebraLattice, SelfComposedBlueprint };
+import {
   extractOpenWorldClaimsFromWebDoc,
   fetchWebSotLookup,
   fetchWebSotUrl,
@@ -155,6 +218,13 @@ import {
   TOOL_REGISTRY,
   ToolName,
 } from './tools';
+import {
+  growTreeGeneration,
+  plantRootIntelligenceTree,
+  sealRootIntelligenceTreeCertificate,
+  verifyFixedRootConservation,
+  type RootIntelligenceTree,
+} from './rootIntelligenceTree';
 import { stripDiacritics } from './unzipper';
 import { lookupUnifiedRootEntryByEnglish } from './rootLexiconRegistry';
 import {
@@ -253,6 +323,10 @@ import {
   runSelfDevelopmentLoop,
   SelfDevelopLoopTrace,
 } from './selfDevelopLoop';
+import {
+  parseOpenExplanatoryQuestion,
+  synthesizeOpenCausalResponse,
+} from './openCausalSynthesis';
 import {
   auditCodeAgainstSkills,
   InstalledMarkdownSkill,
@@ -444,6 +518,10 @@ export interface DiscourseState {
   } | null;
   /** Session-scoped negative cache of gap keys that returned empty, ambiguous, or rejected during auto-research */
   failedResearchGapKeys?: string[];
+  /** Active unbounded Root Intelligence Tree (fixed root, unlimited multi-modal growth) */
+  activeRootIntelligenceTree?: RootIntelligenceTree | null;
+  /** Session-scoped Self-Composing Arabic Root Algebra Lattice (concepts + induced cross-domain laws) */
+  rootAlgebraLattice?: RootAlgebraLattice;
 }
 
 export interface DialogueMessage {
@@ -511,6 +589,16 @@ export interface DialogueMessage {
   jsonAgentEnvelope?: JsonAgentEnvelope;
   /** Whether the UI should expand the structured JSON envelope immediately for this turn */
   showJsonOutput?: boolean;
+  /** Dual-pole parametric blueprint synthesized by the Self-Composing Arabic Root Algebra engine */
+  algebraicBlueprint?: SelfComposedBlueprint;
+  /** Structured output card for Universal Arabic Theory Induction, Analogy, Goal Planning, or Counterfactuals */
+  universalTheoryCard?: UniversalTheoryCardPayload;
+  /** Structured output card for 4-Pillar Classical Arabic Rules Coverage (Ṣarf, Naḥw, Balāghah, Faṣāḥah) & Emergent Fluency */
+  arabicRulesCoverageCard?: ArabicRulesCoverageCardPayload;
+  /** Live progressive thinking steps captured while reasoning, tooling, and synthesizing this turn */
+  reasoningTrace?: readonly ReasoningTraceStep[];
+  /** Enthusiastic algebraic Action Brief & Open-Equation Closure summary for this turn */
+  turnActionBrief?: TurnActionBrief;
   durationMs?: number;
   timestamp: number;
 }
@@ -553,6 +641,7 @@ export function createInitialDiscourseState(): DiscourseState {
     salienceRegister: createEmptySalienceRegister(),
     acknowledgedSpanIds: [],
     promotedSpanIds: [],
+    rootAlgebraLattice: createEmptyRootAlgebraLattice(),
     activeUnmappedSpans: [],
     pendingBlockedExecution: null,
     lastClosureDependencyGraph: {},
@@ -1071,6 +1160,10 @@ export interface ProcessDialogueParams {
   onNeuralModelUpdated?: (model: RootGraphNeuralTransformer) => void;
   /** Optional explicit dialogue history supplied by UI callers */
   recentMessages?: DialogueMessage[];
+  /** Optional progressive reasoning callback invoked live as living roots, rules, tools, and briefs execute */
+  onProgress?: ReasoningProgressCallback;
+  /** Internal shared progressive tracer passed from processDialogueTurn to sub-engines */
+  _tracer?: LivingReasoningTracer;
   /** Internal recursion guard when executing multi-sentence paragraphs */
   _isParagraphChild?: boolean;
   /** Internal recursion guard when lossless frontend re-dispatches normalized prose */
@@ -1294,16 +1387,123 @@ export async function processDialogueTurn(
   const dialectPreview = !effectiveInput.startsWith('/')
     ? normalizeArabicDialect(effectiveInput)
     : null;
+  const tracer = !params._isParagraphChild
+    ? (params._tracer ?? new LivingReasoningTracer(params.onProgress))
+    : undefined;
+
+  if (tracer) {
+    const domain = detectQueryDomainZeroRegex(effectiveInput);
+    const previewRoots = extractLivingRootsPreview(effectiveInput);
+    const eqStepId = await tracer.beginPhase({
+      phase: 'OPEN_EQUATION',
+      titleAr: `تحليل المقصد والجذور الحية (${domain.domainAr})…`,
+      titleEn: `Analyzing intent & living roots (${domain.domainEn})…`,
+      detailAr:
+        previewRoots.length > 0
+          ? `جذور أولية: ${previewRoots.map((r) => `(${r})`).join(' · ')}`
+          : 'قراءة البنية الصرفية والدلالية',
+      detailEn:
+        previewRoots.length > 0
+          ? `Living roots: ${previewRoots.map((r) => `(${r})`).join(' · ')}`
+          : 'Parsing morphological & semantic structure',
+    });
+    tracer.completePhase(eqStepId);
+  }
+
   const effectiveParams: ProcessDialogueParams = {
     ...params,
     userInput: effectiveInput,
+    _tracer: tracer,
     _customSchema: jsonDirective.customSchema ?? params._customSchema ?? null,
   };
-  const out = await processDialogueTurnCore(effectiveParams, {
+  let out = await processDialogueTurnCore(effectiveParams, {
     originalDisplayInput: originalTrimmed,
     hasJsonPrefix: jsonDirective.hasJsonPrefix,
     wantsJsonOutput,
   });
+
+  // CROSS-TURN EXECUTABLE RULE COMPOSITION & FLUENT ARABIC ANSWER SYNTHESIS:
+  // Runs AFTER all formal deduction, Wikidata, axiom-pack, stateful-equation,
+  // universal-theory, open-causal (Form VII), and causal-trap checks so those
+  // specialized engines keep 100% precedence. Whenever an open unseen Arabic
+  // question (e.g. "ما هي الجاذبية؟", "كيف تعمل الشمس؟") was NOT formally
+  // deduced, compile learned rules from prior turns into executable operators
+  // (O_fasahah ∘ O_balaghah ∘ O_nahw ∘ O_sarf) and synthesize a grounded,
+  // fluent Classical Arabic answer with full operator provenance.
+  const openArQuestion = !params._isParagraphChild
+    ? parseOpenUnseenArabicQuestion(effectiveInput)
+    : null;
+  if (
+    openArQuestion &&
+    effectiveParams.autoResearchGaps !== false &&
+    !isCausalWhyHallucinationTrap(effectiveInput) &&
+    out.assistantMessage.status !== 'DEDUCED' &&
+    !out.assistantMessage.universalTheoryCard &&
+    !out.assistantMessage.arabicRulesCoverageCard &&
+    !out.assistantMessage.algebraicBlueprint &&
+    !out.assistantMessage.toolUsed &&
+    !out.assistantMessage.text.includes('انْفَعَلَ') &&
+    !(
+      openArQuestion.questionKind === 'WHY_CAUSE' &&
+      out.assistantMessage.status === 'VERIFIED'
+    )
+  ) {
+    const baseSitComp = out.nextState.situationState ?? createEmptySituationState();
+    const priorLearnComp =
+      baseSitComp.autonomousLanguageLearning ?? createEmptyAutonomousLearningState();
+    const priorWebComp = baseSitComp.webArabicRules ?? [];
+    const compStartMs = Date.now();
+
+    const composed = await composeAndSynthesizeFluentArabicAnswer({
+      questionAr: effectiveInput,
+      topicAr: openArQuestion.topicAr,
+      questionKind: openArQuestion.questionKind,
+      webArabicRules: priorWebComp,
+      learningState: priorLearnComp,
+      autoResearchEnabled: true,
+      searchProvider: effectiveParams.broadWebSearchProvider ?? fetchServerBroadWebSearch,
+      tracer,
+    });
+
+    if (composed.groundedSources.length > 0 || priorWebComp.length > 0 || priorLearnComp.coveredPhenomena.length > 0) {
+      const nextLearnComp = {
+        ...priorLearnComp,
+        compositionsExecuted: (priorLearnComp.compositionsExecuted ?? 0) + 1,
+        lastComposedOperatorIds: composed.executedOperators.map((o) => o.operatorId),
+      };
+      const composedBrief = buildComposedAnswerActionBrief({
+        userInput: originalTrimmed,
+        composed,
+      });
+
+      out = {
+        ...out,
+        assistantMessage: {
+          ...out.assistantMessage,
+          text: composed.synthesizedAnswerAr,
+          arabicText: undefined,
+          speechAct: 'ASSERT',
+          arabicIR: `Compose(${composed.executedOperators.map((o) => o.sourceRuleId).join(' ∘ ')}) → Fluency(${composed.finalFluencyScore}%)`,
+          sourceUrl: composed.groundedSources[0]?.url,
+          autoResearched: composed.groundedSources.length > 0,
+          proofHash: composed.certificate.digest,
+          proofCertificate: composed.certificate,
+          status: 'VERIFIED',
+          turnActionBrief: composedBrief,
+          durationMs: Math.max(1, Date.now() - compStartMs),
+        },
+        nextState: {
+          ...out.nextState,
+          situationState: {
+            ...baseSitComp,
+            stepCounter: baseSitComp.stepCounter + 1,
+            autonomousLanguageLearning: nextLearnComp,
+          },
+        },
+      };
+    }
+  }
+
   if (out.userMessage.text !== originalTrimmed) {
     out.userMessage.text = originalTrimmed;
   }
@@ -1332,6 +1532,8 @@ export async function processDialogueTurn(
     Boolean(msg.losslessSummary) ||
     Boolean(msg.unmappedSpans?.length) ||
     Boolean(msg.jsonAgentEnvelope) ||
+    Boolean(msg.arabicRulesCoverageCard) ||
+    Boolean(msg.turnActionBrief?.composedOperators?.length) ||
     (Boolean(enrichedOut.paragraphResults) && msg.speechAct === 'QUERY') ||
     effectiveInput.startsWith('/');
 
@@ -1568,6 +1770,58 @@ export async function processDialogueTurn(
     };
   }
 
+  if (tracer && !params._isParagraphChild) {
+    const briefStepId = await tracer.beginPhase({
+      phase: 'BRIEF_SYNTHESIZE',
+      titleAr: 'تلخيص النتائج والخطوات المنفّذة…',
+      titleEn: 'Summarizing findings & actions…',
+    });
+
+    const card = enrichedOut.assistantMessage.arabicRulesCoverageCard;
+    const activeCycle =
+      card?.kind === 'AUTONOMOUS_EXPANSION'
+        ? card.cycle
+        : (card?.kind === 'ANALYSIS' || card?.kind === 'FLUENCY_OPTIMIZATION') && card.autonomousCycle
+          ? card.autonomousCycle
+          : undefined;
+
+    const brief =
+      enrichedOut.assistantMessage.turnActionBrief ??
+      (activeCycle
+        ? buildAutonomousCycleActionBrief({
+            userInput: originalTrimmed,
+            cycle: activeCycle,
+          })
+        : buildGeneralTurnActionBrief({
+            userInput: originalTrimmed,
+            assistantStatus: enrichedOut.assistantMessage.status,
+            arabicIR: enrichedOut.assistantMessage.arabicIR,
+            proofHash: enrichedOut.assistantMessage.proofHash,
+            hasUniversalTheory: Boolean(enrichedOut.assistantMessage.universalTheoryCard),
+            hasAlgebraicBlueprint: Boolean(enrichedOut.assistantMessage.algebraicBlueprint),
+            hasArabicRulesCard: Boolean(card),
+            hasWebResearch: Boolean(
+              enrichedOut.assistantMessage.autoResearched ||
+                enrichedOut.assistantMessage.sourceUrl ||
+                card?.kind === 'WEB_HARVEST'
+            ),
+            hasAbductiveHypotheses: Boolean(
+              enrichedOut.assistantMessage.abductiveHypotheses?.length
+            ),
+            extraRoots: (enrichedOut.assistantMessage.thinkingTrace?.step2CliticsAndUnzip ?? [])
+              .map((t) => t.root)
+              .filter((r) => Boolean(r && r.includes('-'))),
+          }));
+
+    tracer.completePhase(briefStepId, {
+      detailAr: `${brief.domainAr} · ${brief.toolsInvoked.length} أدوات · ${brief.livingRootsFound.length} جذور حية`,
+      detailEn: `${brief.domainEn} · ${brief.toolsInvoked.length} tool(s) · ${brief.livingRootsFound.length} living root(s)`,
+    });
+
+    enrichedOut.assistantMessage.turnActionBrief = brief;
+    enrichedOut.assistantMessage.reasoningTrace = tracer.finalizeAll();
+  }
+
   return enrichedOut;
 }
 
@@ -1668,6 +1922,1019 @@ async function processDialogueTurnCore(
       },
       nextState,
     };
+  }
+
+  // ==========================================================================
+  // 0.0-ARABIC-FOUR-PILLAR-RULES: FINITE CLASSICAL ARABIC RULES COVERAGE
+  //   (الصرف · النحو · البلاغة · الفصاحة), LIVE WEB HARVESTER & EMERGENT FLUENCY
+  // ==========================================================================
+  if (!params._isParagraphChild && !originalRawInput.startsWith('/')) {
+    const arRulesIntent = parseArabicRulesCoverageRequest(originalRawInput);
+    if (arRulesIntent) {
+      const baseSitR = nextState.situationState ?? createEmptySituationState();
+      const existingWebRules = baseSitR.webArabicRules ?? [];
+      const isArReq = arRulesIntent.isArabicPrompt;
+
+      if (arRulesIntent.kind === 'ANALYZE_FOUR_PILLARS') {
+        const autoCycle = await runAutonomousArabicRuleLearningCycle({
+          arabicText: arRulesIntent.targetText,
+          corpus: params.corpus,
+          existingWebRules,
+          priorLearningState: baseSitR.autonomousLanguageLearning,
+          autoResearchEnabled: params.autoResearchGaps !== false,
+          searchProvider: params.broadWebSearchProvider ?? fetchServerBroadWebSearch,
+          tracer: params._tracer,
+        });
+        const activeWebRulesAfter = autoCycle.mergedWebRules;
+        if (autoCycle.triggered) {
+          nextState = {
+            ...nextState,
+            situationState: {
+              ...baseSitR,
+              stepCounter: baseSitR.stepCounter + 1,
+              webArabicRules: [...activeWebRulesAfter],
+              autonomousLanguageLearning: autoCycle.nextLearningState,
+            },
+          };
+        }
+        const report = analyzeArabicFourPillars(arRulesIntent.targetText, activeWebRulesAfter);
+        const ledger = computeArabicRuleCoverageLedger(activeWebRulesAfter);
+        const derivSteps: ProofDerivationStep[] = [
+          ...report.pillars.map((p) => ({
+            stepId: `pillar-${p.pillar.toLowerCase()}`,
+            rule: `ARABIC_${p.pillar}_ALGEBRA_EVAL`,
+            inputs: [report.input],
+            output: `${p.pillar}=${p.score}% (rules=${p.triggeredRuleIds.join(',') || 'CORE'}, defects=${p.defectCount}, devices=${p.deviceCount})`,
+          })),
+          ...(autoCycle.triggered ? autoCycle.certificate.derivationSteps : []),
+        ];
+        const cert = await mintProofCertificate({
+          kind: 'UNIVERSAL_RULE_COMPILE',
+          derivationSteps: derivSteps,
+          groundedReferences: [
+            'ARABIC_FOUR_PILLAR_ALGEBRA',
+            `OVERALL_FLUENCY:${report.overallFluencyScore}`,
+            `MAKHARIJ_HARMONY:${report.makharij.harmonyScore}`,
+            `BALAGHAH_DEVICES:${report.balaghahDevices.length}`,
+            `DEFECTS:${report.defects.length}`,
+            ...(autoCycle.triggered
+              ? [
+                  `AUTO_GAPS:${autoCycle.uncoveredGapsTriggered.length}`,
+                  `AUTO_ROOTS:${autoCycle.newlySeededRoots.length}`,
+                  `AUTO_WEB_RULES:${autoCycle.newlyAcquiredWebRules.length}`,
+                ]
+              : []),
+          ],
+        });
+
+        const pillarScoresAr = report.pillars
+          .map((p) => `${p.labelAr}: ${p.score}%`)
+          .join(' · ');
+        const deviceSummaryAr =
+          report.balaghahDevices.length > 0
+            ? `\nالمحسنات والأساليب البلاغية المرصودة: ${report.balaghahDevices.map((d) => `${d.deviceAr} (${d.witness})`).join('، ')}.`
+            : '';
+        const defectSummaryAr =
+          report.defects.length > 0
+            ? `\nالعلل المرصودة (${report.defects.length}): ${report.defects.map((d) => d.titleAr).join('، ')}.`
+            : '\nسلمت العبارة من تنافر الحروف ومخالفة القياس وضعف التأليف.';
+        const autoSummaryAr = autoCycle.triggered ? `\n${autoCycle.summaryAr}` : '';
+
+        const answerAr = `تقييم الفصاحة والبلاغة الجبري (${report.overallFluencyScore}% — ${report.fluencyGradeAr}): ${pillarScoresAr}.${deviceSummaryAr}${defectSummaryAr}${autoSummaryAr}`;
+        const answerEn = `4-Pillar Classical Arabic Evaluation (${report.overallFluencyScore}% — ${report.fluencyGradeEn}): ${report.pillars.map((p) => `${p.pillar} ${p.score}%`).join(' · ')}. Makhārij harmony ${report.makharij.harmonyScore}%, ${report.balaghahDevices.length} Balāghah device(s), ${report.defects.length} defect(s).${autoCycle.triggered ? ` ${autoCycle.summaryEn}` : ''}`;
+
+        const msR = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: isArReq ? answerAr : answerEn,
+            arabicText: isArReq ? undefined : answerAr,
+            speechAct: 'ASSERT',
+            arabicIR: `FourPillar(${report.overallFluencyScore}%) · Makhārij(${report.makharij.harmonyScore}%)`,
+            proofHash: cert.digest,
+            proofCertificate: cert,
+            parentFactHashes: params.facts.map((f) => f.proofHash),
+            status: report.defects.length === 0 ? 'VERIFIED' : 'OK',
+            arabicRulesCoverageCard: {
+              kind: 'ANALYSIS',
+              titleAr: 'التحليل الجبري للأركان الأربعة والتوسيع التلقائي للقواعد',
+              titleEn: '4-Pillar Classical Arabic Analysis & Auto-Expansion',
+              report,
+              ledger,
+              autonomousCycle: autoCycle.triggered ? autoCycle : undefined,
+            },
+            durationMs: msR,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      if (arRulesIntent.kind === 'OPTIMIZE_FLUENCY') {
+        const autoCycle = await runAutonomousArabicRuleLearningCycle({
+          arabicText: arRulesIntent.targetText,
+          corpus: params.corpus,
+          existingWebRules,
+          priorLearningState: baseSitR.autonomousLanguageLearning,
+          autoResearchEnabled: params.autoResearchGaps !== false,
+          searchProvider: params.broadWebSearchProvider ?? fetchServerBroadWebSearch,
+          tracer: params._tracer,
+        });
+        const activeWebRulesAfter = autoCycle.mergedWebRules;
+        if (autoCycle.triggered) {
+          nextState = {
+            ...nextState,
+            situationState: {
+              ...baseSitR,
+              stepCounter: baseSitR.stepCounter + 1,
+              webArabicRules: [...activeWebRulesAfter],
+              autonomousLanguageLearning: autoCycle.nextLearningState,
+            },
+          };
+        }
+        const realization = autoCycle.fluencyRealization;
+        const ledger = computeArabicRuleCoverageLedger(activeWebRulesAfter);
+        const derivSteps: ProofDerivationStep[] =
+          realization.appliedRepairs.length > 0
+            ? realization.appliedRepairs.map((rep, idx) => ({
+                stepId: `fluency-fix-${idx + 1}`,
+                rule: `EMERGENT_FLUENCY_${rep.ruleId}`,
+                inputs: [rep.before],
+                output: `${rep.after} (${rep.pillar})`,
+              }))
+            : [
+                {
+                  stepId: 'fluency-verified',
+                  rule: 'EMERGENT_FLUENCY_EQUILIBRIUM',
+                  inputs: [realization.original],
+                  output: `AlreadyOptimal(${realization.afterReport.overallFluencyScore}%)`,
+                },
+              ];
+
+        const cert = await mintProofCertificate({
+          kind: 'UNIVERSAL_RULE_COMPILE',
+          derivationSteps: derivSteps,
+          groundedReferences: [
+            'EMERGENT_ARABIC_FLUENCY_OPTIMIZER',
+            `BEFORE:${realization.beforeReport.overallFluencyScore}`,
+            `AFTER:${realization.afterReport.overallFluencyScore}`,
+            `REPAIRS:${realization.appliedRepairs.length}`,
+          ],
+        });
+
+        const answerAr = realization.changed
+          ? `تم تقويم العبارة جبرياً عبر قواعد الصرف والنحو والفصاحة (${realization.beforeReport.overallFluencyScore}% ← ${realization.afterReport.overallFluencyScore}%):\n«${realization.optimized}»`
+          : `العبارة متوافقة مع قواعد الصرف والنحو والفصاحة (${realization.afterReport.overallFluencyScore}% — ${realization.afterReport.fluencyGradeAr}) ولا تحتاج إلى تعديل بنيوي:\n«${realization.optimized}»`;
+        const answerEn = realization.changed
+          ? `Algebraically polished via Ṣarf/Naḥw/Faṣāḥah rules (${realization.beforeReport.overallFluencyScore}% → ${realization.afterReport.overallFluencyScore}%, ${realization.appliedRepairs.length} repair(s)): "${realization.optimized}"`
+          : `Input already satisfies active 4-pillar Classical Arabic rules (${realization.afterReport.overallFluencyScore}% — ${realization.afterReport.fluencyGradeEn}).`;
+
+        const msR = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: isArReq ? answerAr : answerEn,
+            arabicText: isArReq ? undefined : answerAr,
+            speechAct: 'ASSERT',
+            arabicIR: realization.optimized,
+            proofHash: cert.digest,
+            proofCertificate: cert,
+            parentFactHashes: params.facts.map((f) => f.proofHash),
+            status: 'VERIFIED',
+            arabicRulesCoverageCard: {
+              kind: 'FLUENCY_OPTIMIZATION',
+              titleAr: 'التحسين الجبري للفصاحة والتدريب التلقائي',
+              titleEn: 'Algebraic 4-Pillar Emergent Fluency & Training',
+              realization,
+              ledger,
+              autonomousCycle: autoCycle.triggered ? autoCycle : undefined,
+            },
+            durationMs: msR,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      if (arRulesIntent.kind === 'COVERAGE_STATUS') {
+        const ledger = computeArabicRuleCoverageLedger(existingWebRules);
+        const cert = await mintProofCertificate({
+          kind: 'UNIVERSAL_RULE_COMPILE',
+          derivationSteps: ledger.pillars.map((p) => ({
+            stepId: `cov-${p.pillar.toLowerCase()}`,
+            rule: `FINITE_RULE_COVERAGE_${p.pillar}`,
+            inputs: [`BuiltIn=${p.builtInRules}`, `Web=${p.webAcquiredRules}`],
+            output: `${p.totalActiveRules}/${p.finiteCanonicalTarget} (${p.coveragePercent}%)`,
+          })),
+          groundedReferences: [
+            'ARABIC_FOUR_PILLAR_COVERAGE_LEDGER',
+            `TOTAL_RULES:${ledger.totalActiveRules}`,
+            `WEB_RULES:${ledger.totalWebRules}`,
+            `COVERAGE_PCT:${ledger.overallCoveragePercent}`,
+          ],
+        });
+
+        const breakdownAr = ledger.pillars
+          .map((p) => `${p.labelAr}: ${p.totalActiveRules}/${p.finiteCanonicalTarget} (${p.coveragePercent}%)`)
+          .join(' · ');
+        const answerAr = `سجل التغطية المنتهية لقواعد العربية الأربعة (${ledger.overallCoveragePercent}% — ${ledger.totalActiveRules} قاعدة نشطة منها ${ledger.totalWebRules} من الويب): ${breakdownAr}.`;
+        const answerEn = `Finite 4-Pillar Classical Arabic Rules Coverage (${ledger.overallCoveragePercent}% — ${ledger.totalActiveRules}/${ledger.finiteCanonicalTarget} active, ${ledger.totalWebRules} web-acquired): ${ledger.pillars.map((p) => `${p.pillar} ${p.coveragePercent}%`).join(' · ')}.`;
+
+        const msR = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: isArReq ? answerAr : answerEn,
+            arabicText: isArReq ? undefined : answerAr,
+            speechAct: 'QUERY',
+            arabicIR: `Coverage(${ledger.overallCoveragePercent}%) · Rules(${ledger.totalActiveRules}/${ledger.finiteCanonicalTarget})`,
+            proofHash: cert.digest,
+            proofCertificate: cert,
+            parentFactHashes: params.facts.map((f) => f.proofHash),
+            status: 'VERIFIED',
+            arabicRulesCoverageCard: {
+              kind: 'COVERAGE_LEDGER',
+              titleAr: 'سجل التغطية المنتهية لقواعد العربية (الصرف · النحو · البلاغة · الفصاحة)',
+              titleEn: 'Finite 4-Pillar Arabic Rules Coverage Ledger',
+              ledger,
+              webRules: existingWebRules,
+            },
+            durationMs: msR,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      // HARVEST_WEB_RULES: Live web search -> zero-regex extraction -> 4-pillar algebraic verification -> persist
+      const searchProvider = params.broadWebSearchProvider ?? fetchServerBroadWebSearch;
+      const harvest = await harvestArabicRulesFromWeb({
+        targetPillar: arRulesIntent.targetPillar,
+        customTopicAr: arRulesIntent.customTopicAr,
+        existingWebRules,
+        searchProvider,
+      });
+
+      if (harvest.ok && harvest.newlyAcquiredRules.length > 0) {
+        nextState = {
+          ...nextState,
+          situationState: {
+            ...baseSitR,
+            stepCounter: baseSitR.stepCounter + 1,
+            webArabicRules: [...harvest.mergedWebRules],
+          },
+        };
+      }
+
+      const msR = elapsedMs();
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: isArReq ? harvest.summaryAr : harvest.summaryEn,
+          arabicText: isArReq ? undefined : harvest.summaryAr,
+          speechAct: 'ASSERT',
+          arabicIR: `WebRuleHarvest(${harvest.targetPillar}) -> +${harvest.newlyAcquiredRules.length} rules (${harvest.coverageAfter.overallCoveragePercent}%)`,
+          proofHash: harvest.certificate?.digest,
+          proofCertificate: harvest.certificate,
+          parentFactHashes: params.facts.map((f) => f.proofHash),
+          status: harvest.ok ? 'VERIFIED' : 'HALTED',
+          arabicRulesCoverageCard: {
+            kind: 'WEB_HARVEST',
+            titleAr: 'توسيع تغطية القواعد العربية من الويب والتحقق الجبري',
+            titleEn: 'Live Web Arabic Rules Coverage Harvest',
+            harvest,
+          },
+          durationMs: msR,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
+    // ZERO-MANUAL-TRIGGER AUTONOMOUS INTENT EXPANSION:
+    // Any natural Arabic utterance (not a question or universal-theory induction prompt)
+    // containing unseen Classical Arabic linguistic rules (الحال، المفعول المطلق، التمييز،
+    // المفعول لأجله، الاستثناء، النداء، التوكيد المعنوي، الممنوع من الصرف، المبني للمجهول)
+    // automatically seeds unseen roots, expands rules from the web using the codebase
+    // Slab Base, and trains to emergent fluency!
+    if (
+      containsArabicScript(originalRawInput) &&
+      !originalRawInput.trim().endsWith('؟') &&
+      !originalRawInput.trim().endsWith('?')
+    ) {
+      // Zero-regex guard: never hijack mathematical formulas, skill definitions (`عرّف`), or code expressions
+      let hasFormulaOrDigit = false;
+      for (let i = 0; i < originalRawInput.length; i++) {
+        const ch = originalRawInput.charCodeAt(i);
+        if (
+          (ch >= 0x0030 && ch <= 0x0039) || // 0-9
+          (ch >= 0x0660 && ch <= 0x0669) || // Arabic-Indic digits
+          ch === 0x002a || // *
+          ch === 0x002b || // +
+          ch === 0x003d || // =
+          ch === 0x002f || // /
+          ch === 0x0028 || // (
+          ch === 0x0029 || // )
+          (ch >= 0x0041 && ch <= 0x005a) || // A-Z
+          (ch >= 0x0061 && ch <= 0x007a) // a-z
+        ) {
+          hasFormulaOrDigit = true;
+          break;
+        }
+      }
+      const trimmedAr = originalRawInput.trim();
+      const isSkillOrMathCommand =
+        hasFormulaOrDigit ||
+        trimmedAr.startsWith('عرّف') ||
+        trimmedAr.startsWith('عرف ') ||
+        trimmedAr.startsWith('احسب');
+
+      const baseSitAuto = nextState.situationState ?? createEmptySituationState();
+      const activeTheoryProbe = baseSitAuto.morphoTheoryState ?? createEmptyMorphoTheoryState();
+      const hasTheoryProbe =
+        activeTheoryProbe.concreteLaws.length > 0 ||
+        activeTheoryProbe.rootMetaLaws.length > 0 ||
+        activeTheoryProbe.episodes.length > 0;
+      const isUniversalTheoryPrompt = Boolean(
+        parseUniversalTheoryRequest(originalRawInput, hasTheoryProbe)
+      );
+
+      if (!isSkillOrMathCommand && !isUniversalTheoryPrompt) {
+        const priorLearn = baseSitAuto.autonomousLanguageLearning;
+        const priorWeb = baseSitAuto.webArabicRules ?? [];
+        const probeGaps = detectUnseenArabicRuleGaps(
+          originalRawInput,
+          priorLearn?.coveredPhenomena ?? [],
+          priorWeb
+        );
+        const hasUncoveredPhenomenon = probeGaps.some((g) => !g.alreadyCovered);
+
+        if (hasUncoveredPhenomenon) {
+          const cycle = await runAutonomousArabicRuleLearningCycle({
+            arabicText: originalRawInput,
+            corpus: params.corpus,
+            existingWebRules: priorWeb,
+            priorLearningState: priorLearn,
+            autoResearchEnabled: params.autoResearchGaps !== false,
+            searchProvider: params.broadWebSearchProvider ?? fetchServerBroadWebSearch,
+            tracer: params._tracer,
+          });
+
+          nextState = {
+            ...nextState,
+            situationState: {
+              ...baseSitAuto,
+              stepCounter: baseSitAuto.stepCounter + 1,
+              webArabicRules: [...cycle.mergedWebRules],
+              autonomousLanguageLearning: cycle.nextLearningState,
+            },
+          };
+
+          const msAuto = elapsedMs();
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: cycle.summaryAr,
+              arabicText: undefined,
+              speechAct: 'ASSERT',
+              arabicIR: `AutoSlabExpand(+${cycle.newlyAcquiredWebRules.length} rules, +${cycle.newlySeededRoots.length} roots) → Fluency(${cycle.fluencyRealization.afterReport.overallFluencyScore}%)`,
+              proofHash: cycle.certificate.digest,
+              proofCertificate: cycle.certificate,
+              parentFactHashes: params.facts.map((f) => f.proofHash),
+              status: 'VERIFIED',
+              arabicRulesCoverageCard: {
+                kind: 'AUTONOMOUS_EXPANSION',
+                titleAr: 'التوسيع التلقائي لقواعد العربية وغرس الجذور والتدريب على الفصاحة',
+                titleEn: 'Autonomous Slab-Base Rule Expansion, Root Seeding & Fluency Training',
+                cycle,
+              },
+              durationMs: msAuto,
+              timestamp: Date.now(),
+            },
+            nextState,
+          };
+        }
+      }
+    }
+  }
+
+  // ==========================================================================
+  // 0.0-UNIVERSAL-THEORY: OPEN ARABIC MORPHO-ALGEBRAIC THEORY INDUCER,
+  //   ROOT-POLYMORPHIC META-LAWS, ANALOGICAL TRANSFER, PLANNER & COUNTERFACTUALS
+  // ==========================================================================
+  if (!params._isParagraphChild && !originalRawInput.startsWith('/')) {
+    const baseSitU = nextState.situationState ?? createEmptySituationState();
+    const activeTheory = baseSitU.morphoTheoryState ?? createEmptyMorphoTheoryState();
+    const hasTheory =
+      activeTheory.concreteLaws.length > 0 ||
+      activeTheory.rootMetaLaws.length > 0 ||
+      activeTheory.episodes.length > 0;
+    let universalReq = parseUniversalTheoryRequest(originalRawInput, hasTheory);
+
+    // Multi-turn scientific dialogue continuation: if an open latent condition π_k(?v) is pending
+    // and the user supplies Arabic entity state/property declarations (`الحطب جاف. الورق جاف. الحجر رطب.`),
+    // automatically route into theory refinement without requiring a command prefix!
+    if (
+      !universalReq &&
+      (activeTheory.latentHypotheses?.length ?? 0) > 0 &&
+      containsArabicScript(originalRawInput) &&
+      !originalRawInput.trim().endsWith('؟') &&
+      !originalRawInput.trim().endsWith('?')
+    ) {
+      const probeEps = parseOpenArabicEpisodes(originalRawInput, baseSitU.stepCounter + 1);
+      const probeAtoms = probeEps.flatMap((ep) => ep.atoms);
+      if (probeAtoms.length >= 1 && probeAtoms.every((a) => isContextualPropertyAtom(a))) {
+        universalReq = {
+          kind: 'INDUCE_THEORY',
+          body: originalRawInput,
+          language: 'ar',
+        };
+      }
+    }
+
+    if (universalReq) {
+      const isArReq = universalReq.language === 'ar';
+
+      if (universalReq.kind === 'INDUCE_THEORY') {
+        const indReport = induceMorphoAlgebraicTheory({
+          priorState: activeTheory,
+          rawInputText: universalReq.body,
+          stepStamp: baseSitU.stepCounter + 1,
+        });
+
+        const existingIrRules = baseSitU.irRules ?? [];
+        const existingIrRaw = new Set(existingIrRules.map((r) => r.rawText));
+        const mergedIrRules = [
+          ...existingIrRules,
+          ...indReport.compiledIRRules.filter((r) => !existingIrRaw.has(r.rawText)),
+        ];
+
+        const derivSteps: ProofDerivationStep[] = [
+          ...indReport.newlyParsedEpisodes.map((ep) => ({
+            stepId: `parse-${ep.episodeId}`,
+            rule: 'OPEN_ARABIC_NAHW_SARF_PARSE',
+            inputs: [ep.rawText],
+            output: ep.atoms
+              .map((a) => `Φ_${a.slot === 'state_property' ? 'STATE' : a.form}(${a.root})(${a.args.join(',')})`)
+              .join(' → '),
+          })),
+          ...indReport.state.concreteLaws.map((l) => ({
+            stepId: `law-${l.id}`,
+            rule:
+              l.status === 'REFINED'
+                ? 'COUNTEREXAMPLE_DRIVEN_GUARD_REFINEMENT'
+                : 'PLOTKIN_LGG_MDL_INDUCTION',
+            inputs: [
+              ...l.witnesses,
+              ...(l.resolvedCounterexample ? [`RESOLVED_CE: ${l.resolvedCounterexample}`] : []),
+            ],
+            output: `${l.formalNotation} [Δ_MDL=${l.mdlGainBits}b]`,
+          })),
+          ...indReport.state.rootMetaLaws.map((m) => ({
+            stepId: `meta-${m.id}`,
+            rule: 'SECOND_ORDER_ROOT_META_LAW_INDUCTION',
+            inputs: [...m.witnesses],
+            output: `${m.formalNotation} [roots=${m.distinctRoots.join(',')}, Δ_MDL=${m.mdlGainBits}b]`,
+          })),
+          ...indReport.state.falsifiedLaws.map((f) => ({
+            stepId: `falsified-${f.id}`,
+            rule: 'COUNTEREXAMPLE_FALSIFICATION_HALT',
+            inputs: [f.falsifiedBy ?? 'counterexample'],
+            output: `REJECTED(${f.formalNotation})`,
+          })),
+          ...indReport.abducedLatentConditions.map((lc) => ({
+            stepId: `latent-${lc.id}`,
+            rule: 'LATENT_CONDITION_ABDUCTION',
+            inputs: [
+              `S+={${lc.positiveEntities.join(',')}}`,
+              `S-={${lc.counterexampleEntities.join(',')}}`,
+            ],
+            output: `${lc.id}(${lc.targetVarName}) [LATENT_CONDITION_NEEDED]`,
+          })),
+        ];
+
+        const cert = await mintProofCertificate({
+          kind: 'UNIVERSAL_RULE_COMPILE',
+          derivationSteps:
+            derivSteps.length > 0
+              ? derivSteps
+              : [
+                  {
+                    stepId: 'theory-observe',
+                    rule: 'OPEN_ARABIC_THEORY_OBSERVE',
+                    inputs: [universalReq.body],
+                    output: `EPISODES:${indReport.newlyParsedEpisodes.length}`,
+                  },
+                ],
+          groundedReferences: [
+            'UNIVERSAL_ARABIC_THEORY_INDUCER',
+            `CONCRETE_LAWS:${indReport.state.concreteLaws.length}`,
+            `REFINED_LAWS:${indReport.state.concreteLaws.filter((l) => l.status === 'REFINED').length}`,
+            `META_LAWS:${indReport.state.rootMetaLaws.length}`,
+            `LATENT_HYPOTHESES:${indReport.abducedLatentConditions.length}`,
+            `MDL_GAIN_BITS:${indReport.totalMdlGainBits}`,
+          ],
+        });
+
+        nextState = {
+          ...nextState,
+          situationState: {
+            ...baseSitU,
+            stepCounter: baseSitU.stepCounter + 1,
+            irRules: mergedIrRules,
+            morphoTheoryState: indReport.state,
+            eventLog: [
+              ...baseSitU.eventLog,
+              {
+                step: baseSitU.stepCounter + 1,
+                kind: 'THEORY_INDUCTION',
+                premise: originalRawInput,
+                summary: `Induced ${indReport.state.concreteLaws.length} causal (${indReport.state.concreteLaws.filter((l) => l.status === 'REFINED').length} refined) + ${indReport.state.rootMetaLaws.length} root meta-laws (Δ_MDL=+${indReport.totalMdlGainBits}b)`,
+                proofHash: cert.digest,
+              },
+            ],
+          },
+        };
+
+        const lawCount =
+          indReport.state.concreteLaws.length + indReport.state.rootMetaLaws.length;
+        const refinedCount = indReport.state.concreteLaws.filter(
+          (l) => l.status === 'REFINED'
+        ).length;
+        const summaryLines: string[] = [];
+        for (const m of indReport.state.rootMetaLaws) {
+          summaryLines.push(`قانون وزني كلي (${m.id}): ${m.arabicNotation}`);
+        }
+        for (const l of indReport.state.concreteLaws) {
+          const prefixAr =
+            l.status === 'REFINED'
+              ? `قانون سببي منقّح بشرط سياقي (${l.id})`
+              : `قانون سببي (${l.id})`;
+          summaryLines.push(`${prefixAr}: ${l.arabicNotation}`);
+        }
+        if (indReport.state.falsifiedLaws.length > 0) {
+          summaryLines.push(
+            `قوانين أُبطِلت بمثال مضاد: ${indReport.state.falsifiedLaws.length}`
+          );
+        }
+        for (const lc of indReport.abducedLatentConditions) {
+          summaryLines.push(`فرضية صفة كامنة (${lc.id}): ${lc.questionAr}`);
+        }
+
+        const answerAr =
+          lawCount > 0
+            ? refinedCount > 0 && indReport.newlyRefinedLaws.length > 0
+              ? `تم تنقيح النظرية وتكوين ${refinedCount} قانون سببي منقّح بشرط سياقي (وإجمالي ${indReport.state.concreteLaws.length} قانون سببي و${indReport.state.rootMetaLaws.length} قانون وزني كلي) من ${indReport.state.episodes.length} مشاهدات (صفر أمثلة مضادة متبقية):\n${summaryLines.join('\n')}`
+              : `تم استقراء ${indReport.state.rootMetaLaws.length} قانون وزني كلي و${indReport.state.concreteLaws.length} قانون سببي من ${indReport.state.episodes.length} مشاهدات (ضغط الوصف الأدنى +${indReport.totalMdlGainBits.toFixed(1)} بت):\n${summaryLines.join('\n')}`
+            : indReport.abducedLatentConditions.length > 0
+              ? indReport.abducedLatentConditions.map((lc) => lc.questionAr).join('\n')
+              : indReport.state.falsifiedLaws.length > 0
+                ? `أُبطِل الفرض بمثال مضاد (صفر تعميم غير مبرهن): ${indReport.state.falsifiedLaws[0].falsifiedBy ?? ''}`
+                : `تم تحليل ${indReport.newlyParsedEpisodes.length} مشاهدة (${indReport.state.totalObservedAtoms} عبارة جذرية). أضف مشاهدة ثانية لاكتشاف قانون عام خالٍ من الأمثلة المضادة.`;
+
+        const answerEn =
+          lawCount > 0
+            ? refinedCount > 0 && indReport.newlyRefinedLaws.length > 0
+              ? `Refined theory with ${refinedCount} conjunctive guard law(s) (${indReport.state.concreteLaws.length} causal, ${indReport.state.rootMetaLaws.length} root-polymorphic meta-laws, 0 remaining counterexamples).`
+              : `Induced ${indReport.state.rootMetaLaws.length} root-polymorphic meta-law(s) and ${indReport.state.concreteLaws.length} causal law(s) from ${indReport.state.episodes.length} episodes (MDL compression +${indReport.totalMdlGainBits.toFixed(1)} bits).`
+            : indReport.abducedLatentConditions.length > 0
+              ? indReport.abducedLatentConditions.map((lc) => lc.questionEn).join('\n')
+              : indReport.state.falsifiedLaws.length > 0
+                ? `Candidate law falsified by counterexample: ${indReport.state.falsifiedLaws[0].falsifiedBy ?? ''}`
+                : `Parsed ${indReport.newlyParsedEpisodes.length} episode(s). Provide a second witness episode to induce a zero-counterexample law.`;
+
+        const msU = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: isArReq ? answerAr : answerEn,
+            arabicText: isArReq ? undefined : answerAr,
+            speechAct: 'ASSERT',
+            arabicIR:
+              indReport.state.rootMetaLaws[0]?.formalNotation ??
+              indReport.state.concreteLaws[0]?.formalNotation ??
+              indReport.abducedLatentConditions[0]?.naiveLawFormal ??
+              originalRawInput,
+            proofHash: cert.digest,
+            proofCertificate: cert,
+            parentFactHashes: params.facts.map((f) => f.proofHash),
+            status:
+              lawCount > 0
+                ? 'VERIFIED'
+                : indReport.state.falsifiedLaws.length > 0 ||
+                    indReport.abducedLatentConditions.length > 0
+                  ? 'HALTED'
+                  : 'OK',
+            universalTheoryCard: {
+              kind: 'THEORY_INDUCTION',
+              titleAr:
+                refinedCount > 0
+                  ? 'استقراء وتنقيح النظرية الجبرية العربية'
+                  : 'استقراء النظرية الجبرية العربية',
+              titleEn:
+                refinedCount > 0
+                  ? 'Counterexample-Refined Arabic Morpho-Algebraic Theory'
+                  : 'Universal Arabic Morpho-Algebraic Theory Induction',
+              observedEpisodes: indReport.state.episodes.length,
+              observedAtoms: indReport.state.totalObservedAtoms,
+              totalMdlGainBits: indReport.totalMdlGainBits,
+              concreteLaws: indReport.state.concreteLaws,
+              rootMetaLaws: indReport.state.rootMetaLaws,
+              falsifiedLaws: indReport.state.falsifiedLaws,
+              latentHypotheses: indReport.abducedLatentConditions,
+            },
+            details: [
+              ...indReport.state.rootMetaLaws.map(formatLawSummaryLine),
+              ...indReport.state.concreteLaws.map(formatLawSummaryLine),
+              ...indReport.abducedLatentConditions.map(
+                (lc) => `[${lc.id}] S+={${lc.positiveEntities.join(', ')}} vs S-={${lc.counterexampleEntities.join(', ')}}`
+              ),
+            ],
+            thinkingTrace: buildQueryThinkingTrace({
+              durationMs: msU,
+              rawInput: originalRawInput,
+              arabicIR:
+                indReport.state.rootMetaLaws[0]?.arabicNotation ??
+                indReport.state.concreteLaws[0]?.arabicNotation ??
+                originalRawInput,
+              language: isArReq ? 'AR' : 'EN',
+              halted:
+                lawCount === 0 &&
+                (indReport.state.falsifiedLaws.length > 0 ||
+                  indReport.abducedLatentConditions.length > 0),
+              corpus: enrichedCorpus,
+              guardSummary: `Universal Arabic Theory Inducer (${indReport.state.rootMetaLaws.length} meta-laws, ${indReport.state.concreteLaws.length} causal [${refinedCount} refined], ${indReport.abducedLatentConditions.length} latent π, +${indReport.totalMdlGainBits}b MDL)`,
+              datalogSteps: derivSteps.map((s) => `${s.rule}: ${s.output}`),
+              action: 'EMIT_TEXT',
+              parentHashes: params.facts.map((f) => f.proofHash),
+              outputHash: cert.digest,
+            }),
+            durationMs: msU,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      if (universalReq.kind === 'ANALOGY_TRANSFER') {
+        const analogyRes = await computeStructuralAnalogy({
+          sourceText: universalReq.sourceBody,
+          targetText: universalReq.targetBody,
+          stepStamp: baseSitU.stepCounter + 1,
+        });
+        const msU = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: isArReq ? analogyRes.answerAr : analogyRes.answerEn,
+            arabicText: isArReq ? undefined : analogyRes.answerAr,
+            speechAct: 'QUERY',
+            arabicIR:
+              analogyRes.predictions[0]?.predictedFormal ??
+              analogyRes.alignments[0]?.detail ??
+              originalRawInput,
+            proofHash: analogyRes.certificate?.digest,
+            proofCertificate: analogyRes.certificate,
+            parentFactHashes: params.facts.map((f) => f.proofHash),
+            status: analogyRes.status === 'MAPPED' ? 'DEDUCED' : 'HALTED',
+            universalTheoryCard: {
+              kind: 'STRUCTURAL_ANALOGY',
+              titleAr: 'التناظر البنيوي ونقل القوانين عبر الجذور',
+              titleEn: 'Cross-Root Structural Isomorphism & Analogical Transfer',
+              result: analogyRes,
+            },
+            details: [
+              ...analogyRes.alignments.map((a) => `${a.kind}: ${a.detail}`),
+              ...analogyRes.predictions.map(
+                (p) => `[ANALOGICAL_HYPOTHESIS] ${p.predictedTargetArabic} (${p.predictedFormal})`
+              ),
+            ],
+            durationMs: msU,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      if (universalReq.kind === 'GOAL_PLAN') {
+        const planRes = await planToAchieveGoal({
+          goalClause: universalReq.goalClause,
+          theoryState: activeTheory,
+          stepStamp: baseSitU.stepCounter + 1,
+        });
+        if (planRes.status === 'PLANNED' || universalReq.explicit) {
+          const msU = elapsedMs();
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: isArReq ? planRes.answerAr : planRes.answerEn,
+              arabicText: isArReq ? undefined : planRes.answerAr,
+              speechAct: 'QUERY',
+              arabicIR: planRes.goalFormal,
+              proofHash: planRes.certificate?.digest,
+              proofCertificate: planRes.certificate,
+              parentFactHashes: params.facts.map((f) => f.proofHash),
+              status: planRes.status === 'PLANNED' ? 'DEDUCED' : 'HALTED',
+              universalTheoryCard: {
+                kind: 'GOAL_PLAN',
+                titleAr: 'التخطيط الغائي عبر القوانين الجبرية',
+                titleEn: 'Goal-Directed Algebraic Action Planner',
+                result: planRes,
+              },
+              details: planRes.steps.map(
+                (s) => `${s.stepNumber}. ${s.formalAtom} [${s.lawUsed}]`
+              ),
+              durationMs: msU,
+              timestamp: Date.now(),
+            },
+            nextState,
+          };
+        }
+      }
+
+      if (universalReq.kind === 'COUNTERFACTUAL') {
+        const cfRes = await evaluateCounterfactualIntervention({
+          clause: universalReq.clause,
+          negated: universalReq.negated,
+          theoryState: activeTheory,
+          stepStamp: baseSitU.stepCounter + 1,
+        });
+        if (
+          cfRes.status === 'DERIVED' ||
+          cfRes.status === 'BLOCKED_BY_GUARD' ||
+          cfRes.interventionFormal !== universalReq.clause
+        ) {
+          const msU = elapsedMs();
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: isArReq ? cfRes.answerAr : cfRes.answerEn,
+              arabicText: isArReq ? undefined : cfRes.answerAr,
+              speechAct: 'QUERY',
+              arabicIR: cfRes.interventionFormal,
+              proofHash: cfRes.certificate?.digest,
+              proofCertificate: cfRes.certificate,
+              parentFactHashes: params.facts.map((f) => f.proofHash),
+              status: cfRes.status === 'DERIVED' ? 'DEDUCED' : 'HALTED',
+              universalTheoryCard: {
+                kind: 'COUNTERFACTUAL',
+                titleAr:
+                  cfRes.mode === 'NEGATIVE_ABLATION'
+                    ? 'التدخّل السببي العكسي (حذف السبب)'
+                    : 'التدخّل السببي الافتراضي (تعميم جبري)',
+                titleEn:
+                  cfRes.mode === 'NEGATIVE_ABLATION'
+                    ? 'Counterfactual Ablation — do(¬P)'
+                    : 'Counterfactual Intervention — do(P)',
+                result: cfRes,
+              },
+              details: [
+                ...cfRes.consequences.map(
+                  (c) => `${c.arabicClause} (${c.formalAtom}) [${c.lawUsed}]`
+                ),
+                ...(cfRes.blockedByGuards ?? []).map(
+                  (b) => `[GUARD_BLOCKED] ${b.blockedConclusionArabic} — missing ${b.guardFormal}`
+                ),
+              ],
+              durationMs: msU,
+              timestamp: Date.now(),
+            },
+            nextState,
+          };
+        }
+      }
+    }
+  }
+
+  // ==========================================================================
+  // 0.0-ALGEBRA ZERO-LLM ARABIC ROOT-ALGEBRA & INDUCTIVE SYNTHESIS CORE
+  //             1. Direct Arabic Root-Algebra programs: `ج-م-ع(ص-ف-ي(أ-و-ل, م-د-ى(1, 20)))`
+  //             2. Bottom-Up Observational-Equivalence Inductive Program Synthesis:
+  //                `Synthesize f: f(1)=2, f(2)=5, f(3)=10, f(4)=17`
+  // ==========================================================================
+  if (!params._isParagraphChild && !originalRawInput.startsWith('/')) {
+    const directArabicRootProg = compileArabicRootAlgebraToLambda(originalRawInput);
+    if (directArabicRootProg) {
+      const baseSit = nextState.situationState ?? createEmptySituationState();
+      const existingSkills = baseSit.learnedSkills ?? [];
+      const bindCheck = validateLambdaBindings(directArabicRootProg.ast, new Set(), existingSkills);
+      if (bindCheck.valid) {
+        const evalRes = evaluateLambdaExpr(directArabicRootProg.ast, existingSkills);
+        if (evalRes.ok) {
+          const cert = await mintProofCertificate({
+            kind: 'EXACT_MATH_EVAL',
+            derivationSteps: [
+              {
+                stepId: 'arabic-root-algebra-compile',
+                rule: 'ARABIC_ROOT_ALGEBRA_COMPILE',
+                inputs: [originalRawInput],
+                output: evalRes.programText,
+              },
+              ...evalRes.steps,
+            ],
+            groundedReferences: [
+              'ARABIC_ROOT_ALGEBRA_CORE',
+              'LAMBDA_LOGIC_CORE',
+              `PROG:${evalRes.programText}`,
+            ],
+          });
+          const prevHistory = baseSit.verifiedLambdaHistory ?? [];
+          const nextHistory = prevHistory.includes(evalRes.programText)
+            ? prevHistory
+            : [...prevHistory.slice(-63), evalRes.programText];
+          nextState = {
+            ...nextState,
+            situationState: {
+              ...baseSit,
+              stepCounter: baseSit.stepCounter + 1,
+              verifiedLambdaHistory: nextHistory,
+              eventLog: [
+                ...baseSit.eventLog,
+                {
+                  step: baseSit.stepCounter + 1,
+                  kind: 'EXACT_MATH_EVAL',
+                  premise: originalRawInput,
+                  summary: `${directArabicRootProg.arabicRootExpr} => ${evalRes.formattedEn}`,
+                  proofHash: cert.digest,
+                },
+              ],
+            },
+          };
+          const msRoot = elapsedMs();
+          const answerAr = `${evalRes.formattedAr}\nالجبر الجذري العربي الخالص (بلا نماذج لغوية):\n${wrapLtrIsolate(`${directArabicRootProg.arabicRootExpr}  ≡  ${evalRes.programText}`)}`;
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: answerAr,
+              arabicText: answerAr,
+              speechAct: 'QUERY',
+              arabicIR: directArabicRootProg.arabicRootExpr,
+              toolUsed: 'math_eval',
+              proofHash: cert.digest,
+              proofCertificate: cert,
+              parentFactHashes: params.facts.map((f) => f.proofHash),
+              status: 'DEDUCED',
+              details: [
+                `Arabic Root-Algebra: ${directArabicRootProg.arabicRootExpr}`,
+                `Canonical Lambda-Logic: ${evalRes.programText}`,
+                ...evalRes.steps.map((s) => `${s.rule}: ${s.inputs.join(', ')} ⇒ ${s.output}`),
+              ],
+              thinkingTrace: buildQueryThinkingTrace({
+                durationMs: msRoot,
+                rawInput: originalRawInput,
+                arabicIR: directArabicRootProg.arabicRootExpr,
+                language: 'AR',
+                halted: false,
+                corpus: enrichedCorpus,
+                guardSummary: `Pure Arabic Root-Algebra TCB Verified (${cert.digest.slice(0, 12)})`,
+                datalogSteps: [
+                  `Compile: ${directArabicRootProg.arabicRootExpr} ⇒ ${evalRes.programText}`,
+                  `Evaluate: ${evalRes.formattedEn}`,
+                ],
+                action: 'EMIT_TEXT',
+                parentHashes: params.facts.map((f) => f.proofHash),
+                outputHash: cert.digest,
+              }),
+              durationMs: msRoot,
+              timestamp: Date.now(),
+            },
+            nextState,
+          };
+        }
+      }
+    }
+
+    const inductiveReq = parseInductiveWitnessRequest(originalRawInput);
+    if (inductiveReq) {
+      const baseSit = nextState.situationState ?? createEmptySituationState();
+      const existingSkills = baseSit.learnedSkills ?? [];
+      const synthRes = await synthesizeProgramFromWitnesses({
+        request: inductiveReq,
+        existingSkills,
+        stepCounter: baseSit.stepCounter,
+      });
+      const msSynth = elapsedMs();
+      const isArSynth = inductiveReq.language === 'ar';
+
+      if (synthRes.status === 'SYNTHESIZED' && synthRes.skill && synthRes.certificate) {
+        const nextSkills = [
+          ...existingSkills.filter(
+            (s) => !(s.kind === 'FUNCTION' && s.name === synthRes.skill!.name)
+          ),
+          synthRes.skill,
+        ];
+        const prevHistory = baseSit.verifiedLambdaHistory ?? [];
+        const nextHistory =
+          synthRes.programText && !prevHistory.includes(synthRes.programText)
+            ? [...prevHistory.slice(-63), synthRes.programText]
+            : prevHistory;
+        nextState = {
+          ...nextState,
+          situationState: {
+            ...baseSit,
+            stepCounter: baseSit.stepCounter + 1,
+            learnedSkills: nextSkills,
+            verifiedLambdaHistory: nextHistory,
+            eventLog: [
+              ...baseSit.eventLog,
+              {
+                step: baseSit.stepCounter + 1,
+                kind: 'SKILL_DEF',
+                premise: originalRawInput,
+                summary: `${synthRes.fnName}(${synthRes.params.join(', ')}) = ${synthRes.programText}`,
+                proofHash: synthRes.certificate.digest,
+              },
+            ],
+          },
+        };
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: isArSynth ? synthRes.answerAr : synthRes.answerEn,
+            arabicText: isArSynth ? synthRes.answerAr : undefined,
+            speechAct: 'ASSERT',
+            arabicIR: synthRes.arabicRootExpr ?? synthRes.programText ?? originalRawInput,
+            toolUsed: 'math_eval',
+            proofHash: synthRes.certificate.digest,
+            proofCertificate: synthRes.certificate,
+            parentFactHashes: params.facts.map((f) => f.proofHash),
+            status: 'VERIFIED',
+            details: [...synthRes.proofSteps],
+            thinkingTrace: buildQueryThinkingTrace({
+              durationMs: msSynth,
+              rawInput: originalRawInput,
+              arabicIR: synthRes.arabicRootExpr ?? originalRawInput,
+              language: isArSynth ? 'AR' : 'EN',
+              halted: false,
+              corpus: enrichedCorpus,
+              guardSummary: `Zero-LLM Observational-Equivalence Synthesis → TCB Verified (${synthRes.certificate.digest.slice(0, 12)})`,
+              datalogSteps: [...synthRes.proofSteps],
+              action: 'EMIT_TEXT',
+              parentHashes: params.facts.map((f) => f.proofHash),
+              outputHash: synthRes.certificate.digest,
+            }),
+            durationMs: msSynth,
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      // Contradictory or unsolvable witness spec -> Strict Honest HALT (no fabrication)
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: isArSynth ? synthRes.answerAr : synthRes.answerEn,
+          arabicText: isArSynth ? synthRes.answerAr : undefined,
+          speechAct: 'QUERY',
+          arabicIR: originalRawInput,
+          proofHash: '',
+          parentFactHashes: params.facts.map((f) => f.proofHash),
+          status: 'HALTED',
+          details: [...synthRes.proofSteps],
+          thinkingTrace: buildQueryThinkingTrace({
+            durationMs: msSynth,
+            rawInput: originalRawInput,
+            arabicIR: originalRawInput,
+            language: isArSynth ? 'AR' : 'EN',
+            halted: true,
+            corpus: enrichedCorpus,
+            guardSummary: `HALT (${synthRes.status})`,
+            datalogSteps: [...synthRes.proofSteps],
+            action: 'HALT',
+            parentHashes: params.facts.map((f) => f.proofHash),
+            outputHash: '',
+          }),
+          durationMs: msSynth,
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
   }
 
   // ==========================================================================
@@ -5483,6 +6750,445 @@ async function processDialogueTurnCore(
   }
 
   // ==========================================================================
+  // 0D-ROOT-TREE. UNBOUNDED ROOT INTELLIGENCE TREE (`شجرة ذكاء الجذر`)
+  //               Fixed Immutable Arabic Root · Unlimited Multi-Modal Growth
+  //               (`/grow <seed>`, `/grow more`, `/tree <seed>`, `/انبت <نص>`)
+  // ==========================================================================
+  if (!params._isParagraphChild) {
+    const trimmedRt = originalRawInput.trim();
+    const lowerRt = trimmedRt.toLowerCase();
+    const hasActiveTree = Boolean(params.state.activeRootIntelligenceTree);
+    const slashGrowArg = lowerRt.startsWith('/grow ') ? trimmedRt.slice(6).trim() : '';
+    const isSlashGrowTree =
+      lowerRt === '/grow' ||
+      (lowerRt.startsWith('/grow ') &&
+        (/^(?:more|further|step|next|expand|المزيد|توسيع)$/i.test(slashGrowArg) ||
+          slashGrowArg.includes('-') ||
+          slashGrowArg.split(/\s+/).length >= 2));
+    const slashRootTreeCmd =
+      isSlashGrowTree ||
+      lowerRt === '/tree' ||
+      lowerRt.startsWith('/tree ') ||
+      trimmedRt === '/انبت' ||
+      trimmedRt.startsWith('/انبت ') ||
+      trimmedRt === '/ازرع' ||
+      trimmedRt.startsWith('/ازرع ');
+
+    const naturalEnContinueMatch =
+      hasActiveTree &&
+      /^(?:grow\s+(?:more|further|next|again|another|deeper)|keep\s+growing|branch\s+(?:more|further|deeper)|expand\s+(?:more|further|the\s+tree|tree))[.!؟?]?$/i.test(
+        trimmedRt
+      );
+    const naturalArContinueMatch =
+      hasActiveTree &&
+      /^(?:انبت|أنبت|ازرع|فرع|فرّع|وسع|وسّع)\s+(?:المزيد|أكثر|الشجرة|توسيع)[.!؟?]?$/.test(
+        trimmedRt
+      );
+
+    const naturalEnSeedMatch = trimmedRt.match(
+      /^(?:grow(?:\s+(?:a\s+)?(?:root\s+)?tree\s+(?:from|of|for))?|branch(?:\s+out)?|plant\s+(?:a\s+)?(?:root\s+)?(?:tree|seed)\s+(?:from|of|for))\s+(.+)$/i
+    );
+    const naturalArSeedMatch = trimmedRt.match(
+      /^(?:انبت|أنبت|ازرع|فرع|فرّع)(?:\s+شجرة(?:\s+من)?)?\s+(.+)$/
+    );
+
+    const isNaturalEnSeedValid = Boolean(
+      naturalEnSeedMatch &&
+        !/^(?:up|old|older|tired|weary|accustomed)\b/i.test(naturalEnSeedMatch[1].trim()) &&
+        (/(?:\binto\b|\btools?\b|\bdesign\b|\bcode\b|\blogic\b|\btree\b|\bbranch(?:es)?\b|\bseed\b|\broot\b)/i.test(
+          trimmedRt
+        ) ||
+          /^branch\b/i.test(trimmedRt) ||
+          naturalEnSeedMatch[1].trim().split(/\s+/).length >= 2)
+    );
+
+    const isRootTreeCmd =
+      slashRootTreeCmd ||
+      naturalEnContinueMatch ||
+      naturalArContinueMatch ||
+      isNaturalEnSeedValid ||
+      Boolean(naturalArSeedMatch);
+
+    if (isRootTreeCmd) {
+      const isArRt = isArabicText(trimmedRt);
+      let argText = '';
+      if (slashRootTreeCmd) {
+        const firstSpace = trimmedRt.indexOf(' ');
+        argText = firstSpace >= 0 ? trimmedRt.slice(firstSpace + 1).trim() : '';
+      } else if (naturalEnContinueMatch || naturalArContinueMatch) {
+        argText = 'more';
+      } else if (naturalEnSeedMatch) {
+        argText = naturalEnSeedMatch[1]
+          .replace(/^(?:from|of|for)\s+/i, '')
+          .trim();
+      } else if (naturalArSeedMatch) {
+        argText = naturalArSeedMatch[1]
+          .replace(/^من\s+/, '')
+          .trim();
+      }
+      const lowerArg = argText.toLowerCase();
+
+      const isContinueGrowth =
+        (lowerArg === '' ||
+          lowerArg === 'more' ||
+          lowerArg === 'further' ||
+          lowerArg === 'step' ||
+          lowerArg === 'next' ||
+          lowerArg === 'expand' ||
+          argText === 'المزيد' ||
+          argText === 'توسيع' ||
+          argText === 'أكثر') &&
+        hasActiveTree;
+
+      const activeTree: RootIntelligenceTree = isContinueGrowth
+        ? growTreeGeneration(params.state.activeRootIntelligenceTree!, {
+            maxFrontierPerWave: 2,
+            corpus: params.corpus,
+            ontology: params.ontology,
+          })
+        : plantRootIntelligenceTree({
+            seedText: argText || (isArRt ? 'العلم يبني الأدوات والتصميم' : 'knowledge builds tools and design'),
+            corpus: params.corpus,
+            ontology: params.ontology,
+          });
+
+      const conservation = verifyFixedRootConservation(activeTree);
+      const cert = await sealRootIntelligenceTreeCertificate(activeTree);
+      const latestNodes = activeTree.nodeOrder
+        .slice(-5)
+        .map((id) => activeTree.nodes[id])
+        .filter((n) => Boolean(n) && n.modality !== 'ROOT');
+
+      const branchLines = latestNodes
+        .map((n) =>
+          isArRt
+            ? `  • [${n.modality} · ${n.arabicOperatorRoot} · عمق ${n.depth}] ${n.arabicLabel} — ${n.summary}`
+            : `  • [${n.modality} · ${n.arabicOperatorRoot} · depth ${n.depth}] ${n.title} — ${n.summary}`
+        )
+        .join('\n');
+
+      const text = isArRt
+        ? `شجرة ذكاء الجذر (الأصل ثابت، والنمو بلا حدّ):\n` +
+          `• الأصل الثابت: ${activeTree.fixedRoot.root} (العدد الأولي p=${activeTree.fixedRoot.rootPrime.toString()} · ${activeTree.fixedRoot.rootClass} · الأوزان: ${activeTree.fixedRoot.allowedForms.join(', ')})\n` +
+          `• النمو الحالي: ${activeTree.nodeOrder.length} عقدة · أقصى عمق ${activeTree.maxDepth} · أجيال النمو ${activeTree.totalGenerations} (نص: ${activeTree.modalityCounts.TEXT} · أداة: ${activeTree.modalityCounts.TOOL} · تصميم: ${activeTree.modalityCounts.DESIGN} · برمجة: ${activeTree.modalityCounts.CODE} · منطق: ${activeTree.modalityCounts.LOGIC})\n` +
+          `• أحدث الفروع النامية:\n${branchLines}\n` +
+          `• الجبر الجذري: ${activeTree.arabicAlgebraSummary}\n` +
+          `• قل «انبت المزيد» لمواصلة التفرع اللانهائي دون تغيير الأصل.`
+        : `Root Intelligence Tree (Fixed Root, Unbounded Growth):\n` +
+          `• Fixed Root: ${activeTree.fixedRoot.root} (${activeTree.fixedRoot.englishGloss} · prime p=${activeTree.fixedRoot.rootPrime.toString()} · ${activeTree.fixedRoot.rootClass} · forms [${activeTree.fixedRoot.allowedForms.join(', ')}])\n` +
+          `• Growth State: ${activeTree.nodeOrder.length} nodes · max depth ${activeTree.maxDepth} · generations ${activeTree.totalGenerations} (Text ${activeTree.modalityCounts.TEXT} · Tool ${activeTree.modalityCounts.TOOL} · Design ${activeTree.modalityCounts.DESIGN} · Code ${activeTree.modalityCounts.CODE} · Logic ${activeTree.modalityCounts.LOGIC})\n` +
+          `• Latest Sprouted Branches:\n${branchLines}\n` +
+          `• Root Algebra: ${activeTree.arabicAlgebraSummary}\n` +
+          `• Say "grow more" to keep branching to depth ${activeTree.maxDepth + 1}+, or open the workspace drawer to explore live SVG designs and branch any node.`;
+
+      const ms = elapsedMs();
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text,
+          arabicText: isArRt ? text : undefined,
+          arabicIR: activeTree.arabicAlgebraSummary,
+          speechAct: 'TOOL_COMMAND',
+          status: conservation.conserved ? 'VERIFIED' : 'HALTED',
+          toolUsed: 'math_eval',
+          proofCertificate: cert,
+          proofHash: cert.digest,
+          details: cert.derivationSteps.map((s) => `${s.rule}: ${s.output}`),
+          durationMs: ms,
+          timestamp: Date.now(),
+        },
+        nextState: {
+          ...params.state,
+          activeRootIntelligenceTree: activeTree,
+        },
+      };
+    }
+  }
+
+  // ==========================================================================
+  // 0D2-SELF-COMPOSING-ALGEBRA. SELF-COMPOSING ARABIC ROOT ALGEBRA ENGINE
+  //   Natural cross-domain composition, analogy, system design & law recall
+  //   ("Combine water and iron", "Design a system from water and light",
+  //    "Combine them", "What laws have you discovered?", "اربط الماء والحديد")
+  // ==========================================================================
+  if (!params._isParagraphChild) {
+    const selfCompIntent = parseSelfCompositionIntent(originalRawInput);
+    const isUploadedFilesCompare = /\b(?:uploaded|attached|file|files|mismatch)\b/i.test(
+      originalRawInput
+    );
+    const isExplicitRelateLegacy =
+      /\bhow\s+[a-z]+\s+relates?\s+to\b/i.test(originalRawInput) ||
+      /\bwhat\s+is\s+[a-z]+\s+and\s+how\s+it\s+relates?\b/i.test(originalRawInput);
+
+    if (selfCompIntent && !isUploadedFilesCompare && !isExplicitRelateLegacy) {
+      let workLattice: RootAlgebraLattice =
+        params.state.rootAlgebraLattice ?? createEmptyRootAlgebraLattice();
+      let workingSeedStore = activeSeedStore;
+      let workingCorpus = enrichedCorpus;
+
+      // Sync any already-grown SeedKnowledgeStore concepts into the lattice lazily
+      for (const gc of workingSeedStore.grownConcepts) {
+        const k = normalizeConceptKey(gc.term);
+        if (!workLattice.concepts[k]) {
+          workLattice = registerConceptInLattice({
+            lattice: workLattice,
+            term: gc.term,
+            arabicSurface: gc.arabicSurface,
+            root: gc.root,
+            categories: gc.relations
+              .filter((r) => r.relation === 'IS_A')
+              .map((r) => ({ en: r.target, ar: r.targetArabic })),
+            properties: gc.properties ?? [],
+            extract: gc.extractSnippet ?? gc.englishGloss,
+            corpus: workingCorpus,
+            ontology: activeOntology,
+          }).nextLattice;
+        }
+      }
+
+      if (selfCompIntent.mode === 'LAWS_RECALL') {
+        const summaryText = summarizeInducedLatticeLaws(workLattice, selfCompIntent.language);
+        const ms = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: summaryText,
+            arabicText: selfCompIntent.language === 'AR' ? summaryText : undefined,
+            speechAct: 'QUERY',
+            status: 'VERIFIED',
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState: {
+            ...params.state,
+            rootAlgebraLattice: workLattice,
+          },
+        };
+      }
+
+      let targetKeys: string[] = [];
+      let groundedCount = 0;
+
+      if (selfCompIntent.usesSessionPronouns) {
+        targetKeys = workLattice.conceptOrder.slice(-2);
+        groundedCount = targetKeys.length;
+      } else {
+        for (const rawTerm of selfCompIntent.terms.slice(0, 2)) {
+          const normKey = normalizeConceptKey(rawTerm);
+          if (!normKey) continue;
+          const existingAtom = workLattice.concepts[normKey];
+          if (existingAtom && existingAtom.extract.length >= 60) {
+            targetKeys.push(existingAtom.key);
+            groundedCount += 1;
+            continue;
+          }
+
+          const isArTerm = isArabicText(rawTerm);
+          const dictHit = runDictionaryLookup(rawTerm, workingCorpus, activeOntology);
+          let doc: WebSotFetchResponse | null = null;
+          try {
+            doc = params.webSotFetcher
+              ? await params.webSotFetcher(rawTerm)
+              : params.autoResearchGaps !== false &&
+                  typeof fetch === 'function' &&
+                  typeof window !== 'undefined'
+                ? await fetchWebSotLookup(rawTerm, isArTerm ? 'ar' : 'en')
+                : null;
+          } catch {
+            doc = null;
+          }
+
+          if (doc && doc.ok) {
+            const openExtracted = extractOpenWorldClaimsFromWebDoc(doc);
+            const merged = mergeWebSotLexiconEntries(
+              workingCorpus,
+              openExtracted.neededLexiconEntries
+            );
+            if (merged.added.length > 0) {
+              workingCorpus = merged.mergedCorpus;
+              params.onCorpusUpdated?.(workingCorpus);
+            }
+            const arSurf = isArabicText(openExtracted.titleAr)
+              ? openExtracted.titleAr
+              : dictHit.arabicVocalized ?? openExtracted.isACategories[0]?.ar ?? rawTerm;
+            const dRoot = deriveTriliteralRootFromArabicSurface(arSurf, workingCorpus).root;
+            const reg = registerConceptInLattice({
+              lattice: workLattice,
+              term: openExtracted.titleEn || rawTerm,
+              arabicSurface: arSurf,
+              root: dRoot,
+              categories: openExtracted.isACategories,
+              properties: openExtracted.properties,
+              extract: doc.extract || openExtracted.firstSentence || '',
+              corpus: workingCorpus,
+              ontology: activeOntology,
+            });
+            workLattice = reg.nextLattice;
+            targetKeys.push(reg.atom.key);
+            groundedCount += 1;
+          } else if (dictHit.found || existingAtom) {
+            const arSurf = existingAtom?.arabicSurface ?? dictHit.arabicVocalized ?? rawTerm;
+            const dRoot =
+              existingAtom?.root ??
+              dictHit.root ??
+              deriveTriliteralRootFromArabicSurface(arSurf, workingCorpus).root;
+            const dictExtract =
+              existingAtom?.extract ||
+              (selfCompIntent.language === 'AR'
+                ? dictHit.examples?.[0]?.arabic ?? dictHit.rootMeaning ?? ''
+                : dictHit.examples?.[0]?.english ??
+                  (dictHit.englishMeanings.length > 0
+                    ? `${rawTerm} denotes ${dictHit.englishMeanings.slice(0, 3).join(', ')}.`
+                    : dictHit.rootMeaning ?? ''));
+            const reg = registerConceptInLattice({
+              lattice: workLattice,
+              term: existingAtom?.term ?? rawTerm,
+              arabicSurface: arSurf,
+              root: dRoot,
+              categories: dictHit.ontologyParents.slice(0, 2).map((p) => ({ en: p, ar: p })),
+              properties: existingAtom?.properties ?? dictHit.englishMeanings.slice(0, 3),
+              extract: dictExtract,
+              corpus: workingCorpus,
+              ontology: activeOntology,
+            });
+            workLattice = reg.nextLattice;
+            targetKeys.push(reg.atom.key);
+            groundedCount += 1;
+          } else if (selfCompIntent.mode !== 'COMPARE') {
+            // Allow generative composition for unseen terms via Arabic skeleton root derivation
+            const derived = deriveTriliteralRootFromArabicSurface(rawTerm, workingCorpus);
+            if (derived.root && derived.root.includes('-')) {
+              const reg = registerConceptInLattice({
+                lattice: workLattice,
+                term: rawTerm,
+                arabicSurface: rawTerm,
+                root: derived.root,
+                extract: '',
+                corpus: workingCorpus,
+                ontology: activeOntology,
+              });
+              workLattice = reg.nextLattice;
+              targetKeys.push(reg.atom.key);
+              groundedCount += 1;
+            }
+          }
+        }
+      }
+
+      if (targetKeys.length >= 2 && groundedCount >= 2) {
+        // Optionally ground real-world causal interaction between the two concepts
+        // (e.g., water + iron -> rust/oxidation/steam) so the BigInt Join lattice
+        // weaves real interaction mechanics rather than only structural metadata.
+        const interactionSnippets: string[] = [];
+        const leftAtom = workLattice.concepts[targetKeys[0]];
+        const rightAtom = workLattice.concepts[targetKeys[1]];
+        const canFetchInteraction = Boolean(
+          params.broadWebSearchProvider ||
+            (params.autoResearchGaps !== false &&
+              !params.webSotFetcher &&
+              typeof fetch === 'function' &&
+              typeof window !== 'undefined')
+        );
+        if (leftAtom && rightAtom && canFetchInteraction) {
+          const interactionProvider =
+            params.broadWebSearchProvider ?? fetchServerBroadWebSearch;
+          const interactionQuery =
+            selfCompIntent.language === 'AR'
+              ? `${leftAtom.arabicSurface} ${rightAtom.arabicSurface}`
+              : `${leftAtom.term} ${rightAtom.term}`;
+          try {
+            const broadResp = await interactionProvider({
+              query: interactionQuery,
+              lang: selfCompIntent.language === 'AR' ? 'ar' : 'en',
+            });
+            if (broadResp && broadResp.ok) {
+              const proseFirst = [
+                ...broadResp.results.filter((r) => r.source !== 'openalex'),
+                ...broadResp.results.filter((r) => r.source === 'openalex'),
+              ];
+              for (const item of proseFirst.slice(0, 6)) {
+                if (item.snippet && item.snippet.trim().length >= 20) {
+                  interactionSnippets.push(item.snippet.trim());
+                }
+              }
+            }
+          } catch {
+            // Non-fatal: proceed cleanly with lattice composition
+          }
+        }
+
+        const composed = composeConceptsAlgebraically({
+          lattice: workLattice,
+          conceptKeys: targetKeys,
+          mode: selfCompIntent.mode,
+          language: selfCompIntent.language,
+          wantsVisualBlueprint: selfCompIntent.wantsVisualBlueprint,
+          interactionSnippets,
+          corpus: workingCorpus,
+        });
+
+        if (composed) {
+          const proofHash = await sealDialogueTurn({
+            mode: 'SELF_COMPOSING_ALGEBRA',
+            lawId: composed.inducedLaw.id,
+            formula: composed.inducedLaw.symbolicFormula,
+            gcd: composed.sharedGcd.toString(),
+            lcm: composed.composedLcm.toString(),
+          });
+          const ms = elapsedMs();
+          return {
+            userMessage,
+            assistantMessage: {
+              id: `A-${turnNum}-${now}`,
+              role: 'assistant',
+              text: composed.prose,
+              arabicText: selfCompIntent.language === 'AR' ? composed.prose : undefined,
+              arabicIR: composed.inducedLaw.symbolicFormula,
+              speechAct: 'QUERY',
+              status: 'VERIFIED',
+              proofHash,
+              algebraicBlueprint: composed.blueprint,
+              durationMs: ms,
+              timestamp: Date.now(),
+            },
+            nextState: {
+              ...params.state,
+              seedStore: workingSeedStore,
+              rootAlgebraLattice: composed.nextLattice,
+            },
+          };
+        }
+      } else if (selfCompIntent.usesSessionPronouns) {
+        const hintText =
+          selfCompIntent.language === 'AR'
+            ? 'أحتاج إلى مفهومين على الأقل للتركيب بينهما — مثلاً اسأل عن مفهومين أو قل مباشرةً «اربط الماء والحديد».'
+            : 'I need at least two concepts to compose together—ask about two concepts first, or say "Combine water and iron" directly.';
+        const ms = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: hintText,
+            speechAct: 'QUERY',
+            status: 'VERIFIED',
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState: {
+            ...params.state,
+            rootAlgebraLattice: workLattice,
+          },
+        };
+      }
+    }
+  }
+
+  // ==========================================================================
   // 0E. PROMPT SYNTHESIS, STEP-BY-STEP INSTRUCTIONS & LIVE WEB+DICT SEED GROWTH
   //     (`/prompt`, `/instruct`, `/grow`, "Write a prompt for...", "How to...")
   // ==========================================================================
@@ -5672,6 +7378,141 @@ async function processDialogueTurnCore(
   //   - Open-language Arabic exploratory questions ("كيف يحب الرجل المرأة؟")
   //   - Open-language English unlock ("How man loves woman", "Sun warms earth")
   // ==========================================================================
+  // ==========================================================================
+  // OPEN-SENTENCE CAUSAL GROUNDING HELPER (runs ONLY with live/injected evidence)
+  // ==========================================================================
+  const trySynthesizeOpenCausalTurn = async (
+    corpusRef: LexiconCorpus
+  ): Promise<ProcessDialogueOutput | null> => {
+    const parsedOpenCausal = parseOpenExplanatoryQuestion(originalRawInput);
+    if (!parsedOpenCausal) return null;
+
+    const canGroundExternally = Boolean(
+      params.broadWebSearchProvider ||
+        params.webSotFetcher ||
+        (params.autoResearchGaps !== false &&
+          typeof fetch === 'function' &&
+          typeof window !== 'undefined')
+    );
+    if (!canGroundExternally) return null;
+
+    const rawEvidenceBlocks: string[] = [];
+    let topicArabicSurface: string | undefined;
+    let topicExtract: string | undefined;
+    let topicCategories: Array<{ en: string; ar: string; root?: string }> | undefined;
+    let topicProperties: string[] | undefined;
+
+    const broadProvider =
+      params.broadWebSearchProvider ??
+      (params.autoResearchGaps !== false &&
+      typeof fetch === 'function' &&
+      typeof window !== 'undefined'
+        ? fetchServerBroadWebSearch
+        : null);
+
+    if (broadProvider) {
+      try {
+        const broadResp = await broadProvider({
+          query: parsedOpenCausal.searchQuery,
+          lang: parsedOpenCausal.language === 'AR' ? 'ar' : 'en',
+        });
+        if (broadResp && broadResp.ok) {
+          const proseFirst = [
+            ...broadResp.results.filter((r) => r.source !== 'openalex'),
+            ...broadResp.results.filter((r) => r.source === 'openalex'),
+          ];
+          for (const item of proseFirst.slice(0, 6)) {
+            if (item.snippet && item.snippet.trim().length >= 20) {
+              rawEvidenceBlocks.push(item.snippet.trim());
+            }
+          }
+          const eqHit = broadResp.equivalences.find(
+            (eq) =>
+              eq.en.toLowerCase() === parsedOpenCausal.primaryTerm.toLowerCase() ||
+              stripDiacritics(eq.ar) === stripDiacritics(parsedOpenCausal.primaryTerm)
+          );
+          if (eqHit?.ar) topicArabicSurface = eqHit.ar;
+        }
+      } catch {
+        // Continue to Web SOT lookup if available
+      }
+    }
+
+    if (rawEvidenceBlocks.length < 2 || !topicArabicSurface) {
+      try {
+        const sotDoc = params.webSotFetcher
+          ? await params.webSotFetcher(parsedOpenCausal.topicLookupQuery)
+          : params.autoResearchGaps !== false &&
+              typeof fetch === 'function' &&
+              typeof window !== 'undefined'
+            ? await fetchWebSotLookup(
+                parsedOpenCausal.topicLookupQuery,
+                parsedOpenCausal.language === 'AR' ? 'ar' : 'en'
+              )
+            : null;
+        if (sotDoc && sotDoc.ok) {
+          const openExt = extractOpenWorldClaimsFromWebDoc(sotDoc);
+          if (!topicArabicSurface && isArabicText(openExt.titleAr)) {
+            topicArabicSurface = openExt.titleAr;
+          }
+          if (sotDoc.extract && sotDoc.extract.trim().length >= 24) {
+            topicExtract = sotDoc.extract.trim();
+          }
+          if (openExt.isACategories.length > 0) {
+            topicCategories = [...openExt.isACategories];
+          }
+          if (openExt.properties.length > 0) {
+            topicProperties = [...openExt.properties];
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    const causalOut = synthesizeOpenCausalResponse({
+      parsed: parsedOpenCausal,
+      rawEvidenceBlocks,
+      topicArabicSurface,
+      topicExtract,
+      topicCategories,
+      topicProperties,
+      lattice: nextState.rootAlgebraLattice ?? createEmptyRootAlgebraLattice(),
+      corpus: corpusRef,
+      ontology: activeOntology,
+    });
+    if (!causalOut) return null;
+
+    const proofHash = await sealDialogueTurn({
+      mode: 'OPEN_CAUSAL_SYNTHESIS',
+      query: parsedOpenCausal.searchQuery,
+      primaryRoot: causalOut.primaryRoot,
+      operatorForm: causalOut.operatorForm,
+      evidenceCount: causalOut.evidenceSentences.length,
+    });
+    const ms = elapsedMs();
+    return {
+      userMessage,
+      assistantMessage: {
+        id: `A-${turnNum}-${now}`,
+        role: 'assistant',
+        text: causalOut.prose,
+        arabicText: parsedOpenCausal.language === 'AR' ? causalOut.prose : undefined,
+        arabicIR: `CAUSAL(${causalOut.primaryRoot} · ${causalOut.operatorForm})`,
+        speechAct: 'QUERY',
+        status: 'VERIFIED',
+        proofHash,
+        parentFactHashes,
+        durationMs: ms,
+        timestamp: Date.now(),
+      },
+      nextState: {
+        ...nextState,
+        rootAlgebraLattice: causalOut.nextLattice,
+      },
+    };
+  };
+
   const executeMultiSeedGrowthTurn = async (spec: {
     kind: string;
     conceptA: string;
@@ -6100,6 +7941,10 @@ async function processDialogueTurnCore(
       (isCausalWhyQuestion && !hasGroundedWebCausalBridge);
 
     if (shouldHaltUngroundedPredicate) {
+      const openCausalReply = await trySynthesizeOpenCausalTurn(workingCorpus);
+      if (openCausalReply) {
+        return openCausalReply;
+      }
       const lang: 'AR' | 'EN' = isArabicText(originalRawInput) ? 'AR' : 'EN';
       const tokensForHalt =
         ungroundedPredTokens.length > 0
@@ -6619,7 +8464,9 @@ async function processDialogueTurnCore(
       lowerBal === '/riemann' ||
       lowerBal.startsWith('/riemann ') ||
       trimmedBal === '/ميزان' ||
-      trimmedBal.startsWith('/ميزان ');
+      trimmedBal.startsWith('/ميزان ') ||
+      trimmedBal === '/شجرة' ||
+      trimmedBal.startsWith('/شجرة ');
     const isNaturalBalance =
       lowerBal.startsWith('analyze prime shadow') ||
       lowerBal.startsWith('prime shadow of ') ||
@@ -6680,6 +8527,14 @@ async function processDialogueTurnCore(
         argAfterCmd === 'قياس' ||
         argAfterCmd === 'مقارنة';
 
+      const isTreeBenchmark =
+        cmdHead === '/شجرة' ||
+        argAfterCmd === 'tree' ||
+        argAfterCmd === 'shajara' ||
+        argAfterCmd === 'mrr' ||
+        argAfterCmd === 'شجرة' ||
+        argAfterCmd === 'الشجرة';
+
       const isStabilize =
         argAfterCmd === 'stabilize' ||
         argAfterCmd === 'rebalance' ||
@@ -6688,9 +8543,60 @@ async function processDialogueTurnCore(
         argAfterCmd === 'توازن';
 
       const numericCandidate =
-        !isRiemannQuery && !isInduce && !isBenchmark && !isStabilize
+        !isRiemannQuery && !isInduce && !isBenchmark && !isTreeBenchmark && !isStabilize
           ? (parseStrictPositiveBigInt(argAfterCmd) ?? parseStrictPositiveBigInt(lastToken))
           : null;
+
+      // Mode A0c: Balanced Prime Tree Multi-Suite Benchmark (`/balance tree`, `/ميزان شجرة`, `/شجرة`)
+      if (isTreeBenchmark) {
+        const treeBm = await runTreePrimeMultiSuiteBenchmark();
+        const mg = treeBm.macroGoverned;
+        const mb = treeBm.macroBaseline;
+        const motifs = treeBm.totalMotifCounts;
+
+        const suiteLines = treeBm.suites
+          .map((s) =>
+            isArBal
+              ? `  - ${s.arabicTitle}: \u2066MRR ${s.baseline.ranking.mrr.toFixed(4)} → ${s.governed.ranking.mrr.toFixed(4)}\u2069 · \u2066Hits@1 ${s.baseline.ranking.hitsAt1.toFixed(4)} → ${s.governed.ranking.hitsAt1.toFixed(4)}\u2069 · \u2066F1 ${s.baseline.ranking.f1.toFixed(4)} → ${s.governed.ranking.f1.toFixed(4)}\u2069 · قواعد: ${s.governed.inducedRuleCount} · تناقضات: ${s.governed.ranking.closureContradictions}`
+              : `  - ${s.title} (${s.testQueryCount} filtered queries): MRR ${s.baseline.ranking.mrr.toFixed(4)} → ${s.governed.ranking.mrr.toFixed(4)} · Hits@1 ${s.baseline.ranking.hitsAt1.toFixed(4)} → ${s.governed.ranking.hitsAt1.toFixed(4)} · Hits@3 ${s.governed.ranking.hitsAt3.toFixed(4)} · F1 ${s.baseline.ranking.f1.toFixed(4)} → ${s.governed.ranking.f1.toFixed(4)} · Contradictions: ${s.governed.ranking.closureContradictions}`
+          )
+          .join('\n');
+
+        const text = isArBal
+          ? `معيار الشجرة الموزونة متعدد المجموعات (Filtered MRR / Hits@1 / Hits@3 / F1 · ${treeBm.executionMs}ms):\n` +
+            `• المتوسط الكلي (3 معايير): \u2066MRR: ${mb.mrr.toFixed(4)} → ${mg.mrr.toFixed(4)}\u2069 · \u2066Hits@1: ${mb.hitsAt1.toFixed(4)} → ${mg.hitsAt1.toFixed(4)}\u2069 · \u2066Hits@3: ${mb.hitsAt3.toFixed(4)} → ${mg.hitsAt3.toFixed(4)}\u2069 · \u2066F1: ${mb.f1.toFixed(4)} → ${mg.f1.toFixed(4)}\u2069\n` +
+            `• السلامة والضغط: إيجابيات كاذبة \u2066FP: ${mb.totalFalsePositives} → ${mg.totalFalsePositives}\u2069 · تناقضات الإغلاق: \u2066${mb.totalContradictions} → ${mg.totalContradictions}\u2069 · فخاخ موقوفة: ${mg.totalCounterexamplesBlocked} · أصول/جذوع مخترعة: ${mg.totalInventedLatents} · \u2066B_χ = ${mg.avgReflectionBalance.toFixed(4)}\u2069\n` +
+            `• أنماط الشجرة الجبرية: صعود (${motifs.ascentChain}) · عكس (${motifs.inverseMirror}) · تماثل (${motifs.symmetry}) · أقرب أصل مشترك LCA (${motifs.lcaFork}) · صعود الجذع r⁺ (${motifs.treeTrunkAscent}) · 3 قفزات كامنة (${motifs.latent3Hop})\n` +
+            `• تفصيل المعايير:\n${suiteLines}\n` +
+            `• الجبر الجذري: ${treeBm.arabicAlgebraSummary}`
+          : `Al-Mīzān Balanced Prime Tree Multi-Suite Benchmark (Filtered MRR / Hits@1 / Hits@3 / F1 · ${treeBm.executionMs}ms):\n` +
+            `• Macro Average (3 suites — Countries S1–S3, Kinship Tree, Wikidata Variable-Depth Geo): Filtered MRR ${mb.mrr.toFixed(4)} → ${mg.mrr.toFixed(4)} · Hits@1 ${mb.hitsAt1.toFixed(4)} → ${mg.hitsAt1.toFixed(4)} · Hits@3 ${mb.hitsAt3.toFixed(4)} → ${mg.hitsAt3.toFixed(4)} · F1 ${mb.f1.toFixed(4)} → ${mg.f1.toFixed(4)}\n` +
+            `• Soundness & Compression: FP ${mb.totalFalsePositives} → ${mg.totalFalsePositives} · Closure Contradictions ${mb.totalContradictions} → ${mg.totalContradictions} · Counterexample Traps Halted: ${mg.totalCounterexamplesBlocked} · Latent/Trunk Primes: ${mg.totalInventedLatents} · Avg B_χ = ${mg.avgReflectionBalance.toFixed(4)}\n` +
+            `• Tree Geodesic Motifs Induced: Ascent (${motifs.ascentChain}) · Inverse Mirror (${motifs.inverseMirror}) · Symmetry (${motifs.symmetry}) · LCA Fork (${motifs.lcaFork}) · Trunk Ascent r⁺ (${motifs.treeTrunkAscent}) · 3-Hop Latent (${motifs.latent3Hop})\n` +
+            `• Per-Suite Filtered Breakdown:\n${suiteLines}\n` +
+            `• Root Algebra: ${treeBm.arabicAlgebraSummary}`;
+
+        const ms = elapsedMs();
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text,
+            arabicText: isArBal ? text : undefined,
+            arabicIR: treeBm.arabicAlgebraSummary,
+            speechAct: 'TOOL_COMMAND',
+            status: 'VERIFIED',
+            toolUsed: 'math_eval',
+            proofCertificate: treeBm.formalCertificate,
+            proofHash: treeBm.formalCertificate.digest,
+            details: treeBm.formalCertificate.derivationSteps.map((s) => `${s.rule}: ${s.output}`),
+            durationMs: ms,
+            timestamp: Date.now(),
+          },
+          nextState: params.state,
+        };
+      }
 
       // Mode A0b: Live Head-to-Head Benchmark (`/balance benchmark` / `/ميزان قياس`)
       if (isBenchmark) {
@@ -8346,11 +10252,27 @@ async function processDialogueTurnCore(
 
   const defRecallMatchEarly = originalRawInput
     .trim()
-    .match(/^(?:what\s+(?:is|are)\s+(?:a\s+|an\s+|the\s+)?|ما\s+(?:هو|هي)\s+)([^?؟.!\n]{2,40})[?؟]?$/i);
+    .match(
+      /^(?:what\s+(?:is|are)\s+(?:a\s+|an\s+|the\s+)?|tell\s+me\s+about\s+(?:a\s+|an\s+|the\s+)?|explain\s+(?:a\s+|an\s+|the\s+)?|define\s+(?:a\s+|an\s+|the\s+)?|ما\s+(?:هو|هي)\s+|عرّف\s+|عرف\s+|اشرح\s+)([^?؟.!\n]{2,60})[?؟]?$/i
+    );
+  const defTermEarly = defRecallMatchEarly ? defRecallMatchEarly[1].trim().toLowerCase() : '';
+  const isDiscoursePronounEarly =
+    /^(?:it|he|she|they|this|that|these|those|there|here|him|her|them|one|هو|هي|هم|هذا|هذه|ذلك|تلك)$/.test(
+      defTermEarly
+    );
+  const isOpenConceptQueryEarly = Boolean(
+    defRecallMatchEarly &&
+      defTermEarly.length >= 2 &&
+      !isDiscoursePronounEarly &&
+      !/\b(?:my|your|our|their|his|her|last|previous|chat|conversation|fact|rule)\b/i.test(
+        defTermEarly
+      ) &&
+      !/(?:في\s+محادثتنا|السابق|الأخير)/.test(defTermEarly)
+  );
   const hasGrownSeedRecallEarly = Boolean(
     defRecallMatchEarly &&
       (nextState.seedStore?.grownConcepts ?? []).some((c) => {
-        const q = defRecallMatchEarly[1].trim().toLowerCase();
+        const q = defTermEarly;
         return (
           c.term.toLowerCase() === q ||
           stripDiacritics(c.arabicSurface).replace(/^ال/, '') === stripDiacritics(q).replace(/^ال/, '')
@@ -8363,7 +10285,8 @@ async function processDialogueTurnCore(
     params.state.mode !== 'AWAITING_FACT' &&
     !isActiveSituationTurnEarly &&
     !isUnifiedRuleOrCausalQueryEarly &&
-    !hasGrownSeedRecallEarly
+    !hasGrownSeedRecallEarly &&
+    !isOpenConceptQueryEarly
   ) {
     const ctxResolution = await resolveChatContextAndKbQuery({
       rawInput: originalRawInput,
@@ -9073,8 +10996,18 @@ async function processDialogueTurnCore(
       let sourceSha256: string | undefined;
       const webGrowthNotes: string[] = [];
 
+      const canLiveRefresh =
+        !params.webSotFetcher &&
+        params.autoResearchGaps !== false &&
+        typeof fetch === 'function' &&
+        typeof window !== 'undefined';
+      const existingExtractLen = existingGrown?.extractSnippet?.trim().length ?? 0;
+      const shouldUseExistingGrown = Boolean(
+        existingGrown && (!canLiveRefresh || existingExtractLen >= 160)
+      );
+
       let hasAuthenticConceptGrounding = !/[\d%]/.test(openSeed.term);
-      if (existingGrown) {
+      if (shouldUseExistingGrown && existingGrown) {
         arabicSurface = existingGrown.arabicSurface;
         derivedRoot = existingGrown.root;
         rootMethod = 'DICTIONARY';
@@ -9104,6 +11037,41 @@ async function processDialogueTurnCore(
         } catch {
           fetchedDoc = null;
         }
+
+        const fetchedExtractLen = fetchedDoc && fetchedDoc.ok ? (fetchedDoc.extract?.trim().length ?? 0) : 0;
+        const shouldRunBroadEnrich = Boolean(
+          params.broadWebSearchProvider ||
+            (params.autoResearchGaps !== false &&
+              !params.webSotFetcher &&
+              typeof fetch === 'function' &&
+              typeof window !== 'undefined' &&
+              (!fetchedDoc || !fetchedDoc.ok || fetchedExtractLen < 180))
+        );
+
+        let broadResult = null;
+        if (shouldRunBroadEnrich) {
+          try {
+            const provider = params.broadWebSearchProvider ?? fetchServerBroadWebSearch;
+            const resp = await provider({
+              query: openSeed.term,
+              lang: isArTerm ? 'ar' : 'en',
+            });
+            broadResult = resp.ok ? resp : null;
+          } catch {
+            broadResult = null;
+          }
+        }
+
+        const extractMultiSentence = (raw: string | undefined, maxSentences = 4): string | undefined => {
+          const cleaned = (raw ?? '').replace(/\s+/g, ' ').trim();
+          if (!cleaned) return undefined;
+          const sentences = cleaned
+            .split(/(?<=[.!?؟])\s+/)
+            .map((s) => s.trim())
+            .filter((s) => s.length >= 18);
+          if (sentences.length === 0) return cleaned;
+          return sentences.slice(0, maxSentences).join(' ');
+        };
 
         if (fetchedDoc && fetchedDoc.ok) {
           // 1. Run structured geography/taxonomy Web SOT ingestion if applicable
@@ -9156,11 +11124,39 @@ async function processDialogueTurnCore(
           }
 
           isACategories = openExtracted.isACategories;
-          properties = openExtracted.properties;
-          sourceExtract = openExtracted.firstSentence;
+          properties = [...openExtracted.properties];
+          sourceExtract =
+            extractMultiSentence(fetchedDoc.extract, 4) ?? openExtracted.firstSentence;
           sourceUrl = fetchedDoc.sourceUrl;
           sourceHost = fetchedDoc.sourceHost;
           sourceSha256 = fetchedDoc.sourceSha256;
+
+          if (broadResult) {
+            const seenProps = new Set(properties.map((p) => p.toLowerCase()));
+            for (const triple of broadResult.relationalTriples.slice(0, 6)) {
+              const relLabel = triple.predicate.replace(/_/g, ' ');
+              const objLabel = isArTerm && triple.objectAr ? triple.objectAr : triple.object;
+              const entry = `${relLabel}: ${objLabel}`;
+              if (objLabel && !seenProps.has(entry.toLowerCase()) && properties.length < 6) {
+                properties.push(entry);
+                seenProps.add(entry.toLowerCase());
+              }
+            }
+            if ((sourceExtract?.length ?? 0) < 160) {
+              const extraSnippets = broadResult.results
+                .map((r) => r.snippet?.replace(/\s+/g, ' ').trim())
+                .filter(
+                  (s): s is string =>
+                    Boolean(s) &&
+                    s.length >= 35 &&
+                    (!sourceExtract || !sourceExtract.toLowerCase().includes(s.slice(0, 35).toLowerCase()))
+                )
+                .slice(0, 2);
+              if (extraSnippets.length > 0) {
+                sourceExtract = [sourceExtract, ...extraSnippets].filter(Boolean).join(' ');
+              }
+            }
+          }
 
           // 3. Construct & verify a real Classical Arabic nominal clause through the Arabic Core Verifier!
           if (isACategories.length > 0 && isArabicText(arabicSurface)) {
@@ -9241,7 +11237,7 @@ async function processDialogueTurnCore(
             arabicSurface,
             root: derivedRoot,
             englishGloss: fetchedDoc.description || openExtracted.titleEn || openSeed.term,
-            extract: fetchedDoc.extract || '',
+            extract: sourceExtract || fetchedDoc.extract || '',
             properties,
             relations: isACategories.map((c) => ({
               relation: 'IS_A' as const,
@@ -9277,6 +11273,22 @@ async function processDialogueTurnCore(
                 (dictLookup.englishMeanings.length > 0
                   ? `${openSeed.term.charAt(0).toUpperCase() + openSeed.term.slice(1)} denotes ${dictLookup.englishMeanings.slice(0, 3).join(', ')}.`
                   : dictLookup.rootMeaning);
+          if (broadResult) {
+            const extraSnippets = broadResult.results
+              .map((r) => r.snippet?.replace(/\s+/g, ' ').trim())
+              .filter((s): s is string => Boolean(s) && s.length >= 35)
+              .slice(0, 3);
+            if (extraSnippets.length > 0) {
+              sourceExtract = extraSnippets.join(' ');
+            }
+            for (const triple of broadResult.relationalTriples.slice(0, 5)) {
+              const relLabel = triple.predicate.replace(/_/g, ' ');
+              const objLabel = isArTerm && triple.objectAr ? triple.objectAr : triple.object;
+              if (objLabel && properties.length < 5) {
+                properties.push(`${relLabel}: ${objLabel}`);
+              }
+            }
+          }
           webGrowthNotes.push(
             `Dictionary Seed Grown: "${openSeed.term}" → ${arabicSurface} (${derivedRoot})`
           );
@@ -9352,9 +11364,22 @@ async function processDialogueTurnCore(
         activeOntology
       );
 
+      const latticeRegistered = registerConceptInLattice({
+        lattice: nextState.rootAlgebraLattice ?? createEmptyRootAlgebraLattice(),
+        term: openSeed.term,
+        arabicSurface,
+        root: derivedRoot,
+        categories: isACategories,
+        properties,
+        extract: sourceExtract ?? '',
+        corpus: workingCorpus,
+        ontology: activeOntology,
+      });
+
       nextState = {
         ...nextState,
         seedStore: workingSeedStore,
+        rootAlgebraLattice: latticeRegistered.nextLattice,
         situationState: syncedSingle.nextState,
         salienceRegister: syncedSingle.nextSalience,
         lastFluencyContext: {
@@ -12108,7 +14133,7 @@ async function processDialogueTurnCore(
 
       // Open exploratory Arabic questions ("كيف يحب الرجل المرأة؟", "لماذا تطير الطيور؟")
       // that have 0 matching KB facts unlock into Generalized Seed-Graph Growth instead of dead-ending!
-      if (!params._isParagraphChild && /^(?:كيف|لماذا)\s+/.test(stripDiacritics(resolvedInput))) {
+      if (!params._isParagraphChild && /^(?:كيف|لماذا|اشرح|فسر|فسّر|ما\s+سبب|ما\s+أسباب)\s+/.test(stripDiacritics(resolvedInput))) {
         const arOpenPlan = extractGeneralizedOpenSeeds(originalRawInput, activeSeedStore);
         if (arOpenPlan && arOpenPlan.allSeeds.length >= 2) {
           return executeMultiSeedGrowthTurn({
@@ -12119,6 +14144,10 @@ async function processDialogueTurnCore(
             bridgeQueryOverride: arOpenPlan.bridgeQuery,
             language: 'AR',
           });
+        }
+        const arCausalReply = await trySynthesizeOpenCausalTurn(enrichedCorpus);
+        if (arCausalReply) {
+          return arCausalReply;
         }
       }
 
@@ -12935,10 +14964,9 @@ async function processDialogueTurnCore(
         };
       }
 
-      // Phase 3 Certified Autoformalization fallback for unvocalized non-causal Arabic queries
+      // Zero-LLM Pure Algebraic Autoformalization fallback for unvocalized non-causal Arabic queries
       const arAutoformalizer =
-        params.autoformalizerProvider ??
-        (typeof window !== 'undefined' ? fetchServerAutoformalization : undefined);
+        params.autoformalizerProvider ?? pureAlgebraicAutoformalizerProvider;
       const hasArabicDiacritics = /[\u064E-\u0652]/.test(originalRawInput);
       if (
         arAutoformalizer &&
@@ -13754,11 +15782,10 @@ async function processDialogueTurnCore(
       };
     }
 
-    // Phase 3 Certified Autoformalization fallback (runs AHEAD of open-seed growth so novel
+    // Zero-LLM Pure Algebraic Autoformalization fallback (runs AHEAD of open-seed growth so novel
     // computational "what..." / "how..." queries are formally verified + abstracted by TCB first!)
     const effectiveAutoformalizer =
-      params.autoformalizerProvider ??
-      (typeof window !== 'undefined' ? fetchServerAutoformalization : undefined);
+      params.autoformalizerProvider ?? pureAlgebraicAutoformalizerProvider;
     if (
       effectiveAutoformalizer &&
       !params._isParagraphChild &&
@@ -13821,6 +15848,12 @@ async function processDialogueTurnCore(
     const isExploratoryQuestion =
       /^(?:how|why|what|who|explain|describe)\b/i.test(originalRawInput.trim()) &&
       !/[\d%]/.test(originalRawInput);
+    if (isExploratoryQuestion && !params.webSotFetcher) {
+      const directCausalReply = await trySynthesizeOpenCausalTurn(enrichedCorpus);
+      if (directCausalReply) {
+        return directCausalReply;
+      }
+    }
     const openPlan = isExploratoryQuestion
       ? extractGeneralizedOpenSeeds(originalRawInput, activeSeedStore)
       : null;
@@ -13833,6 +15866,13 @@ async function processDialogueTurnCore(
         bridgeQueryOverride: openPlan.bridgeQuery,
         language: openPlan.language,
       });
+    }
+
+    if (isExploratoryQuestion) {
+      const enCausalReply = await trySynthesizeOpenCausalTurn(enrichedCorpus);
+      if (enCausalReply) {
+        return enCausalReply;
+      }
     }
 
     // Honest Abstention on ungrounded non-exploratory English inputs (never pollutes seed memory)

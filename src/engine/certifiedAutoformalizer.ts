@@ -3,9 +3,9 @@
  * PHASE 3: CERTIFIED AUTOFORMALIZATION & PROOF-CARRYING SELF-REPAIR BRIDGE
  * ============================================================================
  *
- * Bridges an untrusted proposer (server-side `/api/autoformalize` or a test
- * provider) with Mīzān's Trusted Computing Base (`lambdaLogicCore.ts` and
- * `unifiedSpine.ts`).
+ * Bridges a pure deterministic algebraic proposer (or injected test provider)
+ * with Mīzān's Trusted Computing Base (`lambdaLogicCore.ts` and `unifiedSpine.ts`).
+ * 100% ZERO-LLM, CPU-native, offline.
  *
  * Non-negotiable TCB Invariants:
  *   1. Causal `Why`/`لماذا` hallucination traps NEVER invoke the autoformalizer.
@@ -16,14 +16,14 @@
  *      attempt. If still unverified, returns `null` → Honest Abstention HALT.
  *   5. Every verified `LAMBDA_PROGRAM` automatically runs DreamCoder wake-sleep
  *      abstraction (`abstractVerifiedSkillTemplate`) so future unseen inputs of
- *      the same shape execute OFFLINE in < 2 ms without calling the proposer!
+ *      the same shape execute OFFLINE in < 2 ms!
  */
 
-import { mizanApiFetch } from './apiSession';
 import type { IRLanguage } from './canonicalIR';
 import { VerifiedFact } from './factStore';
 import { HornRule } from './generalReasoner';
 import { normalizeToMizanIR } from './irNormalizer';
+import { synthesizePureAlgebraicProposal } from './pureAlgebraicSynthesizer';
 import {
   abstractVerifiedSkillTemplate,
   evaluateLambdaExpr,
@@ -118,34 +118,28 @@ export function isCausalWhyHallucinationTrap(rawInput: string): boolean {
 }
 
 /**
- * Default browser-only provider calling the same-origin `/api/autoformalize` server proxy.
- * Never attempts network calls in headless Node environments without `window`.
+ * Default 100% pure algorithmic zero-LLM autoformalizer provider.
+ * Works deterministically offline in both browser and Node via typed
+ * Arabic-Root compositional algebra (zero network calls, zero LLM).
  */
-export async function fetchServerAutoformalization(
+export async function pureAlgebraicAutoformalizerProvider(
   req: AutoformalizerRequest
 ): Promise<AutoformalizerProposal | null> {
-  if (typeof window === 'undefined') return null;
-  try {
-    const res = await mizanApiFetch('/api/autoformalize', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompt: req.prompt,
-        language: req.language,
-        repairFeedback: req.repairFeedback,
-        knownSkills: req.knownSkills,
-      }),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      ok?: boolean;
-      proposal?: AutoformalizerProposal;
-    };
-    if (!data.ok || !data.proposal) return null;
-    return data.proposal;
-  } catch {
-    return null;
+  if (isCausalWhyHallucinationTrap(req.prompt)) {
+    return { kind: 'UNSUPPORTED' };
   }
+  const res = synthesizePureAlgebraicProposal({
+    prompt: req.prompt,
+    language: req.language,
+  });
+  if (res.kind === 'LAMBDA_PROGRAM' && res.program) {
+    return {
+      kind: 'LAMBDA_PROGRAM',
+      program: res.program,
+      rationale: res.rationale,
+    };
+  }
+  return { kind: 'UNSUPPORTED' };
 }
 
 /**

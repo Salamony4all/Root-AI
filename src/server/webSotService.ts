@@ -492,6 +492,13 @@ function extractCleanProseFromWikipediaSectionHtml(html: string, maxChars = 520)
   return acc || joined.slice(0, maxChars).trim();
 }
 
+const WEB_SOT_CACHE_TTL_MS = 10 * 60 * 1000;
+const WEB_SOT_CACHE_MAX = 200;
+const webSotLookupCache = new Map<
+  string,
+  { expiresAt: number; result: { status: number; body: Record<string, unknown> } }
+>();
+
 export async function performWebSotLookup(input: {
   rawQ: string;
   rawAspect?: string;
@@ -511,6 +518,12 @@ export async function performWebSotLookup(input: {
     };
   }
 
+  const cacheKey = `${lang}:${rawTopic.toLowerCase()}:${rawAspect.toLowerCase()}`;
+  const cachedHit = webSotLookupCache.get(cacheKey);
+  if (cachedHit && cachedHit.expiresAt > Date.now()) {
+    return cachedHit.result;
+  }
+
   const topic =
     lang === 'en' ? CONCEPTUAL_TOPIC_ALIASES_EN[rawTopic.toLowerCase()] ?? rawTopic : rawTopic;
 
@@ -519,6 +532,10 @@ export async function performWebSotLookup(input: {
   let targetUrl = `https://${host}/api/rest_v1/page/summary/${slug}`;
 
   let outcome = await fetchAllowlistedUrl(targetUrl);
+  if (!outcome.ok && outcome.httpStatus === 429) {
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    outcome = await fetchAllowlistedUrl(targetUrl);
+  }
   let doc: ParsedSotDocument | null = outcome.ok ? parseSotDocument(outcome) : null;
 
   const needsSearchFallback =
@@ -593,7 +610,7 @@ export async function performWebSotLookup(input: {
   }
 
   if (!outcome.ok || !doc) {
-    const isExpectedMiss = outcome.httpStatus === 404;
+    const isExpectedMiss = outcome.httpStatus === 404 || outcome.httpStatus === 429;
     return {
       status: isExpectedMiss ? 200 : outcome.httpStatus >= 400 ? outcome.httpStatus : 502,
       body: {
@@ -691,7 +708,7 @@ export async function performWebSotLookup(input: {
   });
   const sourceSha256 = computeServerSha256(canonicalPayload);
 
-  return {
+  const result = {
     status: 200,
     body: {
       ok: true,
@@ -710,4 +727,10 @@ export async function performWebSotLookup(input: {
       sourceSha256,
     },
   };
+  if (webSotLookupCache.size >= WEB_SOT_CACHE_MAX) {
+    const oldestKey = webSotLookupCache.keys().next().value;
+    if (oldestKey) webSotLookupCache.delete(oldestKey);
+  }
+  webSotLookupCache.set(cacheKey, { expiresAt: Date.now() + WEB_SOT_CACHE_TTL_MS, result });
+  return result;
 }

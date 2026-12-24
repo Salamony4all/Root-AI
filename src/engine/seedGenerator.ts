@@ -1453,7 +1453,15 @@ export function growSeedFromWebDocument(params: {
     englishGloss: params.englishGloss,
     summaryTerms,
     properties: params.properties,
-    extractSnippet: params.extract.split(/(?<=[.!?؟])\s+/)[0]?.slice(0, 260) ?? params.englishGloss,
+    extractSnippet:
+      params.extract
+        .replace(/\s+/g, ' ')
+        .trim()
+        .split(/(?<=[.!?؟])\s+/)
+        .filter((s) => s.length >= 16)
+        .slice(0, 4)
+        .join(' ')
+        .slice(0, 760) || params.englishGloss,
     relations: params.relations,
     sourceUrl: params.sourceUrl,
     sourceHost: params.sourceHost,

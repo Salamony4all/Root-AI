@@ -39,6 +39,9 @@ import type { UnifiedPropertyAssertion } from './worldClosure';
 import type { IRAttrFactNode, IRFactNode, IRFormulaLawNode, IRRuleNode } from './canonicalIR';
 import type { AxiomPackId } from './domainAxiomPacks';
 import type { LearnedLambdaSkill } from './lambdaLogicCore';
+import type { InducedMorphoTheoryState } from './universalArabicTheoryEngine';
+import type { WebAcquiredArabicRule } from './arabicFourPillarRules';
+import type { AutonomousArabicLearningState } from './arabicAutonomousRuleLearner';
 
 /**
  * Deterministic Situation Calculus, Comparative Order DAG & Partition Conservation Engine
@@ -938,6 +941,12 @@ export interface SituationWorldState {
   learnedSkills?: LearnedLambdaSkill[];
   /** Rolling history of TCB-verified Lambda-Logic program texts for Stitch cross-task sleep compression */
   verifiedLambdaHistory?: string[];
+  /** Universal Arabic Morpho-Algebraic Theory Inducer state (observed episodes, concrete laws, root-polymorphic meta-laws) */
+  morphoTheoryState?: InducedMorphoTheoryState;
+  /** Web-harvested & 4-pillar algebraically verified Classical Arabic rules (Ṣarf, Naḥw, Balāghah, Faṣāḥah) */
+  webArabicRules?: WebAcquiredArabicRule[];
+  /** Autonomous intent-driven Arabic rule expansion, seeded roots, and FST/4-pillar fluency training ledger */
+  autonomousLanguageLearning?: AutonomousArabicLearningState;
   eventLog: Array<{
     step: number;
     kind: string;

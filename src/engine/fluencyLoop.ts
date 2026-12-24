@@ -249,8 +249,9 @@ const AR_ANAPHORA_RE = /(?:^|\s)(?:هو|هُوَ|هي|هِيَ|هما|هُمَا
 
 const EN_A_BEFORE_VOWEL_RE = /\b(a)\s+([aeiou][a-z]{2,})\b/gi;
 const EN_A_VOWEL_EXCEPTIONS = new Set([
-  'unit', 'units', 'union', 'unique', 'universal', 'universe', 'university', 'use', 'useful',
-  'user', 'users', 'usual', 'one', 'once', 'european', 'euphoria', 'utensil', 'utility',
+  'unit', 'units', 'union', 'unique', 'unified', 'unify', 'uniform', 'universal', 'universe',
+  'university', 'use', 'useful', 'user', 'users', 'usual', 'utilize', 'one', 'once',
+  'european', 'euphoria', 'utensil', 'utility',
 ]);
 
 const EN_AN_BEFORE_CONSONANT_RE = /\b(an)\s+([bcdfghjklmnpqrstvwxyz][a-z]{2,})\b/gi;
@@ -857,7 +858,7 @@ export function critiqueResponseDraft(
     if (!/[.!?؟»"]$/.test(text)) {
       grammarIssues.push('missing terminal punctuation');
     }
-    if (/\s{2,}/.test(text) || /\s+[.,!?؟]/.test(text)) {
+    if (/[ \t]{2,}|\n{3,}/.test(text) || /[ \t]+[.,!?؟]/.test(text)) {
       grammarIssues.push('irregular punctuation spacing');
     }
     if (/\.\.(?!\.)|,,/.test(text)) {
@@ -1055,13 +1056,13 @@ export function critiqueResponseDraft(
       penalty: 8,
       detail: `Response is overly terse (${wordCount} words) given rich verified context.`,
     });
-  } else if (wordCount > 145) {
+  } else if (wordCount > 240) {
     violations.push({
       ruleId: 'R-FLU-08',
       ruleName: 'Conciseness & Depth Balance (Al-Ījāz)',
       severity: 'LOW',
       penalty: 8,
-      detail: `Response exceeds concise prose budget (${wordCount} words > 145).`,
+      detail: `Response exceeds concise prose budget (${wordCount} words > 240).`,
     });
   }
 
@@ -1120,97 +1121,87 @@ function composeConceptProseEn(ctx: FluencySourceContext, includeDepth: boolean,
   const c = ctx.primaryConcept!;
   const ontology = ctx.ontology ?? DEFAULT_ARABIC_ONTOLOGY;
   const queryIntent = classifyQueryIntent(ctx.userPrompt);
-  const cleanExtract = cleanGroundedExtract(c.extract, 1);
+  const cleanExtract = cleanGroundedExtract(c.extract, 3);
   const primaryCat = c.categories?.[0]?.en;
   const ontParents =
     c.ontologyParents && c.ontologyParents.length > 0
       ? c.ontologyParents
       : getOntologyEnglishChain(c.arabicSurface, ontology);
-  const props = (c.properties ?? []).slice(0, 2).map(humanizePropertyEn);
+  const props = (c.properties ?? []).slice(0, 4).map(humanizePropertyEn);
   const pron = inferEnglishPronounForConcept(c);
   const subjectTitle = capitalizeFirst(c.term);
 
-  // Sentence 1: Answer-First Lead
-  let s1: string;
+  // Lead paragraph: Rich multi-sentence definition & explanation
+  let lead: string;
   if (cleanExtract && cleanExtract.length >= 20) {
-    s1 = cleanExtract;
+    lead = cleanExtract;
     if (queryIntent === 'EXPAND') {
-      s1 = `Building on ${c.term.toLowerCase()}, ${s1[0].toLowerCase()}${s1.slice(1)}`;
+      lead = `Building on ${c.term.toLowerCase()}, ${lead[0].toLowerCase()}${lead.slice(1)}`;
     }
   } else if (primaryCat) {
-    s1 = `${subjectTitle} is ${formatIndefiniteArticleEn(primaryCat)}.`;
+    lead = `${subjectTitle} is ${formatIndefiniteArticleEn(primaryCat)}.`;
   } else if (ontParents.length > 0) {
-    s1 = `${subjectTitle} belongs to the ${ontParents[0]} category.`;
+    lead = `${subjectTitle} belongs to the ${ontParents[0]} domain.`;
   } else {
-    s1 = `${subjectTitle} is an active concept grounded in the Classical Arabic root (${c.root}).`;
+    lead = `${subjectTitle} is a concept centered on the Arabic root (${c.root}).`;
   }
-  if (!/[.!?]$/.test(s1)) s1 += '.';
+  if (!/[.!?]$/.test(lead)) lead += '.';
 
-  const parts: string[] = [s1];
+  const parts: string[] = [lead];
 
-  // Sentence 2: Ontological Grounding, Properties & Arabic Root
+  // Depth synthesis: Key properties, ontological structure & Arabic root lineage (zero verification boilerplate)
   if (includeDepth) {
     const clauses: string[] = [];
     if (ontParents.length > 0) {
-      clauses.push(
-        `belongs to the ${ontParents.slice(0, 3).join(' and ')} hierarchy`
-      );
-    } else if (primaryCat && !s1.toLowerCase().includes(primaryCat.toLowerCase())) {
+      clauses.push(`sits within the ${ontParents.slice(0, 3).join(' and ')} hierarchy`);
+    } else if (primaryCat && !lead.toLowerCase().includes(primaryCat.toLowerCase())) {
       clauses.push(`is classified as ${formatIndefiniteArticleEn(primaryCat)}`);
     }
 
     if (props.length > 0) {
       const missingProps = props.filter((p) => {
         const keyVal = p.split(/\s+/).pop() ?? p;
-        return !s1.toLowerCase().includes(keyVal.toLowerCase());
+        return !lead.toLowerCase().includes(keyVal.toLowerCase());
       });
       if (missingProps.length > 0) {
-        clauses.push(`is characterized by ${missingProps.join(' and ')}`);
+        clauses.push(`is characterized by ${missingProps.slice(0, 3).join(', ')}`);
       }
     }
 
     const connective = includeCohesion
       ? ontParents.length > 0
         ? 'More broadly,'
-        : 'In particular,'
+        : 'Specifically,'
       : 'In essence,';
-    const rootPhrase = `rooted in the Classical Arabic (${c.root})`;
+    const rootPhrase = `linked to the Arabic root (${c.root})`;
 
     if (clauses.length > 0) {
       const verbChain = clauses.join(' and ');
-      parts.push(
-        `${connective} ${pron.subj} ${verbChain}, ${rootPhrase}.`
-      );
-    } else if (!s1.includes(c.root)) {
-      parts.push(
-        `${connective} ${pron.subj} is ${rootPhrase} and verified through Classical Arabic syntax.`
-      );
+      parts.push(`${connective} ${pron.subj} ${verbChain}, ${rootPhrase}.`);
+    } else if (c.root && !lead.includes(c.root)) {
+      parts.push(`${connective} ${pron.subj} connects semantically to the Arabic root (${c.root}).`);
     }
   }
 
-  // Optional Sentence 3 for elevated polish or second grounded sentence
+  // Optional exploration sentence on elevated polish
   if (ctx.elevatedStyle) {
-    const secondExtract = cleanGroundedExtract(c.extract, 2);
+    const deeperExtract = cleanGroundedExtract(c.extract, 4);
     const cleanSuggestions = (ctx.nextSuggestions ?? []).filter(
       (s) => s.length >= 4 && !VAGUE_SUGGESTION_STOP.has(s.toLowerCase())
     );
-    if (secondExtract.length > cleanExtract.length + 20) {
-      const extra = secondExtract.slice(cleanExtract.length).trim();
+    if (deeperExtract.length > cleanExtract.length + 20) {
+      const extra = deeperExtract.slice(cleanExtract.length).trim();
       if (extra) {
         parts.push(`In addition, ${extra[0].toLowerCase()}${extra.slice(1)}`);
       }
     } else if (cleanSuggestions.length > 0) {
       parts.push(
-        `In practice, you can explore how ${pron.subj} connects to ${cleanSuggestions.slice(0, 2).join(' or ')}.`
-      );
-    } else {
-      parts.push(
-        `As a result, ${pron.subj} can now serve as a verified premise for follow-up questions and comparisons.`
+        `In practice, ${pron.subj} closely relates to ${cleanSuggestions.slice(0, 2).join(' and ')}.`
       );
     }
   }
 
-  return parts.join(' ');
+  return parts.join('\n\n');
 }
 
 function composeConceptProseAr(ctx: FluencySourceContext, includeDepth: boolean, includeCohesion: boolean): string {
@@ -1219,19 +1210,19 @@ function composeConceptProseAr(ctx: FluencySourceContext, includeDepth: boolean,
   const fem = isArabicFeminineSurface(c.arabicSurface);
   const pron = fem ? 'هي' : 'هو';
   const verbBelong = fem ? 'تندرج' : 'يندرج';
-  const verbRely = fem ? 'وتستند' : 'ويستند';
+  const verbRely = fem ? 'وترتبط' : 'ويرتبط';
   const primaryCatAr = c.categories?.[0]?.ar;
   const ontAr = getOntologyArabicChain(c.arabicSurface, ontology);
-  const cleanExtract = cleanGroundedExtract(c.extract, 1);
+  const cleanExtract = cleanGroundedExtract(c.extract, 3);
   const isExtractArabic = /[\u0600-\u06FF]/.test(cleanExtract);
 
   let s1: string;
   if (cleanExtract && isExtractArabic && cleanExtract.length >= 16) {
     s1 = cleanExtract;
   } else if (c.verifiedClause) {
-    s1 = `${c.verifiedClause}، وهو مفهوم موثّق نحويًّا في صميم العربية.`;
+    s1 = `${c.verifiedClause}.`;
   } else if (primaryCatAr) {
-    s1 = `${c.arabicSurface} ${pron} ${primaryCatAr} موثّقة في المعجم العربي.`;
+    s1 = `${c.arabicSurface} ${pron} ${primaryCatAr}.`;
   } else {
     s1 = `${c.arabicSurface} مفهوم مشتق من الجذر العربي (${c.root}).`;
   }
@@ -1240,19 +1231,17 @@ function composeConceptProseAr(ctx: FluencySourceContext, includeDepth: boolean,
   const parts: string[] = [s1];
 
   if (includeDepth) {
-    const lead = includeCohesion ? 'وتحديدًا، وضمن الأنطولوجيا العربية،' : 'وضمن الأنطولوجيا العربية،';
+    const lead = includeCohesion ? 'وتحديدًا،' : 'وبصورة أوسع،';
     if (ontAr.length > 0) {
       parts.push(
-        `${lead} ${verbBelong} ضمن تسلسل ${ontAr.slice(0, 3).join(' ← ')}، ${verbRely} إلى الجذر الثلاثي (${c.root}).`
+        `${lead} ${verbBelong} ضمن تسلسل ${ontAr.slice(0, 3).join(' ← ')}، ${verbRely} بالجذر الثلاثي (${c.root}).`
       );
-    } else if (!s1.includes(c.root)) {
-      parts.push(
-        `${lead} ${verbRely} هذا المفهوم إلى الجذر الثلاثي (${c.root}) بدلالة منطقية متسقة.`
-      );
+    } else if (c.root && !s1.includes(c.root)) {
+      parts.push(`${lead} ${verbRely} هذا المفهوم بالجذر الثلاثي (${c.root}).`);
     }
   }
 
-  return parts.join(' ');
+  return parts.join('\n\n');
 }
 
 function composeBridgeProseEn(ctx: FluencySourceContext, includeDepth: boolean, includeCohesion: boolean): string {
