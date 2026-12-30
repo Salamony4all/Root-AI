@@ -4,6 +4,59 @@ import { disambiguateUnvoweledSentence, isUnvoweledOrPartiallyVoweled } from './
 import { verifySentence } from './verifier';
 
 export const V6_ROM_URL = '/data/v6-roots.pack.json?v=2';
+export const V8_ATTESTATION_URL = '/data/v8-attestation.pack.json';
+export const V8_VERB_ATTESTATION_URL = '/data/v8-verb-attestation.pack.json';
+export const FULL_NOUNS_URL = '/data/v6-nouns.pack.json';
+export const NAMES_URL = '/data/v7-names.pack.json';
+
+/**
+ * Full soil tier (measured 2026-12-29): full 34k nouns + names +
+ * noun/verb attestation. Sealed dev DIS 15->20, curriculum 34->35;
+ * latency ~1.3s/sent curriculum vs 0.66s filtered. Load on escalation,
+ * not seed path. Returns null on any failure.
+ */
+export async function loadFullSoilCorpus(
+  baseCorpus: LexiconCorpus,
+): Promise<LexiconCorpus | null> {
+  try {
+    // Parallel fetch, canonical import order, index deferred to first
+    // use (built once, not after every pack). Corpus identical.
+    const urls = [FULL_NOUNS_URL, NAMES_URL, V8_ATTESTATION_URL, V8_VERB_ATTESTATION_URL];
+    const texts = await Promise.all(urls.map(async (url) => {
+      const res0 = await fetch(url);
+      if (!res0.ok) throw new Error(url);
+      return res0.text();
+    }));
+    let corpus = baseCorpus;
+    for (const text of texts) {
+      const res = validateAndImportBulkRootPack(text, corpus, undefined, { deferIndex: true });
+      if (!res.valid || !res.corpus) return null;
+      corpus = res.corpus;
+    }
+    return corpus;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Load the attestation pack (vocalized noun stems from Wiktionary via
+ * kaikki.org, CC BY-SA) on top of `baseCorpus`. Entries are category
+ * 'attested': tie-breaking evidence only — they never generate
+ * candidates or alter search cost. Returns null on any failure.
+ */
+export async function loadAttestationCorpus(
+  baseCorpus: LexiconCorpus,
+): Promise<LexiconCorpus | null> {
+  try {
+    const res0 = await fetch(V8_ATTESTATION_URL);
+    if (!res0.ok) return null;
+    const res = validateAndImportBulkRootPack(await res0.text(), baseCorpus);
+    return res.valid && res.corpus ? res.corpus : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Load the v6 root pack through the gatekeeper, merging on top of `baseCorpus`

@@ -197,6 +197,8 @@ export const PRODUCTIVE_NOMINAL_TEMPLATES: NominalTemplateSpec[] = [
   { pattern: 'فُعْل', label: 'Maṣdar/Noun (فُعْل e.g. حُكْم/نُور)', defaultGender: 'M', caseType: 'explicit' },
   { pattern: 'فَعَل', label: 'Noun (فَعَل e.g. عَمَل)', defaultGender: 'M', caseType: 'explicit' },
   { pattern: 'فَعَالَة', label: 'Abstract Noun (فَعَالَة e.g. كِتَابَة)', defaultGender: 'F', caseType: 'explicit' },
+  { pattern: 'فُعُولَة', label: 'Maṣdar (فُعُولَة e.g. حُكُومَة/سُهُولَة)', defaultGender: 'F', caseType: 'explicit' },
+  { pattern: 'فَعُولَة', label: 'Noun (فَعُولَة e.g. ضَرُورَة)', defaultGender: 'F', caseType: 'explicit' },
   { pattern: 'مَفْعَل', label: 'Noun of Place (مَفْعَل e.g. مَكْتَب)', defaultGender: 'M', caseType: 'explicit' },
   { pattern: 'مَفْعِل', label: 'Noun of Place (مَفْعِل e.g. مَجْلِس)', defaultGender: 'M', caseType: 'explicit' },
   { pattern: 'مَفْعَلَة', label: 'Noun of Place F (مَفْعَلَة e.g. مَدْرَسَة)', defaultGender: 'F', caseType: 'explicit' },
@@ -595,6 +597,28 @@ function addVerbVariantsForRoot(
         isNominalStem: false,
       });
     }
+
+    // Doubled Form I imperfect stem vowel is a lexical class
+    // (يَمُدُّ damma / يَتِمُّ kasra / يَعَضُّ fatha), not derivable
+    // from the root. When the lexicon does not record jussive_vowel,
+    // index all three licit vowels; context/attestation/user must
+    // decide — never silently pick damma.
+    if (spec.form === 'I' && radicals[1] === radicals[2] && !rootEntry.jussive_vowel) {
+      for (const tmpl of ['يَفْعِلُ', 'تَفْعِلُ', 'يَفْعَلُ', 'تَفْعَلُ']) {
+        const slot: MorphSlot = tmpl.startsWith('ي') ? 'present_active_3ms' : 'present_active_3fs';
+        const res = applyPhonologicalRewrites(applyTemplate(tmpl, radicals), radicals, {
+          form: spec.form, slot,
+        });
+        pushToMap(verbMap, normalizeSkeleton(res.surface), {
+          root: rootEntry.root, rootClass, pattern: tmpl, verbForm: spec.form,
+          slot, pos: 'V', gender: tmpl.startsWith('ي') ? 'M' : 'F', number: 'SG',
+          caseType: 'unmarked', fixedCase: 'None', surfaceCanonical: res.surface,
+          phonologyTrace: res.rulesApplied,
+          inflectionLabel: `Form I Present doubled vowel variant (${tmpl})`,
+          isNominalStem: false,
+        });
+      }
+    }
   }
 }
 
@@ -724,7 +748,12 @@ function addNominalStemsForRoot(
 }
 
 export function getOrBuildMorphIndex(corpus: LexiconCorpus): CorpusMorphIndex {
-  const sig = computeCorpusSignature(corpus);
+  // Morph index depends only on roots (root/bitmask/jussive/human),
+  // not proper_nouns: noun/attestation pack imports must not rebuild
+  // it. Exact-equivalence: same entries, cache key narrowed to inputs.
+  const sig = 'MORPH[' + corpus.roots
+    .map((r) => `${r.root}:${r.bitmask10 ?? ''}:${r.jussive_vowel ?? ''}:${r.human ?? ''}`)
+    .join('|') + ']';
   if (cachedIndex && cachedIndex.signature === sig) {
     return cachedIndex;
   }

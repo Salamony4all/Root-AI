@@ -27,6 +27,16 @@ test('a valid sentence still disambiguates normally', () => {
 });
 
 test('a genuine ambiguity is still a tie, not a halt', () => {
-  const beam = disambiguateUnvoweledSentence('فتح الباب', corpus, undefined as any);
+  const beam = disambiguateUnvoweledSentence('رسم الفنان لوحة', corpus, undefined as any);
   assert.equal(beam.status, 'AMBIGUOUS_TIE');
+});
+
+test('passive reading wins for V + inanimate noun (agency-cost policy)', () => {
+  // فتح الباب: hollow فَعَل noun derivation (بَوَب -> بَاب) now supplies
+  // the clean الْبَابُ candidate, so the documented agency-cost policy
+  // (passive فُتِحَ الْبَابُ over pro-drop active / inanimate-agent
+  // intransitive) applies instead of an artifact tie.
+  const beam = disambiguateUnvoweledSentence('فتح الباب', corpus, undefined as any);
+  assert.equal(beam.status, 'DISAMBIGUATED');
+  assert.equal(beam.restoredVocalization, 'فُتِحَ الْبَابُ');
 });

@@ -7,7 +7,8 @@ import {
 import { DEFAULT_LEXICON, LexiconCorpus } from './engine/lexicon';
 import { buildDictionaryEnrichedCorpus } from './engine/dictionary';
 import { validateAndImportBulkRootPack } from './engine/lexiconIndex';
-import { BULK_ROM_MIN_ROOTS, loadV6RomCorpus, selectTurnCorpus } from './engine/rollout';
+import { BULK_ROM_MIN_ROOTS, loadFullSoilCorpus, loadV6RomCorpus, selectTurnCorpus } from './engine/rollout';
+import { wikipediaSoilFetcher } from './engine/groundedGrowth';
 import { PipelineRunResult, ProofCache, runVerificationPipeline } from './engine/proof';
 import { VerifiedFact, VerifiedFactStore, WebSotProvenance } from './engine/factStore';
 import {
@@ -159,6 +160,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [ensureNounEnrichmentLoaded]);
   const romCorpusPromiseRef = useRef<Promise<LexiconCorpus | null> | null>(null);
+  const fullSoilPromiseRef = useRef<Promise<LexiconCorpus | null> | null>(null);
   const ontologyRef = useRef<ArabicOntologyPack>(ontology);
   const rulesRef = useRef<HornRule[]>(rules);
   const quantStoreRef = useRef<QuantTemporalStore>(quantStore);
@@ -582,6 +584,10 @@ export default function App() {
       }
     ) => {
       const turnStartedAt = Date.now();
+      const packetTurn =
+        /(?:root|جذر)\s*[:：]?\s*[\u0621-\u064A]\s*[-ـ]\s*[\u0621-\u064A]\s*[-ـ]\s*[\u0621-\u064A]/i.test(text) ||
+        /^why (does|is|are)\b/i.test(text.trim()) ||
+        (text.trim().split(/\s+/).length >= 12 && /[\u0621-\u064A]/.test(text));
       setPendingTurn({
         prompt: text,
         startedAtMs: turnStartedAt,
@@ -590,14 +596,18 @@ export default function App() {
             id: 'step-0-boot',
             phase: 'OPEN_EQUATION',
             status: 'active',
-            titleAr: 'جارٍ التفكير وقراءة الجذور الحية…',
-            titleEn: 'Thinking & scanning living roots…',
+            titleAr: packetTurn ? 'جارٍ إنماء النمو وإثبات الأجزاء…' : 'جارٍ التفكير وقراءة الجذور الحية…',
+            titleEn: packetTurn
+              ? 'Growing unverified material & proving chunks…'
+              : 'Thinking & scanning living roots…',
             startedAtMs: turnStartedAt,
           },
         ],
         headline: {
-          ar: 'جارٍ التفكير وقراءة الجذور الحية…',
-          en: 'Thinking & scanning living roots…',
+          ar: packetTurn ? 'جارٍ إنماء النمو وإثبات الأجزاء…' : 'جارٍ التفكير وقراءة الجذور الحية…',
+          en: packetTurn
+            ? 'Growing unverified material & proving chunks…'
+            : 'Thinking & scanning living roots…',
         },
       });
 
@@ -609,6 +619,17 @@ export default function App() {
             turnCorpus = selected.corpus;
             corpusRef.current = selected.corpus;
             setCorpus(selected.corpus);
+          }
+        }
+        if (packetTurn) {
+          if (!fullSoilPromiseRef.current) {
+            fullSoilPromiseRef.current = loadFullSoilCorpus(turnCorpus);
+          }
+          const fullSoil = await fullSoilPromiseRef.current;
+          if (fullSoil && fullSoil !== turnCorpus) {
+            turnCorpus = fullSoil;
+            corpusRef.current = fullSoil;
+            setCorpus(fullSoil);
           }
         }
         const outcome = await processDialogueTurn({
@@ -627,6 +648,7 @@ export default function App() {
           attachedFile,
           jsonOutputMode: false,
           autoResearchGaps: autoResearchEnabledRef.current,
+          webSotFetcher: autoResearchEnabledRef.current ? wikipediaSoilFetcher : undefined,
           onProgress: (steps, headline) => {
             setPendingTurn({
               prompt: text,

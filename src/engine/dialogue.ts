@@ -29,6 +29,9 @@ import {
 } from './branchGenerator';
 import { VerbFormId } from './phonology';
 import { verifySentence } from './verifier';
+import { parseRootSeed, generateRootFamily } from './rootFamily';
+import { buildVerifierPacket, type VerifierPacket } from './verifierLoop';
+import { buildTemporalPlan, formatTemporalPlan } from './temporalPlanner';
 import {
   ArabicCoreThinkingTrace,
   buildQueryThinkingTrace,
@@ -443,6 +446,7 @@ import {
   applyUnifiedConceptualAssertion,
   applyUniversalConceptualRule,
   deriveUnifiedClosure,
+  isAttestedPastVerbSurface,
   parseDisjunctiveAssertion,
   parseUnifiedConceptualAssertion,
   parseUnifiedConceptualQuery,
@@ -483,6 +487,9 @@ export interface DiscourseState {
   lastFemale: EntityFocus | null;
   lastLocation: EntityFocus | null;
   lastEntity: EntityFocus | null;
+  lastSubject?: EntityFocus | null;
+  lastObject?: EntityFocus | null;
+  lastVerbBare?: string | null;
   mode: 'READY' | 'AWAITING_FACT';
   pendingClarification: PendingClarification | null;
   turnCount: number;
@@ -599,6 +606,9 @@ export interface DialogueMessage {
   reasoningTrace?: readonly ReasoningTraceStep[];
   /** Enthusiastic algebraic Action Brief & Open-Equation Closure summary for this turn */
   turnActionBrief?: TurnActionBrief;
+  /** Growth + partial proof + choices for Mohamed, the verifier.
+   * Always verified:false; never styled as VERIFIED in the UI. */
+  verifierPacket?: VerifierPacket;
   durationMs?: number;
   timestamp: number;
 }
@@ -727,6 +737,13 @@ function updateDiscourseFromFact(state: DiscourseState, fact: VerifiedFact): Dis
       isLocationArabic(fact.object)
     );
   }
+  // Discourse roles: subject/object focus must not overwrite each other
+  // (he -> subject, it -> object), and last verb enables enclitic queries.
+  const subjEn = translateArabicEntityToEnglish(fact.subject, false);
+  const objEn = translateArabicEntityToEnglish(fact.object, false);
+  next.lastSubject = { english: subjEn, arabic: fact.subject, gender: fact.subjectGender };
+  if (fact.object) next.lastObject = { english: objEn, arabic: fact.object, gender: fact.objectGender };
+  if (fact.verbSurface) next.lastVerbBare = stripDiacritics(fact.verbSurface);
   return next;
 }
 
@@ -742,6 +759,12 @@ export function resolvePronounsInInput(
   let resolved = rawInput.trim();
 
   if (isArabicText(resolved)) {
+    // Enclitic object query: هل كتبه؟ -> هل كتب الطالب الدرس؟ (last fact roles)
+    const enc = stripDiacritics(resolved).match(/^هل\s+(\S+?)(ه|ها)[؟?]?$/);
+    if (enc && state.lastVerbBare && enc[1] === state.lastVerbBare && state.lastSubject && state.lastObject) {
+      notes.push(`Resolved enclitic query → هل ${enc[1]} ${state.lastSubject.arabic} ${state.lastObject.arabic}؟`);
+      return { resolved: `هل ${enc[1]} ${stripDiacritics(state.lastSubject.arabic)} ${stripDiacritics(state.lastObject.arabic)}؟`, notes };
+    }
     // Arabic standalone pronouns: هُوَ / هو (M), هِيَ / هي (F), هُنَاكَ / هناك (Location)
     const tokens = resolved.split(/\s+/);
     const out: string[] = [];
@@ -784,9 +807,10 @@ export function resolvePronounsInInput(
     if (!state.lastMale) {
       return { resolved, notes, unresolvedPronoun: 'he/him' };
     }
+    const heTarget = (state.lastSubject && state.lastSubject.gender !== 'F') ? state.lastSubject : state.lastMale!;
     resolved = resolved.replace(/\b(he|him)\b/gi, (m) => {
-      notes.push(`Resolved pronoun "${m}" → ${state.lastMale!.english} (${state.lastMale!.arabic})`);
-      return state.lastMale!.english;
+      notes.push(`Resolved pronoun "${m}" → ${heTarget.english} (${heTarget.arabic})`);
+      return heTarget.english;
     });
   }
 
@@ -811,7 +835,7 @@ export function resolvePronounsInInput(
   }
 
   if (/\bit\b/i.test(resolved)) {
-    let targetSurface = state.lastEntity?.english;
+    let targetSurface = state.lastObject?.english ?? state.lastEntity?.english;
     if (!targetSurface) {
       // Intrasentential antecedent lookup: e.g. "What is love and why is it important?"
       // or "Copper is a metal and it conducts electricity".
@@ -1523,6 +1547,9 @@ export async function processDialogueTurn(
   // already executed a dedicated concept/bridge fluency refinement pass.
   const msg = enrichedOut.assistantMessage;
   const skipUniversalPolish =
+    // Packet turns already carry clean prose; polish would mangle it
+    // (adds كما أنّ, collapses reading lines). Mechanism is in the card.
+    Boolean(msg.verifierPacket) ||
     msg.status === 'HALTED' ||
     Boolean(msg.toolUsed) ||
     Boolean(msg.codePreview) ||
@@ -5347,6 +5374,122 @@ async function processDialogueTurnCore(
         },
         nextState,
       };
+    }
+
+    // 0.0B-SEED: user seeds a root, engine grows its pattern family.
+    // Calculation/synthesis only; attestation marks lexicalized growths;
+    // the user verifies. Never nothing for a triliteral seed.
+    const rootSeed = parseRootSeed(originalRawInput);
+    if (rootSeed) {
+      const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus);
+      const family = generateRootFamily(rootSeed, enrichedCorpus);
+      const proofHash = await sealDialogueTurn({ mode: 'ROOT_FAMILY', root: rootSeed, count: family.length });
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: verifierPacket.prose,
+          arabicText: rootSeed,
+          speechAct: 'QUERY',
+          arabicIR: rootSeed,
+          proofHash,
+          parentFactHashes,
+          status: 'OK',
+          verifierPacket,
+          durationMs: elapsedMs(),
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
+    // 0.0B2-UNIVERSAL: "Is every prime greater than N odd/even?"
+    // Witness calculation: a counterexample disproves; seeded rule or
+    // parity theory proves. Calculation only, user verifies.
+    const uniQ = originalRawInput.match(/^is every (prime|integer|number) greater than (\d+) (odd|even)\??$/i) ?? (()=>{const m=originalRawInput.match(/^no (prime|integer|number) greater than (\d+) is (odd|even)\.?$/i); return m ? [m[0],m[1],m[2],m[3]==='odd'?'even':'odd'] as unknown as RegExpMatchArray : null;})();
+    if (uniQ) {
+      const bound = Number(uniQ[2]); const pred = uniQ[3].toLowerCase();
+      const isPrime = (n:number)=>{ if(n<2) return false; for(let d=2;d*d<=n;d++) if(n%d===0) return false; return true; };
+      let witness = bound + 1;
+      while (uniQ[1].toLowerCase()==='prime' && !isPrime(witness)) witness++;
+      const holds = pred==='odd' ? witness % 2 === 1 : witness % 2 === 0;
+      // prime > 2 is odd by parity theory; integer/number > bound: witness decides only as counterexample
+      const proven = uniQ[1].toLowerCase()==='prime' && bound>=2 && pred==='odd';
+      const answer = proven ? `Yes — every prime greater than ${bound} is odd (parity: an even prime is only 2). Witness ${witness} is odd.` : !holds ? `No — counterexample: ${witness} is ${uniQ[1].toLowerCase()} greater than ${bound} and is ${witness%2===1?'odd':'even'}, not ${pred}.` : `Not decidable by witness alone: ${witness} is ${pred}, but no seeded rule covers all cases. Growth for your verification.`;
+      const proofHash = await sealDialogueTurn({ mode:'UNIVERSAL_QUERY', input: originalRawInput, witness });
+      return { userMessage, assistantMessage: { id:`A-${turnNum}-${now}`, role:'assistant', text: answer, speechAct:'QUERY', proofHash, parentFactHashes, status: proven||!holds ? 'DEDUCED' : 'HALTED', durationMs: elapsedMs(), timestamp: Date.now() }, nextState };
+    }
+
+    // 0.0B3-PLAN: planning over time as capacity calculation.
+    // Seed (horizon/capacity/topics) -> packing + feasibility; overflow
+    // named, assumptions stated, user verifies. Missing horizon returns
+    // growth with the unresolved seed named (never nothing).
+    const temporalPlan = buildTemporalPlan(originalRawInput);
+    if (temporalPlan) {
+      const proofHash = await sealDialogueTurn({ mode: 'TEMPORAL_PLAN', input: originalRawInput, feasible: temporalPlan.feasible });
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`,
+          role: 'assistant',
+          text: formatTemporalPlan(temporalPlan),
+          speechAct: 'QUERY',
+          proofHash,
+          parentFactHashes,
+          status: temporalPlan.horizonWeeks === null ? 'HALTED' : 'OK',
+          durationMs: elapsedMs(),
+          timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
+
+    // 0.0B3-SOIL: open-world why/how with injected soil fetcher.
+    // Web proposes, structure checked, growth returned unverified.
+    if (params.webSotFetcher && /^why (does|is|are)\b/i.test(originalRawInput.trim())) {
+      const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus, params.webSotFetcher);
+      const growth = verifierPacket.soil;
+      if (growth) {
+        const proofHash = await sealDialogueTurn({ mode:'GROUNDED_GROWTH', input: originalRawInput, sources: growth.sources });
+        return { userMessage, assistantMessage: { id:`A-${turnNum}-${now}`, role:'assistant', text: verifierPacket.prose, speechAct:'QUERY', proofHash, parentFactHashes, status:'OK', verifierPacket, durationMs: elapsedMs(), timestamp: Date.now() }, nextState };
+      }
+    }
+
+    // 0.0B4-LONG-ARABIC: long prose fails whole-sentence proof
+    // multiplicatively while meaning algebra holds; return clause
+    // partial proof as a verifier packet instead of a bare HALT.
+    // Growth is unverified material; wholeSentenceVerified stays false.
+    const longArabicTokens = originalRawInput.trim().split(/\s+/).filter(Boolean);
+    const arabicTokenCount = longArabicTokens.filter((t) => /[\u0621-\u064A]/.test(t)).length;
+    if (
+      longArabicTokens.length >= 12 &&
+      arabicTokenCount >= 10 &&
+      !/^(هل|ما|من|أين|متى|كيف|لماذا)\b/.test(originalRawInput.trim()) &&
+      !originalRawInput.includes('؟')
+    ) {
+      const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus);
+      const proof = verifierPacket.partialProof;
+      if (proof) {
+        const proofHash = await sealDialogueTurn({ mode: 'CLAUSE_PARTIAL_PROOF', input: originalRawInput, status: proof.status });
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: verifierPacket.prose,
+            arabicText: proof.composedReading,
+            speechAct: 'QUERY',
+            proofHash,
+            parentFactHashes,
+            status: 'OK', // prose-first packet turn; HALT detail lives in collapsed card
+            verifierPacket,
+            durationMs: elapsedMs(),
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
     }
 
     // 0.0C-EPISTEMIC: Honest Abstention for Freeform Creative / Analogy / Opinion Prompts
@@ -14423,13 +14566,41 @@ async function processDialogueTurnCore(
     //      directly in the ONE unified world model with strict CONTRADICTION_HALT.
     // ========================================================================
     if (!/[\u064E-\u0650]/.test(resolvedInput)) {
-      const arUnifiedParsed = parseUnifiedConceptualAssertion(
+      // Classic verbal clauses the beam can already disambiguate (VSO and
+      // SVO alike, e.g. "الطالب كتب الدرس") belong to the verification
+      // pipeline below, which commits them as Horn facts (F1, R1 closure).
+      // The unified conceptual gate must not intercept them: it previously
+      // parsed SVO as an idafa role clause ("Student is the book of
+      // lesson") and stored no deducible fact.
+      const beamProbe = disambiguateUnvoweledSentence(
         resolvedInput,
         enrichedCorpus,
-        activeOntology,
-        nextState.situationState,
-        nextState.salienceRegister
+        activeOntology
       );
+      // Only cede to the beam when the verb is a plain attested past
+      // (Form I/X) or imperfect surface. Nominal idafa predicates whose
+      // middle noun has a verb homograph (الماء أساس الحياة, أساس = basis,
+      // not a verb) must stay with the unified conceptual gate.
+      const probeTokens = resolvedInput.trim().split(/\s+/).filter(Boolean);
+      const verbToken =
+        beamProbe.winnerVerification?.winner?.verb?.surface ?? probeTokens[1] ?? '';
+      const verbBare = stripDiacritics(verbToken);
+      const plainVerbSurface =
+        isAttestedPastVerbSurface(verbBare, enrichedCorpus) ||
+        (/^[يت]/.test(verbBare) && verbBare.length >= 4);
+      const beamOwnsClause =
+        beamProbe.status === 'DISAMBIGUATED' &&
+        beamProbe.winnerVerification?.winner?.clauseType === 'VERBAL' &&
+        plainVerbSurface;
+      const arUnifiedParsed = beamOwnsClause
+        ? null
+        : parseUnifiedConceptualAssertion(
+            resolvedInput,
+            enrichedCorpus,
+            activeOntology,
+            nextState.situationState,
+            nextState.salienceRegister
+          );
       if (arUnifiedParsed) {
         const arUnifiedRes = await applyUnifiedConceptualAssertion(
           arUnifiedParsed,
@@ -14794,7 +14965,7 @@ async function processDialogueTurnCore(
     if (isUnvoweledOrPartiallyVoweled(resolvedInput)) {
       const beam = disambiguateUnvoweledSentence(
         resolvedInput,
-        params.corpus,
+        enrichedCorpus,
         activeOntology
       );
       beamResult = beam;
@@ -14882,7 +15053,7 @@ async function processDialogueTurnCore(
       }
     }
 
-    const vRun = await runVerificationPipeline(sentenceToVerify, params.corpus, params.proofCache);
+    const vRun = await runVerificationPipeline(sentenceToVerify, enrichedCorpus, params.proofCache);
     // Commit-site integrity alignment: ensure unvoweled beam and verifier agree before commitment.
     const alignment = alignBeamAndVerifierBeforeCommit({
       beam: beamResult,

@@ -657,6 +657,74 @@ export function applyPhonologicalRewrites(
           `Colliding alifs resolve with compensating ة.`
         );
       }
+    } else if (context.form === 'VII' || context.form === 'VIII') {
+      // Hollow VII/VIII: weak medial after fatḥa contracts to alif in
+      // past/present (اِحْتَاجَ/يَحْتَاجُ، اِنْقَادَ/يَنْقَادُ); masdar
+      // اِفْتِعَال/اِنْفِعَال surfaces اِحْتِيَاج/اِنْقِيَاد; participles
+      // مُحْتَاج (AP=PP surface). VIII infix ibdāl preserved.
+      const infix = context.form === 'VII' ? 'ن' : FORM8_EMPHATICS.has(c1) ? 'ط' : FORM8_VOICED_DENTALS.has(c1) ? 'د' : 'ت';
+      const pre = context.form === 'VII' ? `ا\u0650ن\u0652${c1}` : `ا\u0650${c1}\u0652${infix}`;
+      const presPre = context.form === 'VII' ? `ن\u0652${c1}` : `${c1}\u0652${infix}`;
+      const slot = context.slot;
+      const surf =
+        slot === 'past_active_3ms' ? `${pre}\u064Eا${c3}\u064E`
+        : slot === 'past_active_3fs' ? `${pre}\u064Eا${c3}\u064Eت\u0652`
+        : slot === 'past_active_3md' ? `${pre}\u064Eا${c3}\u064Eا`
+        : slot === 'past_active_3mp' ? `${pre}\u064Eا${c3}\u064Fوا`
+        : slot === 'past_passive_3ms' ? `${pre.replace('\u0650', '\u064F')}\u0650ي${c3}\u064E`
+        : slot === 'past_passive_3fs' ? `${pre.replace('\u0650', '\u064F')}\u0650ي${c3}\u064Eت\u0652`
+        : slot === 'present_active_3ms' ? `ي\u064E${presPre}\u064Eا${c3}\u064F`
+        : slot === 'present_active_3fs' ? `ت\u064E${presPre}\u064Eا${c3}\u064F`
+        : slot === 'present_active_subjunctive_3ms' ? `ي\u064E${presPre}\u064Eا${c3}\u064E`
+        : slot === 'present_active_subjunctive_3fs' ? `ت\u064E${presPre}\u064Eا${c3}\u064E`
+        : slot === 'present_active_jussive_3ms' ? `ي\u064E${presPre}\u064E${c3}\u0652`
+        : slot === 'present_active_jussive_3fs' ? `ت\u064E${presPre}\u064E${c3}\u0652`
+        : slot === 'present_active_3md' ? `ي\u064E${presPre}\u064Eا${c3}\u064Eان\u0650`
+        : slot === 'present_active_3mp' ? `ي\u064E${presPre}\u064Eا${c3}\u064Fون\u064E`
+        : slot === 'present_passive_3ms' ? `ي\u064F${presPre}\u064Eا${c3}\u064F`
+        : slot === 'present_passive_3fs' ? `ت\u064F${presPre}\u064Eا${c3}\u064F`
+        : slot === 'active_participle' || slot === 'passive_participle'
+          ? (context.form === 'VII' ? `م\u064Fن\u0652${c1}\u064Eا${c3}` : `م\u064F${c1}\u0652${infix}\u064Eا${c3}`)
+        : slot === 'masdar' ? `${pre}\u0650ي\u064Eا${c3}`
+        : null;
+      if (surf) {
+        record(
+          `ILAL_HOLLOW_FORM${context.form === 'VII' ? '7' : '8'}`,
+          `Hollow Form ${context.form} Contraction (اِحْتَاجَ/يَحْتَاجُ)`,
+          'إعلال بالنقل والقلب في اِفْتَعَلَ/اِنْفَعَلَ الأجوف',
+          surf,
+          `Medial weak radical (${c2}) contracts to alif (masdar: ي) in Form ${context.form}.`
+        );
+      }
+    }
+    // IV/X hollow present/past person variants beyond 3ms
+    // (تُشِيرُ، يُشِيرَ، أَشَارَتْ/أَشَارُوا، تَسْتَشِيرُ): same transfer.
+    if ((context.form === 'IV' || context.form === 'X') && current === underlying) {
+      const stem = context.form === 'IV' ? `${c1}\u0650ي${c3}` : `س\u0652ت\u064E${c1}\u0650ي${c3}`;
+      const pastStem = context.form === 'IV' ? `أ\u064E${c1}\u064Eا${c3}` : `ا\u0650س\u0652ت\u064E${c1}\u064Eا${c3}`;
+      const slot = context.slot;
+      const pv = context.form === 'IV' ? '\u064F' : '\u064E';
+      const surf =
+        slot === 'present_active_3fs' ? `ت${pv}${stem}\u064F`
+        : slot === 'present_active_subjunctive_3ms' ? `ي${pv}${stem}\u064E`
+        : slot === 'present_active_subjunctive_3fs' ? `ت${pv}${stem}\u064E`
+        : slot === 'present_active_jussive_3ms' ? `ي${pv}${stem}\u0652`
+        : slot === 'present_active_jussive_3fs' ? `ت${pv}${stem}\u0652`
+        : slot === 'present_active_3md' ? `ي${pv}${stem}\u064Eان\u0650`
+        : slot === 'present_active_3mp' ? `ي${pv}${stem}\u064Fون\u064E`
+        : slot === 'past_active_3fs' ? `${pastStem}\u064Eت\u0652`
+        : slot === 'past_active_3md' ? `${pastStem}\u064Eا`
+        : slot === 'past_active_3mp' ? `${pastStem}\u064Fوا`
+        : null;
+      if (surf) {
+        record(
+          'ILAL_HOLLOW_DERIVED_VARIANT',
+          `Hollow Form ${context.form} Person Variant`,
+          'إعلال بالنقل في مضارع/ماضي المزيد الأجوف',
+          surf,
+          `Medial weak radical (${c2}) transfer applies across person slots.`
+        );
+      }
     }
   }
 
@@ -955,6 +1023,18 @@ export function applyPhonologicalRewrites(
     }
   }
 
+  // Defective derived masdar: final weak after alif -> hamza
+  // (إِجْرَاي -> إِجْرَاء، إِعْطَاو -> إِعْطَاء، اِسْتِدْعَاء).
+  if (traits.isDefective && context.slot === 'masdar' && /ا[يو]$/.test(current)) {
+    record(
+      'IBDAL_DEFECTIVE_MASDAR_HAMZA',
+      'Defective Maṣdar Final Weak → Hamza',
+      'قلب حرف العلة همزة بعد ألف المصدر',
+      current.replace(/ا[يو]$/, 'اء'),
+      `Final weak radical (${c3}) after masdar alif converts to hamza.`
+    );
+  }
+
   // =========================================================================
   // STAGE 4. ASSIMILATED ROOTS (مثال: C1 = و, non-defective — Mafrūq handled above!)
   // =========================================================================
@@ -1108,19 +1188,21 @@ export function applyPhonologicalRewrites(
           `Identical radicals merge in Form I passive.`
         );
       } else if (context.slot === 'present_active_3ms') {
+        const stemVowel = current.match(new RegExp(`${c2}([\\u064E\\u064F\\u0650])${c3}`))?.[1] ?? '\u064F';
         record(
           'IDGHAM_DOUBLED_PRES',
           'Doubled Imperfect Vowel Transfer & Gemination',
           'نقل الحركة وإدغام المثلين (يَمْدُدُ → يَمُدُّ)',
-          `ي\u064E${c1}\u064F${c2}\u0651\u064F`,
+          `ي\u064E${c1}${stemVowel}${c2}\u0651\u064F`,
           `Vowel of C2 transfers to C1 and identical ${c2}+${c3} merge into ${c2}ُّ.`
         );
       } else if (context.slot === 'present_active_3fs') {
+        const stemVowel = current.match(new RegExp(`${c2}([\\u064E\\u064F\\u0650])${c3}`))?.[1] ?? '\u064F';
         record(
           'IDGHAM_DOUBLED_PRES_3FS',
           'Doubled Feminine Imperfect Gemination',
           'نقل الحركة وإدغام المثلين للمؤنث',
-          `ت\u064E${c1}\u064F${c2}\u0651\u064F`,
+          `ت\u064E${c1}${stemVowel}${c2}\u0651\u064F`,
           `Vowel transfers to C1 and identical radicals geminate.`
         );
       } else if (
