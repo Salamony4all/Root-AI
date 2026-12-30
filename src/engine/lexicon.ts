@@ -156,6 +156,8 @@ export const DEFAULT_LEXICON: LexiconCorpus = {
     { root: 'أ-ك-د', core_meaning: 'confirm / emphasize', jussive_vowel: 'kasra' },
     { root: 'ح-ر-ص', core_meaning: 'eagerness / care', verb_class: 'fa3ila', jussive_vowel: 'fatha' },
     { root: 'أ-ز-م', core_meaning: 'crisis', jussive_vowel: 'kasra' },
+    { root: 'ث-ن-ي', core_meaning: 'two / fold / second', jussive_vowel: 'kasra' },
+    { root: 'س-ن-و', core_meaning: 'year', jussive_vowel: 'fatha' },
   ],
   patterns: [
     {

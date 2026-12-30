@@ -227,6 +227,61 @@ export const ARABIC_FOUR_PILLAR_RULES: readonly ArabicLinguisticRuleDef[] = [
     descriptionAr: 'تحرك حرف العلة وانفتاح ما قبله في الأجوف يوجب قلبه ألفاً طلباً للخفة والقياس.',
     classicalSource: 'الشافية لابن الحاجب · باب الإعلال',
   },
+  {
+    id: 'SARF-08',
+    pillar: 'SARF',
+    subBranchAr: 'الإبدال الصرفي',
+    subBranchEn: 'Form VIII Ibdāl Assimilation',
+    nameAr: 'إبدال تاء الافتعال طاءً أو دالاً بعد حروف الإطباق والجهر',
+    nameEn: 'Form VIII (Iftaʿala) Consonant Assimilation (Ibdāl)',
+    formalFormula: 'C₁ ∈ {ص, ض, ط, ظ} ⇒ ت_VIII → ط (اصطبر) ∧ C₁ ∈ {د, ذ, ز} ⇒ ت_VIII → د (ازدهر)',
+    descriptionAr: 'تُبدل تاء «افْتَعَلَ» طاءً بعد الصاد والضاد والطاء والظاء، ودالاً بعد الدال والذال والزاي.',
+    classicalSource: 'الشافية لابن الحاجب · باب الإبدال',
+  },
+  {
+    id: 'SARF-09',
+    pillar: 'SARF',
+    subBranchAr: 'أقسام الفعل السبعة',
+    subBranchEn: 'Seven Root Classes',
+    nameAr: 'تصنيف الجذر الصحيح والمعتل (سالم · مهموز · مضاعف · مثال · أجوف · ناقص · لفيف)',
+    nameEn: 'Sevenfold Root Taxonomy (Sound, Hamzated, Doubled, Weak, Lafīf)',
+    formalFormula: 'Class(C₁, C₂, C₃) ∈ {Sālim, Mahmūz, Muḍāʿaf, Mithāl, Ajwaf, Nāqiṣ, Lafīf}',
+    descriptionAr: 'تتحدد تصريفات الجذر وإعلالاته جبرياً بموقع حروف العلة أو الهمزة أو التضعيف في أصوله.',
+    classicalSource: 'شذا العرف · تقسيم الفعل إلى صحيح ومعتل',
+  },
+  {
+    id: 'SARF-10',
+    pillar: 'SARF',
+    subBranchAr: 'المصادر القياسية',
+    subBranchEn: 'Standard Verbal Nouns (Maṣādir)',
+    nameAr: 'أوزان المصادر القياسية للثلاثي والمزيد والرباعي',
+    nameEn: 'Canonical Maṣdar Derivation Across Forms I–X',
+    formalFormula: 'Maṣdar(II)=تَفْعِيل · Maṣdar(III)=مُفَاعَلَة · Maṣdar(IV)=إِفْعَال · Maṣdar(X)=اسْتِفْعَال',
+    descriptionAr: 'لكل وزن من أوزان الأفعال المزيدة مصدر قياسي مطّرد يضبط الاشتقاق والتركيب.',
+    classicalSource: 'ألفية ابن مالك · أبنية المصادر',
+  },
+  {
+    id: 'SARF-11',
+    pillar: 'SARF',
+    subBranchAr: 'الجموع والتصغير والنسب',
+    subBranchEn: 'Plurals, Diminutive & Nisbah',
+    nameAr: 'جموع التكسير (القلة والكثرة) والتصغير والنسب',
+    nameEn: 'Broken Plurals, Diminutive (Fuʿayl) & Relational Nisbah (-iyy)',
+    formalFormula: 'Dim(R) = فُعَيْل | فُعَيْعِل  ∧  Nisbah(w) = Strip(ة) + يّ',
+    descriptionAr: 'تُشتق جموع التكسير وأوزان التصغير وياء النسب بقواعد صوتية وصرفية مضبوطة.',
+    classicalSource: 'ألفية ابن مالك · التكسير والتصغير والنسب',
+  },
+  {
+    id: 'SARF-12',
+    pillar: 'SARF',
+    subBranchAr: 'الهمزة والتثنية والجمع السالم',
+    subBranchEn: 'Hamzah Orthography & Sound Inflection',
+    nameAr: 'قواعد رسم الهمزة وسلامة التثنية والجمع السالم',
+    nameEn: 'Hamzah Strength Hierarchy & Dual/Sound Plural Inflection',
+    formalFormula: 'Strength(كسرة > ضمة > فتحة > سكون) ⇒ Seat(ء) ∈ {ئ, ؤ, أ, ء}',
+    descriptionAr: 'يخضع رسم الهمزة المتوسطة والمتطرفة لميزان أقوى الحركتين مع قياس التثنية والجمع السالم.',
+    classicalSource: 'المطالع النصرية · قواعد الإملاء والهمزة',
+  },
 
   // --- النحو (Naḥw) ---
   {
@@ -306,6 +361,83 @@ export const ARABIC_FOUR_PILLAR_RULES: readonly ArabicLinguisticRuleDef[] = [
     descriptionAr: 'تجرد المضاف من التنوين وسلامة الرتبة بين العوامل ومعمولاتها تمنع التعقيد اللفظي.',
     classicalSource: 'ابن عقيل · شرح الألفية · باب الإضافة',
   },
+  {
+    id: 'NAHW-08',
+    pillar: 'NAHW',
+    subBranchAr: 'المفعول المطلق',
+    subBranchEn: 'Cognate Accusative (Mafʿūl Muṭlaq)',
+    nameAr: 'توكيد الفعل أو بيان نوعه أو عدده بمصدر من جذره',
+    nameEn: 'Root-Cognate Verbal Noun Accusative Emphasis',
+    formalFormula: 'V(R) ∘ … ∘ Maṣdar_Acc(R) ⇒ Mafʿūl_Muṭlaq(R)',
+    descriptionAr: 'مصدر منصوب يوافق فعله في الجذر الصرفي لتوكيد المعنى أو بيان نوعه أو عدده.',
+    classicalSource: 'ألفية ابن مالك · باب المفعول المطلق',
+  },
+  {
+    id: 'NAHW-09',
+    pillar: 'NAHW',
+    subBranchAr: 'الحال',
+    subBranchEn: 'Circumstantial State (Ḥāl)',
+    nameAr: 'بيان هيئة صاحب الحال بوصف نكرة منصوب',
+    nameEn: 'Indefinite Accusative Participle Depicting Participant State',
+    formalFormula: 'V ∘ Def(Ṣāḥib) ∘ Indef_Acc_Participle(w) ⇒ Ḥāl(w, Ṣāḥib)',
+    descriptionAr: 'وصف فضلة نكرة منصوب يبيّن هيئة الفاعل أو المفعول وقت وقوع الحدث.',
+    classicalSource: 'قطر الندى · باب الحال',
+  },
+  {
+    id: 'NAHW-10',
+    pillar: 'NAHW',
+    subBranchAr: 'التمييز',
+    subBranchEn: 'Specification (Tamyīz)',
+    nameAr: 'رفع الإبهام عن ذات أو نسبة باسم نكرة منصوب',
+    nameEn: 'Accusative Specification Disambiguating Measure or Elative',
+    formalFormula: '(Afʿal | Quant) ∘ Indef_Acc_Noun(w) ⇒ Tamyīz(w)',
+    descriptionAr: 'اسم نكرة جامد أو مصدر منصوب يزيل الإبهام عن مفرد أو عن نسبة في الجملة.',
+    classicalSource: 'ألفية ابن مالك · باب التمييز',
+  },
+  {
+    id: 'NAHW-11',
+    pillar: 'NAHW',
+    subBranchAr: 'المفعول لأجله والظرف',
+    subBranchEn: 'Causal Purpose & Spatiotemporal Adjunct',
+    nameAr: 'التعليل بالمفعول لأجله وتقييد الزمان والمكان بالمفعول فيه',
+    nameEn: 'Accusative Teleological Purpose (Mafʿūl li-Ajlihi) & Ẓarf',
+    formalFormula: 'V ∘ HeartMaṣdar_Acc(w) ⇒ Reason(w)  ∧  V ∘ TimePlace_Acc(z) ⇒ Ẓarf(z)',
+    descriptionAr: 'المصدر القلبي المنصوب يبيّن علة الفعل، والظرف المنصوب يحدد زمانه أو مكانه.',
+    classicalSource: 'شرح ابن عقيل · المفعول له والمفعول فيه',
+  },
+  {
+    id: 'NAHW-12',
+    pillar: 'NAHW',
+    subBranchAr: 'الاستثناء',
+    subBranchEn: 'Exception Algebra (Istithnāʾ)',
+    nameAr: 'تقييد النطاق وإخراج المستثنى بأدوات الاستثناء',
+    nameEn: 'Set-Exclusion Governance via إلا / غير / سوى',
+    formalFormula: '∀x ∈ S : (x ≠ e ⇒ P(x))  via {إلا, غير, سوى}',
+    descriptionAr: 'إخراج الاسم الواقع بعد «إلا» أو أخواتها من حكم ما قبلها بحسب التمام والإيجاب أو النفي.',
+    classicalSource: 'ألفية ابن مالك · باب الاستثناء',
+  },
+  {
+    id: 'NAHW-13',
+    pillar: 'NAHW',
+    subBranchAr: 'النداء والتوابع',
+    subBranchEn: 'Vocative & Four Appositives (Tawābiʿ)',
+    nameAr: 'أحكام النداء والتوابع الأربعة (النعت · العطف · التوكيد · البدل)',
+    nameEn: 'Vocative Particle Governance & Case-Inheriting Modifiers',
+    formalFormula: 'Nidāʾ(يا, m)  ∧  ∀t ∈ {Naʿt, ʿAṭf, Tawkīd, Badal} : Case(t) = Case(Head)',
+    descriptionAr: 'يتبع النعت والعطف والتوكيد والبدل متبوعه في الإعراب، ويُبنى المنادى المفرد العلم على ما يرفع به.',
+    classicalSource: 'ألفية ابن مالك · النداء والتوابع',
+  },
+  {
+    id: 'NAHW-14',
+    pillar: 'NAHW',
+    subBranchAr: 'المبني للمجهول والممنوع من الصرف',
+    subBranchEn: 'Passive Voice & Diptotes',
+    nameAr: 'إسناد المبني للمجهول لنائب الفاعل وإعراب الممنوع من الصرف',
+    nameEn: 'Passive Promotion (Nāʾib Fāʿil) & Diptote (Mamnūʿ min al-Ṣarf) Case Rules',
+    formalFormula: 'Passive(فُعِلَ, Obj) ⇒ Nom(Obj)  ∧  Diptote(w) ⇒ ¬Tanwin(w) ∧ Gen(w)=Fatḥah',
+    descriptionAr: 'يحذف الفاعل مع المبني للمجهول وينوب المفعول مرفوعاً، ويجرّ الممنوع من الصرف بالفتحة بلا تنوين.',
+    classicalSource: 'قطر الندى · نائب الفاعل وما لا ينصرف',
+  },
 
   // --- البلاغة (Balāghah: Maʿānī · Bayān · Badīʿ) ---
   {
@@ -353,6 +485,28 @@ export const ARABIC_FOUR_PILLAR_RULES: readonly ArabicLinguisticRuleDef[] = [
     classicalSource: 'السكاكي · مفتاح العلوم · الإيجاز والإطناب',
   },
   {
+    id: 'BAL-M05',
+    pillar: 'BALAGHAH',
+    subBranchAr: 'علم المعاني',
+    subBranchEn: 'ʿIlm al-Maʿānī',
+    nameAr: 'الفصل والوصل بين الجمل المتعاطفة',
+    nameEn: 'Asyndeton & Syndeton Cohesion (Al-Faṣl wal-Waṣl)',
+    formalFormula: 'Kamāl_Ittiṣāl(C₁,C₂) ∨ Kamāl_Inqiṭāʿ(C₁,C₂) ⇒ Faṣl  else  Waṣl(و)',
+    descriptionAr: 'ضبط مواضع عطف الجمل بالواو (الوصل) وتركه (الفصل) وفق التناسب الخبري والإنشائي.',
+    classicalSource: 'عبد القاهر الجرجاني · دلائل الإعجاز · الفصل والوصل',
+  },
+  {
+    id: 'BAL-M06',
+    pillar: 'BALAGHAH',
+    subBranchAr: 'علم المعاني',
+    subBranchEn: 'ʿIlm al-Maʿānī',
+    nameAr: 'أحوال المسند والمسند إليه (الذكر والحذف والتعريف والتنكير)',
+    nameEn: 'Predicate/Subject Presence, Ellipsis & Definiteness Pragmatics',
+    formalFormula: 'KnownContext(x) ⇒ Ellipsis_Eligible(x)  ∧  Def(x) ≠ Indef(x) Pragmatically',
+    descriptionAr: 'مراعاة مقتضى الحال في ذكر المسند إليه أو حذفه، وتعريفه للعهد أو تنكيره للتعظيم أو العموم.',
+    classicalSource: 'القزويني · تلخيص المفتاح · أحوال المسند إليه',
+  },
+  {
     id: 'BAL-B01',
     pillar: 'BALAGHAH',
     subBranchAr: 'علم البيان',
@@ -373,6 +527,17 @@ export const ARABIC_FOUR_PILLAR_RULES: readonly ArabicLinguisticRuleDef[] = [
     formalFormula: 'Verb_Animate(س_Abstract) ⇒ Istiʿārah_Makniyyah(س)',
     descriptionAr: 'نقل مسندٍ جذريّ من مجاله الحسي/العاقل إلى مسند إليه معنويّ توليداً للتصوير.',
     classicalSource: 'أسرار البلاغة · باب الاستعارة',
+  },
+  {
+    id: 'BAL-B03',
+    pillar: 'BALAGHAH',
+    subBranchAr: 'علم البيان',
+    subBranchEn: 'ʿIlm al-Bayān',
+    nameAr: 'المجاز المرسل والكناية (العلاقات غير المشابهة واللزوم)',
+    nameEn: 'Metonymy (Majāz Mursal) & Allusion (Kināyah)',
+    formalFormula: 'Rel(Part, Whole | Cause, Effect) ⇒ Majāz_Mursal  ∧  Entails(Literal, Intended) ⇒ Kināyah',
+    descriptionAr: 'المجاز المرسل لعلاقة غير المشابهة مع قرينة مانعة، والكناية لفظ أريد به لازم معناه مع جواز الأصلي.',
+    classicalSource: 'تلخيص المفتاح · المجاز المرسل والكناية',
   },
   {
     id: 'BAL-D01',
@@ -396,13 +561,24 @@ export const ARABIC_FOUR_PILLAR_RULES: readonly ArabicLinguisticRuleDef[] = [
     descriptionAr: 'تقارب البنية الصامتية بين لفظين مختلفين (الجناس) وتوافق فواصل الجمل (السجع).',
     classicalSource: 'تلخيص المفتاح · المحسنات اللفظية',
   },
+  {
+    id: 'BAL-D03',
+    pillar: 'BALAGHAH',
+    subBranchAr: 'علم البديع',
+    subBranchEn: 'ʿIlm al-Badīʿ',
+    nameAr: 'التورية وحسن التعليل ومراعاة النظير',
+    nameEn: 'Double Entendre (Tawriyah), Poetic Etiology & Semantic Affinity',
+    formalFormula: 'DualSense(w) ⇒ Tawriyah  ∧  SharedSemanticField(w₁, w₂) ⇒ Murāʿāt_al_Naẓīr',
+    descriptionAr: 'الجمع بين المعاني المتناسبة في مجال واحد، وإيراد لفظ ذي معنيين قريب وبعيد، أو تعليل أدبي لطيف.',
+    classicalSource: 'تلخيص المفتاح · علم البديع',
+  },
 
-  // --- الفصاحة (Faṣāḥah: Word + Sentence) ---
+  // --- الفصاحة (Faṣāḥah: ALL 9 Classical Conditions — 3 Word + 6 Sentence) ---
   {
     id: 'FAS-W01',
     pillar: 'FASAHAH',
     subBranchAr: 'فصاحة الكلمة',
-    subBranchEn: 'Word Eloquence',
+    subBranchEn: 'Word Eloquence (1/3)',
     nameAr: 'تباعد مخارج الحروف ونفي التنافر (مقياس الخليل)',
     nameEn: 'Al-Khalīl Makhārij Articulatory Distance (Anti-Tanāfur al-Ḥurūf)',
     formalFormula: '∀(c_i, c_{i+1}) ∈ w : Zone(c_i) = Throat ⇒ |p(c_i) - p(c_{i+1})| > 1',
@@ -413,7 +589,7 @@ export const ARABIC_FOUR_PILLAR_RULES: readonly ArabicLinguisticRuleDef[] = [
     id: 'FAS-W02',
     pillar: 'FASAHAH',
     subBranchAr: 'فصاحة الكلمة',
-    subBranchEn: 'Word Eloquence',
+    subBranchEn: 'Word Eloquence (2/3)',
     nameAr: 'موافقة القياس الصرفي',
     nameEn: 'Conformity to Morphological Qiyās',
     formalFormula: 'Qiyās_Valid(w) ⇔ ¬Idghām_Violation(w) ∧ ¬Iʿlāl_Violation(w)',
@@ -424,7 +600,7 @@ export const ARABIC_FOUR_PILLAR_RULES: readonly ArabicLinguisticRuleDef[] = [
     id: 'FAS-W03',
     pillar: 'FASAHAH',
     subBranchAr: 'فصاحة الكلمة',
-    subBranchEn: 'Word Eloquence',
+    subBranchEn: 'Word Eloquence (3/3)',
     nameAr: 'سلامة البنية الصوتية ونفي الغرابة',
     nameEn: 'Phonotactic Clarity & Anti-Gharābah',
     formalFormula: 'Len(Consonants(w)) ∈ [1, 8] ∧ ¬IncompatibleCluster(w)',
@@ -435,7 +611,7 @@ export const ARABIC_FOUR_PILLAR_RULES: readonly ArabicLinguisticRuleDef[] = [
     id: 'FAS-S01',
     pillar: 'FASAHAH',
     subBranchAr: 'فصاحة الكلام',
-    subBranchEn: 'Sentence Eloquence',
+    subBranchEn: 'Sentence Eloquence (1/6)',
     nameAr: 'تآلف الكلمات ونفي تنافرها الموضعي',
     nameEn: 'Cross-Word Articulatory Harmony (Anti-Tanāfur al-Kalimāt)',
     formalFormula: 'Window_3(Tokens) : SharedConsonants(w_i, w_j) < HighClashThreshold',
@@ -446,8 +622,8 @@ export const ARABIC_FOUR_PILLAR_RULES: readonly ArabicLinguisticRuleDef[] = [
     id: 'FAS-S02',
     pillar: 'FASAHAH',
     subBranchAr: 'فصاحة الكلام',
-    subBranchEn: 'Sentence Eloquence',
-    nameAr: 'خلو الكلام من ضعف التأليف والتعقيد',
+    subBranchEn: 'Sentence Eloquence (2/6)',
+    nameAr: 'خلو الكلام من ضعف التأليف',
     nameEn: 'Syntactic Integrity (Anti-Ḍaʿf al-Taʾlīf)',
     formalFormula: 'Defects(NAHW, U) = 0 ⇒ Salāmat_al_Taʾlīf(U)',
     descriptionAr: 'استقامة التركيب على قوانين النحو العربي المشهورة بلا اضطراب مطابقة أو عامل.',
@@ -457,12 +633,45 @@ export const ARABIC_FOUR_PILLAR_RULES: readonly ArabicLinguisticRuleDef[] = [
     id: 'FAS-S03',
     pillar: 'FASAHAH',
     subBranchAr: 'فصاحة الكلام',
-    subBranchEn: 'Sentence Eloquence',
-    nameAr: 'نفي كثرة التكرار وتتابع الإضافات المخلّ',
+    subBranchEn: 'Sentence Eloquence (3/6)',
+    nameAr: 'نفي التعقيد اللفظي وسلامة الرتبة',
+    nameEn: 'Anti-Verbal Entanglement (Taʿqīd Lafẓī)',
+    formalFormula: 'Order(Governor, Governed) ∈ ValidProjectiveOrder',
+    descriptionAr: 'خلو الكلام من التقديم والتأخير والفصل المخلّ الذي يخفي دلالة اللفظ على المعنى.',
+    classicalSource: 'الإيضاح في علوم البلاغة · التعقيد اللفظي',
+  },
+  {
+    id: 'FAS-S04',
+    pillar: 'FASAHAH',
+    subBranchAr: 'فصاحة الكلام',
+    subBranchEn: 'Sentence Eloquence (4/6)',
+    nameAr: 'نفي التعقيد المعنوي ووضوح الانتقال الدلالي',
+    nameEn: 'Anti-Semantic Obscurity (Taʿqīd Maʿnawī)',
+    formalFormula: 'Coherence(MeaningPath(Literal → Intended)) ≥ ClearThreshold',
+    descriptionAr: 'وضوح الانتقال الذهني من المعنى الظاهر إلى المعنى المراد بلا لوازم بعيدة متكلّفة.',
+    classicalSource: 'الإيضاح في علوم البلاغة · التعقيد المعنوي',
+  },
+  {
+    id: 'FAS-S05',
+    pillar: 'FASAHAH',
+    subBranchAr: 'فصاحة الكلام',
+    subBranchEn: 'Sentence Eloquence (5/6)',
+    nameAr: 'نفي كثرة التكرار المخلّ',
     nameEn: 'Anti-Excessive Token Repetition (Kathrat al-Tikrār)',
     formalFormula: 'AdjacentRepeat(U) = 0 ∧ NonRhetoricalRepeatRatio(U) ≤ 0.35',
-    descriptionAr: 'تجنب تكرار الألفاظ غير البلاغي وثقل التركيب بما يخل بسلاسة الأداء.',
+    descriptionAr: 'تجنب تكرار الألفاظ غير البلاغي بما يخل بسلاسة الأداء وجمال الإيقاع.',
     classicalSource: 'الإيضاح في علوم البلاغة · فصاحة الكلام',
+  },
+  {
+    id: 'FAS-S06',
+    pillar: 'FASAHAH',
+    subBranchAr: 'فصاحة الكلام',
+    subBranchEn: 'Sentence Eloquence (6/6)',
+    nameAr: 'نفي تتابع الإضافات الثقيل',
+    nameEn: 'Anti-Chained Genitive Stacking (Tatābuʿ al-Iḍāfāt)',
+    formalFormula: 'MaxConsecutiveIdafahChain(U) ≤ 2',
+    descriptionAr: 'تجنب توالي ثلاث إضافات فأكثر على نسق واحد ثقيل في اللفظ كـ«باب دار رجل قرية».',
+    classicalSource: 'تلخيص المفتاح · تتابع الإضافات',
   },
 ];
 
@@ -1687,7 +1896,7 @@ export function analyzeArabicFourPillars(
     });
   }
 
-  // FAS-S03: Excessive Repetition (Kathrat al-Tikrār)
+  // FAS-S05: Excessive Repetition (Kathrat al-Tikrār)
   let adjacentRepeats = 0;
   for (let i = 1; i < tokens.length; i++) {
     if (tokens[i].norm === tokens[i - 1].norm && !FUNCTION_STOPWORDS.has(tokens[i].norm)) {
@@ -1703,7 +1912,7 @@ export function analyzeArabicFourPillars(
   const repeatedExcess = Array.from(contentCounts.values()).filter((c) => c >= 3).length;
   if (adjacentRepeats > 0 || repeatedExcess > 0) {
     findingsByPillar.FASAHAH.push({
-      ruleId: 'FAS-S03',
+      ruleId: 'FAS-S05',
       pillar: 'FASAHAH',
       status: 'DEFECT',
       titleAr: 'كثرة التكرار اللفظي المخلّ',
@@ -1711,6 +1920,58 @@ export function analyzeArabicFourPillars(
       formalNotation: `AdjRepeats=${adjacentRepeats} · Freq≥3=${repeatedExcess}`,
       evidence: `${adjacentRepeats + repeatedExcess} موضع تكرار`,
       explanationAr: 'تكررت ألفاظ متماثلة دون غرض بلاغي توكيدي مما يضعف سلاسة العبارة.',
+    });
+  }
+
+  // FAS-S06: Chained Genitive Stacking (Tatābuʿ al-Iḍāfāt: 3+ bare indefinite construct nouns followed by definite genitive within the same clause)
+  let maxIdafahChain = 0;
+  const clausesForIdafah: string[] = [];
+  let curClause = '';
+  for (let idx = 0; idx < trimmed.length; idx++) {
+    const ch = trimmed[idx];
+    if (ch === '،' || ch === ',' || ch === '.' || ch === '؛' || ch === ';' || ch === ':' || ch === '!' || ch === '؟' || ch === '\n') {
+      if (curClause.trim()) clausesForIdafah.push(curClause.trim());
+      curClause = '';
+    } else {
+      curClause += ch;
+    }
+  }
+  if (curClause.trim()) clausesForIdafah.push(curClause.trim());
+
+  for (const clauseText of clausesForIdafah) {
+    const clauseTokens = tokenizeArabicZeroRegex(clauseText);
+    let bareConstructRun = 0;
+    for (let i = 0; i < clauseTokens.length; i++) {
+      const t = clauseTokens[i];
+      const isBareNominalCandidate =
+        !t.hasDefiniteAl &&
+        !t.hasTanwin &&
+        !FUNCTION_STOPWORDS.has(t.norm) &&
+        t.bare.length >= 2 &&
+        t.bare.length <= 6 &&
+        !t.bare.startsWith('ي') &&
+        !t.bare.startsWith('ت') &&
+        !t.bare.startsWith('ن');
+      if (isBareNominalCandidate) {
+        bareConstructRun++;
+      } else {
+        if (bareConstructRun >= 3 && t.hasDefiniteAl) {
+          maxIdafahChain = Math.max(maxIdafahChain, bareConstructRun + 1);
+        }
+        bareConstructRun = 0;
+      }
+    }
+  }
+  if (maxIdafahChain >= 4) {
+    findingsByPillar.FASAHAH.push({
+      ruleId: 'FAS-S06',
+      pillar: 'FASAHAH',
+      status: 'DEFECT',
+      titleAr: 'تتابع الإضافات الثقيل',
+      titleEn: 'Tatābuʿ al-Iḍāfāt (Chained Genitive Stacking)',
+      formalNotation: `MaxIdafahChain = ${maxIdafahChain} (> 3)`,
+      evidence: `${maxIdafahChain} أسماء متوالية بالإضافة`,
+      explanationAr: 'توالى ثلاث إضافات فأكثر على نسق واحد مما أحدث ثقلاً في التأليف (يُستحسن فكّها بـ«لـ» أو «من»).',
     });
   }
 
@@ -1947,10 +2208,10 @@ export function optimizeArabicFluencyAlgebraically(
 // ============================================================================
 
 const FINITE_CANONICAL_TARGETS: Readonly<Record<ArabicRulePillar, number>> = {
-  SARF: 12,     // Core finite morphological chapters (الميزان، الإدغام، الإعلال، الإبدال، المشتقات، المزيد، إلخ)
-  NAHW: 14,     // Core finite syntactic chapters (الإسناد، النواسخ، الجر، الجزم، النصب، المطابقة، الشرط، الإضافة، التمييز، الحال...)
-  BALAGHAH: 12, // Core finite rhetoric chapters (المعاني + البيان + البديع)
-  FASAHAH: 8,   // Core finite eloquence conditions (فصاحة الكلمة + فصاحة الكلام)
+  SARF: 15,     // 12 built-in core chapters + 3 web sub-rule slots
+  NAHW: 18,     // 14 built-in core chapters + 4 web sub-rule slots
+  BALAGHAH: 15, // 12 built-in core chapters (Maʿānī + Bayān + Badīʿ) + 3 web sub-rule slots
+  FASAHAH: 10,  // All 9 classical conditions (3 word + 6 sentence) + 1 web eloquence slot
 };
 
 export function computeArabicRuleCoverageLedger(

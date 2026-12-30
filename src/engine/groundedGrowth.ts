@@ -13,19 +13,20 @@ export type SoilFetcher = (query: string) => Promise<WebSotFetchResponse>;
 
 export interface SoilCandidate { title: string; snippet?: string }
 
-/** Finite aspect-expansion algebra: verb/aspect -> mechanism nouns. */
-const ASPECT_EXPANSION: Record<string, string[]> = {
-  float: ['buoyancy', 'density'], floats: ['buoyancy', 'density'],
-  shape: ['phase', 'appearance'], shapes: ['phase', 'appearance'],
-  change: ['phase', 'cycle'], changes: ['phase', 'cycle'],
-  erupt: ['eruption'], erupts: ['eruption'],
-  form: ['formation'], forms: ['formation'],
-  happen: ['cause'], happens: ['cause'],
-  rust: ['corrosion', 'oxidation'], rusts: ['corrosion'],
-  blue: ['scattering', 'atmosphere'],
-  work: ['process'], works: ['process'],
-  tide: ['gravity', 'moon'], tides: ['gravity', 'moon'],
-};
+/**
+ * Finite derivational algebra (no semantic lookup map): a seed term
+ * expands only to its own morphological family — stem, -ing, -ion/-ation
+ * nominalization, -al adjective. Mechanism nouns (buoyancy, density…)
+ * are not hardcoded; they arrive from the soil extract itself and are
+ * selected by causal-marker structure, per seed->soil->growth.
+ */
+export function deriveSoilFamily(term: string): string[] {
+  const t = term.toLowerCase();
+  const stem = t.replace(/(?:ies)$/, 'y').replace(/(?:es|s)$/, '');
+  const bare = stem.replace(/e$/, '');
+  return [...new Set([t, stem, `${bare}ing`, `${stem}ion`, `${bare}ation`, `${bare}al`])]
+    .filter((w) => w.length >= 3);
+}
 
 export function stemSoilTerm(w: string): string {
   const low = w.toLowerCase().replace(/[^a-z\u0600-\u06ff-]/g, '');
@@ -37,7 +38,7 @@ export function expandSoilTerms(terms: readonly string[]): string[] {
   const out = new Set<string>();
   for (const t of terms) {
     out.add(t.toLowerCase());
-    for (const e of ASPECT_EXPANSION[t.toLowerCase()] ?? []) out.add(e);
+    for (const e of deriveSoilFamily(t)) out.add(e);
   }
   return [...out];
 }

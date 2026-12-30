@@ -152,7 +152,12 @@ const corpusRootSetCache = new WeakMap<LexiconCorpus, Set<string>>();
 function corpusRootSet(corpus: LexiconCorpus): Set<string> {
   let set = corpusRootSetCache.get(corpus);
   if (!set) {
-    set = new Set(corpus.roots.map((r) => r.root));
+    // Attested roots: root inventory plus roots carried by noun entries
+    // (سنة carries س-ن-و even when the root table omits it).
+    set = new Set([
+      ...corpus.roots.map((r) => r.root),
+      ...corpus.proper_nouns.flatMap((n) => (n.root ? [n.root] : [])),
+    ]);
     corpusRootSetCache.set(corpus, set);
   }
   return set;
@@ -201,12 +206,20 @@ function weakFinalRoot(c1: string, c2: string, corpus: LexiconCorpus, prefer: '�
  */
 export function extractRootFromBareStem(bareInput: string, corpus: LexiconCorpus, surface?: string): string {
   let s = bareInput.replace(/^ال/, '').replace(/(.)آ/g, '$1ا');
-  // Closed-class number stems whose dual/oblique stem is not triliteral
-  // shaped (سنتين <- سنة س-ن-و, الاثنين <- ث-ن-ي).
-  const NUMBER_STEM_ROOTS: Record<string, string> = {
-    سن: 'س-ن-و', اثن: 'ث-ن-ي', اثنت: 'ث-ن-ي',
-  };
-  if (NUMBER_STEM_ROOTS[s]) return NUMBER_STEM_ROOTS[s];
+  // Weak-final residue algebra (no lookup map): a stem reduced to two
+  // radicals after stripping hamzat al-wasl and the feminine ت marker
+  // recovers its final weak radical by corpus attestation
+  // (سنتين <- سن + و, الاثنين <- ا+ثن + ي, اثنتين <- ا+ثن+ت + ي).
+  // Attestation-gated: unlicensed residues stay NON-DERIVED below.
+  {
+    const residue = s.replace(/^ا(?=..$|..ت$)/, '').replace(/(?<=..)ت$/, '');
+    if (residue.length === 2) {
+      const roots = corpusRootSet(corpus);
+      const w = makeRoot(residue[0], residue[1], 'و');
+      const y = makeRoot(residue[0], residue[1], 'ي');
+      if (roots.has(w) || roots.has(y)) return weakFinalRoot(residue[0], residue[1], corpus, 'و');
+    }
+  }
   // Feminine ة is inflectional for root purposes (حالة <- حال, مدرسة <- مدرس),
   // except when it is the only thing making the stem triliteral-shaped.
   if (s.endsWith('ة') && s.length >= 4) s = s.slice(0, -1);

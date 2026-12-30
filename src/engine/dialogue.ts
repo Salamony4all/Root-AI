@@ -141,7 +141,16 @@ import {
   parseOpenUnseenArabicQuestion,
 } from './executableRuleComposer';
 import {
+  algebraicallyGenerateArabic,
+  algebraicallyReadArabic,
+  algebraicallyWriteArabic,
+  formatCompleteArabicCanonReport,
+  getCompleteArabicCanonInventory,
+  parseCompleteArabicCodecRequest,
+} from './arabicCompleteAlgebraEngine';
+import {
   buildAutonomousCycleActionBrief,
+  buildCompleteCodecActionBrief,
   buildComposedAnswerActionBrief,
   buildGeneralTurnActionBrief,
   detectQueryDomainZeroRegex,
@@ -1561,6 +1570,7 @@ export async function processDialogueTurn(
     Boolean(msg.jsonAgentEnvelope) ||
     Boolean(msg.arabicRulesCoverageCard) ||
     Boolean(msg.turnActionBrief?.composedOperators?.length) ||
+    Boolean(msg.turnActionBrief?.toolsInvoked?.some((t) => t.startsWith('Complete Arabic Codec'))) ||
     (Boolean(enrichedOut.paragraphResults) && msg.speechAct === 'QUERY') ||
     effectiveInput.startsWith('/');
 
@@ -1949,6 +1959,178 @@ async function processDialogueTurnCore(
       },
       nextState,
     };
+  }
+
+  // ==========================================================================
+  // 0.0-COMPLETE-ARABIC-CODEC: 29 LETTERS · 17 MAKHĀRIJ · 47/47 CHAPTERS
+  //   UNIFIED ALGEBRAIC READ · WRITE · GENERATE ENGINE (ZERO-LLM · ZERO-REGEX)
+  // ==========================================================================
+  if (!params._isParagraphChild && !originalRawInput.startsWith('/')) {
+    const codecIntent = parseCompleteArabicCodecRequest(originalRawInput);
+    if (codecIntent) {
+      const baseSitC = nextState.situationState ?? createEmptySituationState();
+      const existingWebRulesC = baseSitC.webArabicRules ?? [];
+      const isArCodec = codecIntent.isArabic;
+
+      if (codecIntent.kind === 'CANON_INVENTORY') {
+        const inv = getCompleteArabicCanonInventory(existingWebRulesC);
+        const reportText = formatCompleteArabicCanonReport(existingWebRulesC, isArCodec);
+        const brief = buildCompleteCodecActionBrief({
+          mode: 'CANON_INVENTORY',
+          userInput: originalRawInput,
+          livingRoots: ['ع-ر-ب', 'ص-ر-ف', 'ن-ح-و', 'ب-ل-غ', 'ف-ص-ح'],
+          fluencyScore: 100,
+          makharijUsed: inv.makharijPoints,
+          appliedRules: ['SARF-01..12', 'NAHW-01..14', 'BAL-01..12', 'FAS-01..09'],
+        });
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: reportText,
+            arabicText: isArCodec ? undefined : formatCompleteArabicCanonReport(existingWebRulesC, true),
+            speechAct: 'QUERY',
+            arabicIR: `CANON(29L · 17M · ${inv.totalCanonicalChapters}/47)`,
+            status: 'VERIFIED',
+            turnActionBrief: brief,
+            durationMs: elapsedMs(),
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      if (codecIntent.kind === 'ALGEBRAIC_READ') {
+        const readPhase = await params._tracer?.beginPhase({
+          phase: 'ROOT_MORPH',
+          titleAr: 'القراءة الجبرية الشاملة (29 حرفاً · 17 مخرجاً · الصرف والنحو والبلاغة والفصاحة)…',
+          titleEn: 'Running complete algebraic Read (29 letters · 17 Makhārij · 4 pillars)…',
+        });
+        const readRes = await algebraicallyReadArabic(codecIntent.textAr, existingWebRulesC);
+        if (readPhase) {
+          params._tracer?.completePhase(readPhase, {
+            detailAr: `${readRes.clauseTypeAr} · ${readRes.livingRoots.length} جذور · فصاحة ${readRes.fourPillarReport.overallFluencyScore}%`,
+            detailEn: `${readRes.livingRoots.length} roots · ${readRes.phoneticProfile.distinctMakharijUsed}/17 Makhārij · ${readRes.fourPillarReport.overallFluencyScore}% fluency`,
+          });
+        }
+        const brief = buildCompleteCodecActionBrief({
+          mode: 'ALGEBRAIC_READ',
+          userInput: originalRawInput,
+          livingRoots: readRes.livingRoots,
+          fluencyScore: readRes.fourPillarReport.overallFluencyScore,
+          makharijUsed: readRes.phoneticProfile.distinctMakharijUsed,
+          appliedRules: readRes.fourPillarReport.pillars.flatMap((p) => p.triggeredRuleIds),
+          proofDigest: readRes.certificate.digest,
+        });
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: isArCodec ? readRes.summaryAr : `${readRes.summaryEn}\n\n${readRes.summaryAr}`,
+            arabicText: isArCodec ? undefined : readRes.inputAr,
+            speechAct: 'QUERY',
+            arabicIR: `READ(${readRes.livingRoots.slice(0, 4).join(' · ') || readRes.clauseTypeAr})`,
+            status: 'VERIFIED',
+            proofHash: readRes.certificate.digest,
+            proofCertificate: readRes.certificate,
+            turnActionBrief: brief,
+            durationMs: elapsedMs(),
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      if (codecIntent.kind === 'ALGEBRAIC_WRITE') {
+        const writePhase = await params._tracer?.beginPhase({
+          phase: 'FST_SYNTHESIS',
+          titleAr: `الكتابة الجبرية المنضبطة من جذر (${codecIntent.spec.root}) والتحقق العكسي…`,
+          titleEn: `Synthesizing certified Arabic from root (${codecIntent.spec.root}) with Read-back verification…`,
+        });
+        const writeRes = await algebraicallyWriteArabic({
+          ...codecIntent.spec,
+          webArabicRules: existingWebRulesC,
+        });
+        if (writePhase) {
+          params._tracer?.completePhase(writePhase, {
+            detailAr: `الوزن ${writeRes.verbForm} · فصاحة ${writeRes.readBackVerification.fourPillarReport.overallFluencyScore}% · ${writeRes.appliedRules.length} قاعدة`,
+            detailEn: `Form ${writeRes.verbForm} · ${writeRes.readBackVerification.fourPillarReport.overallFluencyScore}% fluency · ${writeRes.appliedRules.length} rules`,
+          });
+        }
+        const brief = buildCompleteCodecActionBrief({
+          mode: 'ALGEBRAIC_WRITE',
+          userInput: originalRawInput,
+          livingRoots: Array.from(new Set([writeRes.root, ...writeRes.readBackVerification.livingRoots])),
+          fluencyScore: writeRes.readBackVerification.fourPillarReport.overallFluencyScore,
+          makharijUsed: writeRes.readBackVerification.phoneticProfile.distinctMakharijUsed,
+          appliedRules: writeRes.appliedRules,
+          proofDigest: writeRes.certificate.digest,
+        });
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: isArCodec ? writeRes.summaryAr : `${writeRes.summaryEn}\n\n${writeRes.summaryAr}`,
+            arabicText: isArCodec ? undefined : writeRes.writtenAr,
+            speechAct: 'QUERY',
+            arabicIR: `WRITE(${writeRes.root} · ${writeRes.verbForm} · ${writeRes.style})`,
+            status: 'VERIFIED',
+            proofHash: writeRes.certificate.digest,
+            proofCertificate: writeRes.certificate,
+            turnActionBrief: brief,
+            durationMs: elapsedMs(),
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+
+      if (codecIntent.kind === 'ALGEBRAIC_GENERATE') {
+        const genRes = await algebraicallyGenerateArabic({
+          topicOrRoot: codecIntent.topicOrRoot,
+          webArabicRules: existingWebRulesC,
+          learningState: baseSitC.autonomousLanguageLearning,
+          autoResearchEnabled: params.autoResearchGaps !== false,
+          searchProvider: params.broadWebSearchProvider ?? fetchServerBroadWebSearch,
+          tracer: params._tracer,
+        });
+        const primarySrc = genRes.groundedSources[0];
+        const brief = buildCompleteCodecActionBrief({
+          mode: 'ALGEBRAIC_GENERATE',
+          userInput: originalRawInput,
+          livingRoots: Array.from(new Set([genRes.primaryRoot, ...genRes.readBackVerification.livingRoots])),
+          fluencyScore: genRes.readBackVerification.fourPillarReport.overallFluencyScore,
+          makharijUsed: genRes.readBackVerification.phoneticProfile.distinctMakharijUsed,
+          appliedRules: genRes.executedRuleIds,
+          proofDigest: genRes.certificate.digest,
+          groundedSource: primarySrc,
+        });
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: isArCodec ? genRes.summaryAr : `${genRes.summaryEn}\n\n${genRes.summaryAr}`,
+            arabicText: isArCodec ? undefined : genRes.generatedTextAr,
+            speechAct: 'QUERY',
+            arabicIR: `GENERATE(${genRes.primaryRoot} · ${genRes.topicOrRoot})`,
+            status: 'VERIFIED',
+            proofHash: genRes.certificate.digest,
+            proofCertificate: genRes.certificate,
+            sourceUrl: primarySrc?.url,
+            sourceHost: primarySrc?.sourceHost,
+            autoResearched: Boolean(primarySrc),
+            turnActionBrief: brief,
+            durationMs: elapsedMs(),
+            timestamp: Date.now(),
+          },
+          nextState,
+        };
+      }
+    }
   }
 
   // ==========================================================================
@@ -5466,6 +5648,9 @@ async function processDialogueTurnCore(
       longArabicTokens.length >= 12 &&
       arabicTokenCount >= 10 &&
       !/^(هل|ما|من|أين|متى|كيف|لماذا)\b/.test(originalRawInput.trim()) &&
+      // Conditional law statements (إذا … فإن …) are rule compilation,
+      // not prose reading; they must reach the rule engine, not packet.
+      !/^إذا\s.*\sفإن\s/.test(originalRawInput.trim()) &&
       !originalRawInput.includes('؟')
     ) {
       const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus);
