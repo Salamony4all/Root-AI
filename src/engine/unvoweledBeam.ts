@@ -2268,6 +2268,14 @@ function canTakeCase(c: BeamTokenCandidate, target: GrammaticalCase): boolean {
   return c.case === target || c.pattern === 'MAQSUR';
 }
 
+function hasLicensorBeforeIdx(current: BeamTokenCandidate[], end: number): boolean {
+  for (let i = 0; i < end; i++) {
+    const t = current[i];
+    if (t.pos === 'V' || (t.pos === 'OP' && (t.pattern === 'KANA_OP' || t.pattern === 'INNA_OP'))) return true;
+  }
+  return false;
+}
+
 function isPlausiblePrefix(current: BeamTokenCandidate[], totalLen: number): boolean {
   const idx = current.length - 1;
   const cur = current[idx];
@@ -2456,13 +2464,7 @@ function isPlausiblePrefix(current: BeamTokenCandidate[], totalLen: number): boo
       !/^[وف]َ/.test(cur.surface) &&
       // A preceding verb/operator licenses same-case argument sequences
       // that do not agree (ditransitive double Accusative objects).
-      !current
-        .slice(0, idx - 1)
-        .some(
-          (t) =>
-            t.pos === 'V' ||
-            (t.pos === 'OP' && (t.pattern === 'KANA_OP' || t.pattern === 'INNA_OP'))
-        )
+      !hasLicensorBeforeIdx(current, idx - 1)
     ) {
       const agree = prev.gender === cur.gender && prev.number === cur.number;
       const nonHumanPlural =
@@ -2483,13 +2485,7 @@ function isPlausiblePrefix(current: BeamTokenCandidate[], totalLen: number): boo
       cur.pos === 'N' &&
       !cur.hasPrepProclitic
     ) {
-      const hasLicensorBefore = current
-        .slice(0, idx - 1)
-        .some(
-          (t) =>
-            t.pos === 'V' ||
-            (t.pos === 'OP' && (t.pattern === 'KANA_OP' || t.pattern === 'INNA_OP'))
-        );
+      const hasLicensorBefore = hasLicensorBeforeIdx(current, idx - 1);
       if (!hasLicensorBefore) {
         // Headline/list fragment: tanwīn Accusative role noun after a Nom
         // NP (السيد محمد وزيرا للصحة) is licensed without a verb.
@@ -3339,9 +3335,17 @@ export function disambiguateUnvoweledSentence(
       seenSent.add(vocalizedSentence);
       passEvaluated++; evaluatedReadings++;
 
-      const sigKey = combo.map((c) => tokenSig(c.surface)).join(',');
-      const cachedHalt = verifyHaltCache.get(sigKey);
-      if (cachedHalt) beamLatencyStats.cacheHits++; else beamLatencyStats.cacheMisses++;
+      // Sig cache pays only on prose-length HALT exhaustion; on the
+      // short band it is pure overhead (0 hits measured, GATE3).
+      // Disabling it there verifies directly — outcomes identical.
+      const sigKey =
+        perTokenCandidates.length >= 9
+          ? combo.map((c) => tokenSig(c.surface)).join(',')
+          : null;
+      const cachedHalt = sigKey ? verifyHaltCache.get(sigKey) : undefined;
+      if (sigKey) {
+        if (cachedHalt) beamLatencyStats.cacheHits++; else beamLatencyStats.cacheMisses++;
+      }
       let ver: VerificationResult;
       if (cachedHalt) {
         ver = {
@@ -3353,7 +3357,7 @@ export function disambiguateUnvoweledSentence(
         } as VerificationResult;
       } else {
         ver = verifySentence(vocalizedSentence, corpus);
-        if (ver.status === 'HALT' && !ver.ambiguityTie) {
+        if (sigKey && ver.status === 'HALT' && !ver.ambiguityTie) {
           verifyHaltCache.set(sigKey, {
             haltCategory: ver.haltCategory,
             evaluatedPositive: ver.evaluatedCount > 0,
@@ -3517,6 +3521,32 @@ export function disambiguateUnvoweledSentence(
           ['فَعْل', 'فَعَل', 'فُعْل', 'فِعْل'].includes(ver.winner.object.pattern)
         ) {
           agencyCost += 0.5;
+        }
+        // Nominal-sila type algebra: REL + inanimate possessive subject +
+        // definite human predicate equates a thing with a person
+        // (الذي قرأُهُ الطالبُ "whose reading is the student"); the verbal
+        // sila with resumptive object enclitic (الذي قرأَهُ الطالبُ) is
+        // the unmarked parse. الذي أخوه طالب (human subject) unaffected.
+        for (let ci = 0; ci + 2 < combo.length; ci++) {
+          const rel = combo[ci];
+          const silaSubj = combo[ci + 1];
+          const silaPred = combo[ci + 2];
+          if (
+            rel.pos === 'OP' &&
+            rel.operatorFamily === 'REL' &&
+            silaSubj.pos === 'N' &&
+            (silaSubj.clitics?.enclitic ||
+              (silaSubj.definite &&
+                !silaSubj.surface.startsWith('ال') &&
+                (/ه[\u064B-\u0652]?$/.test(silaSubj.surface) || silaSubj.surface.endsWith('ها')))) &&
+            silaSubj.isHuman !== true &&
+            silaPred.pos === 'N' &&
+            silaPred.case === 'Nom' &&
+            silaPred.definite &&
+            (silaPred.isHuman === true || silaPred.pattern === 'فَاعِل')
+          ) {
+            agencyCost += 0.5;
+          }
         }
         const totalCost = Number((ver.minCost + effectiveMorph + agencyCost).toFixed(3));
         if (totalCost < bestTotalCost) {

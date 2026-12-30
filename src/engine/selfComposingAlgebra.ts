@@ -852,6 +852,14 @@ export function parseSelfCompositionIntent(rawInput: string): SelfCompositionInt
         const nominalSide = (words: string[]) =>
           words.length === 1 || stripDiacritics(words[0]).startsWith('ال');
         if (!nominalSide(leftWords) || !nominalSide(rightWords)) continue;
+        // Attached-و algebra: و is a conjunction proclitic only before a
+        // definite noun ال+stem with stem >= 2 letters (والماء، والآلة).
+        // والد is فاعل of و-ل-د, not و+الد (stem د, one letter) — a
+        // relational fact (علي والد عمر) must reach the relation engine.
+        if (sep === ' و') {
+          const head = stripDiacritics(rightWords[0]);
+          if (!head.startsWith('ال') || head.length < 4) continue;
+        }
         return {
           mode: 'COMPOSE',
           language: 'AR',
