@@ -31,6 +31,7 @@ import { VerbFormId } from './phonology';
 import { verifySentence } from './verifier';
 import { parseRootSeed, generateRootFamily } from './rootFamily';
 import { buildVerifierPacket, type VerifierPacket } from './verifierLoop';
+import { parseSoilGoal, type SoilAtom } from './soilIr';
 import { buildTemporalPlan, formatTemporalPlan } from './temporalPlanner';
 import {
   ArabicCoreThinkingTrace,
@@ -538,6 +539,8 @@ export interface DiscourseState {
   activeRootIntelligenceTree?: RootIntelligenceTree | null;
   /** Session-scoped Self-Composing Arabic Root Algebra Lattice (concepts + induced cross-domain laws) */
   rootAlgebraLattice?: RootAlgebraLattice;
+  /** Soil atoms compiled from fetched claims, for turn-2 reasoning. Unverified. */
+  soilAtoms?: SoilAtom[];
 }
 
 export interface DialogueMessage {
@@ -5627,6 +5630,15 @@ async function processDialogueTurnCore(
       };
     }
 
+    // 0.0B3-SOIL-IR: turn-2 reasoning over compiled soil atoms.
+    if ((nextState.soilAtoms?.length ?? 0) > 0 && parseSoilGoal(originalRawInput)) {
+      const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus, undefined, nextState.soilAtoms);
+      if (verifierPacket.reasoning) {
+        const proofHash = await sealDialogueTurn({ mode:'SOIL_IR_SOLVER', input: originalRawInput, status: verifierPacket.reasoning.status });
+        return { userMessage, assistantMessage: { id:`A-${turnNum}-${now}`, role:'assistant', text: verifierPacket.prose, speechAct:'QUERY', proofHash, parentFactHashes, status:'OK', verifierPacket, durationMs: elapsedMs(), timestamp: Date.now() }, nextState };
+      }
+    }
+
     // 0.0B3-SOIL: open-world why/how with injected soil fetcher.
     // Web proposes, structure checked, growth returned unverified.
     if (params.webSotFetcher && /^why (does|is|are)\b/i.test(originalRawInput.trim())) {
@@ -5634,7 +5646,8 @@ async function processDialogueTurnCore(
       const growth = verifierPacket.soil;
       if (growth) {
         const proofHash = await sealDialogueTurn({ mode:'GROUNDED_GROWTH', input: originalRawInput, sources: growth.sources });
-        return { userMessage, assistantMessage: { id:`A-${turnNum}-${now}`, role:'assistant', text: verifierPacket.prose, speechAct:'QUERY', proofHash, parentFactHashes, status:'OK', verifierPacket, durationMs: elapsedMs(), timestamp: Date.now() }, nextState };
+        const soilState = { ...nextState, soilAtoms: [...(nextState.soilAtoms ?? []), ...verifierPacket.soilAtoms] };
+        return { userMessage, assistantMessage: { id:`A-${turnNum}-${now}`, role:'assistant', text: verifierPacket.prose, speechAct:'QUERY', proofHash, parentFactHashes, status:'OK', verifierPacket, durationMs: elapsedMs(), timestamp: Date.now() }, nextState: soilState };
       }
     }
 

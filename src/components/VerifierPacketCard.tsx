@@ -125,6 +125,18 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
             </p>
           )}
 
+          {packet.soilAtoms?.length > 0 && (
+            <div className="space-y-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              <p>Soil atoms (unverified, provenance-tagged):</p>
+              <ul className="list-disc space-y-0.5 ps-5 font-mono text-[11px]">
+                {packet.soilAtoms.map((a) => (
+                  <li key={a.id}>{a.predicate}({a.args.join(', ')}) [{a.root}/{a.wazn}] ← {a.provenance.tier} {a.provenance.source}</li>
+                ))}
+              </ul>
+              {packet.reasoning && <p>Reasoning: {packet.reasoning.status} — derived from soil atoms, still unverified.</p>}
+            </div>
+          )}
+
           {packet.unresolved.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span className="text-slate-500 dark:text-slate-400">Unresolved:</span>

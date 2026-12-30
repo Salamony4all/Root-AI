@@ -750,7 +750,8 @@ export function computeCorpusSignature(corpus: LexiconCorpus): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193 ^ 0x9e3779b9;
   let totalLen = 0;
-  const feed = (s: string) => {
+  const feed = (raw: string) => {
+    const s = String(raw ?? '');
     totalLen += s.length + 1;
     for (let i = 0; i < s.length; i++) {
       const c = s.charCodeAt(i);

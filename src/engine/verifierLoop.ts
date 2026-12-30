@@ -2,6 +2,7 @@ import type { LexiconCorpus } from './lexicon';
 import { composeClauseProof, type ClauseCompositionResult } from './clauseProof';
 import { generateRootFamily, parseRootSeed, type RootFamilyEntry } from './rootFamily';
 import { growOpenWorldAnswer, type GroundedGrowth, type SoilFetcher } from './groundedGrowth';
+import { compileSoilClaims, parseSoilGoal, solveSoilGoal, type SoilAtom, type SoilSolveResult } from './soilIr';
 
 /**
  * Verifier loop — bigger-picture transfer of the crossed algebra.
@@ -33,6 +34,8 @@ export interface VerifierPacket {
   partialProof: ClauseCompositionResult | null;
   family: RootFamilyEntry[];
   soil: GroundedGrowth | null;
+  soilAtoms: SoilAtom[];
+  reasoning: SoilSolveResult | null;
   unresolved: string[];
   choices: VerifierChoice[];
   /** Soil/growth never marks anything verified. */
@@ -44,6 +47,7 @@ export async function buildVerifierPacket(
   seed: string,
   corpus: LexiconCorpus,
   soilFetcher?: SoilFetcher,
+  priorSoilAtoms: readonly SoilAtom[] = [],
 ): Promise<VerifierPacket> {
   const root = parseRootSeed(seed) ?? seed.match(/^([\u0621-\u064A])[-ـ]([\u0621-\u064A])[-ـ]([\u0621-\u064A])$/)
     ? (parseRootSeed(seed) ?? seed.replace(/ـ/g, '-'))
@@ -52,6 +56,10 @@ export async function buildVerifierPacket(
   const isArabicSentence = /[\u0621-\u064A]/.test(seed) && seed.trim().split(/\s+/).length >= 3 && !root;
   const partialProof = isArabicSentence ? composeClauseProof(seed, corpus) : null;
   const soil = soilFetcher ? await growOpenWorldAnswer(seed, soilFetcher) : null;
+  const soilAtoms = soil?.claims.length
+    ? compileSoilClaims(soil.claims, soil.sources[0] ?? 'web soil', 'WEB_PROSE', corpus) : [];
+  const goal = parseSoilGoal(seed);
+  const reasoning = goal && priorSoilAtoms.length ? solveSoilGoal(goal, priorSoilAtoms) : null;
 
   const unresolved = [
     ...(partialProof?.unresolvedClauses ?? []),
@@ -68,6 +76,8 @@ export async function buildVerifierPacket(
   }
   if (partialProof) growthParts.push(`Partial proof: ${partialProof.composedReading}`);
   if (soil) growthParts.push(soil.text);
+  if (soilAtoms.length) growthParts.push(`Soil atoms (unverified): ${soilAtoms.map((a) => `${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}]`).join('; ')}`);
+  if (reasoning) growthParts.push(`Reasoning over soil atoms (unverified): ${reasoning.status} ${reasoning.explanation || reasoning.abduction?.question || ''}`);
   if (!growthParts.length) {
     // Never give nothing: name the seed and what is unresolved.
     growthParts.push(`Growth (unverified): seed "${seed}" received; no derivation yet.`);
@@ -75,6 +85,7 @@ export async function buildVerifierPacket(
   }
 
   const choices: VerifierChoice[] = [];
+  if (reasoning?.abduction) choices.push({ id: 'abduct:lookup', label: `Fetch missing premise: ${reasoning.abduction.lookupQuery}`, nextSeed: `Why does ${reasoning.abduction.lookupQuery} happen?` });
   for (const u of unresolved.slice(0, 3)) {
     choices.push({ id: `seed:${u}`, label: `Grow from unresolved: ${u}`, nextSeed: u });
   }
@@ -108,7 +119,11 @@ export async function buildVerifierPacket(
             `sentence; the bracketed parts are my best reading, for you to verify.`),
     );
   }
-  if (soil?.claims.length) {
+  if (reasoning) {
+    proseParts.push(reasoning.status === 'UNPROVED'
+      ? reasoning.abduction!.question
+      : `${reasoning.explanation} This follows from the soil atoms gathered earlier — still yours to verify.`);
+  } else if (soil?.claims.length) {
     proseParts.push(soil.claims.join(' '));
   } else if (soil) {
     proseParts.push(
@@ -130,6 +145,8 @@ export async function buildVerifierPacket(
     partialProof,
     family,
     soil,
+    soilAtoms,
+    reasoning,
     unresolved,
     choices,
     verified: false,
