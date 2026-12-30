@@ -4,7 +4,12 @@ import { disambiguateUnvoweledSentence, isUnvoweledOrPartiallyVoweled } from './
 import { verifySentence } from './verifier';
 
 export const V6_ROM_URL = '/data/v6-roots.pack.json?v=2';
-export const V8_ATTESTATION_URL = '/data/v8-attestation.pack.json';
+// Noun attestation split in two (provider push size limit); loader merges
+// both halves in order — corpus identical to the single pack.
+export const V8_ATTESTATION_URLS = [
+  '/data/v8-attestation-1.pack.json',
+  '/data/v8-attestation-2.pack.json',
+];
 export const V8_VERB_ATTESTATION_URL = '/data/v8-verb-attestation.pack.json';
 export const FULL_NOUNS_URL = '/data/v6-nouns.pack.json';
 export const NAMES_URL = '/data/v7-names.pack.json';
@@ -21,7 +26,7 @@ export async function loadFullSoilCorpus(
   try {
     // Parallel fetch, canonical import order, index deferred to first
     // use (built once, not after every pack). Corpus identical.
-    const urls = [FULL_NOUNS_URL, NAMES_URL, V8_ATTESTATION_URL, V8_VERB_ATTESTATION_URL];
+    const urls = [FULL_NOUNS_URL, NAMES_URL, ...V8_ATTESTATION_URLS, V8_VERB_ATTESTATION_URL];
     const texts = await Promise.all(urls.map(async (url) => {
       const res0 = await fetch(url);
       if (!res0.ok) throw new Error(url);
@@ -49,10 +54,18 @@ export async function loadAttestationCorpus(
   baseCorpus: LexiconCorpus,
 ): Promise<LexiconCorpus | null> {
   try {
-    const res0 = await fetch(V8_ATTESTATION_URL);
-    if (!res0.ok) return null;
-    const res = validateAndImportBulkRootPack(await res0.text(), baseCorpus);
-    return res.valid && res.corpus ? res.corpus : null;
+    const texts = await Promise.all(V8_ATTESTATION_URLS.map(async (url) => {
+      const res0 = await fetch(url);
+      if (!res0.ok) throw new Error(url);
+      return res0.text();
+    }));
+    let corpus = baseCorpus;
+    for (const text of texts) {
+      const res = validateAndImportBulkRootPack(text, corpus, undefined, { deferIndex: true });
+      if (!res.valid || !res.corpus) return null;
+      corpus = res.corpus;
+    }
+    return corpus;
   } catch {
     return null;
   }

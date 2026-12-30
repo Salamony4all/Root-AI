@@ -73,7 +73,7 @@ console.log(`pool=${pool.length} band=${lo}-${hi} offset=${offset} n=${n}`);
 const slice = pool.slice(offset, offset + n);
 
 let corpus = buildDictionaryEnrichedCorpus(DEFAULT_LEXICON);
-for (const pack of ['v6-roots', 'v6-nouns', 'v7-names', 'v8-attestation', 'v8-verb-attestation']) {
+for (const pack of ['v6-roots', 'v6-nouns', 'v7-names', 'v8-attestation-1', 'v8-attestation-2', 'v8-verb-attestation']) {
   const raw = readFileSync(new URL(`../public/data/${pack}.pack.json`, import.meta.url), 'utf8');
   const res = validateAndImportBulkRootPack(raw, corpus);
   if (!res.valid || !res.corpus) throw new Error(`pack ${pack} rejected`);

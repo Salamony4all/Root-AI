@@ -12,7 +12,7 @@ const ENRICHED = buildDictionaryEnrichedCorpus(DEFAULT_LEXICON);
 
 // Track E corpus: enriched + v6 roots/nouns + v8 attestation packs.
 let TRACK = ENRICHED;
-for (const f of ['v6-roots.pack.json', 'v6-nouns-filtered.pack.json', 'v8-attestation.pack.json']) {
+for (const f of ['v6-roots.pack.json', 'v6-nouns-filtered.pack.json', 'v8-attestation-1.pack.json', 'v8-attestation-2.pack.json']) {
   TRACK = validateAndImportBulkRootPack(
     readFileSync(new URL(`../../public/data/${f}`, import.meta.url), 'utf8'),
     TRACK
