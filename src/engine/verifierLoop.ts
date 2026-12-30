@@ -3,6 +3,7 @@ import { composeClauseProof, type ClauseCompositionResult } from './clauseProof'
 import { generateRootFamily, parseRootSeed, type RootFamilyEntry } from './rootFamily';
 import { growOpenWorldAnswer, type GroundedGrowth, type SoilFetcher } from './groundedGrowth';
 import { compileSoilClaims, parseSoilGoal, solveSoilGoal, type SoilAtom, type SoilSolveResult } from './soilIr';
+import { compressSchema, type Schema } from './awzanAlgebra';
 
 /**
  * Verifier loop — bigger-picture transfer of the crossed algebra.
@@ -36,6 +37,7 @@ export interface VerifierPacket {
   soil: GroundedGrowth | null;
   soilAtoms: SoilAtom[];
   reasoning: SoilSolveResult | null;
+  schema: Schema | null;
   unresolved: string[];
   choices: VerifierChoice[];
   /** Soil/growth never marks anything verified. */
@@ -147,6 +149,7 @@ export async function buildVerifierPacket(
     soil,
     soilAtoms,
     reasoning,
+    schema: soilAtoms.length ? compressSchema(soilAtoms) : (priorSoilAtoms.length ? compressSchema(priorSoilAtoms) : null),
     unresolved,
     choices,
     verified: false,

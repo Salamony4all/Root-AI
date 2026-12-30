@@ -134,6 +134,7 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
                 ))}
               </ul>
               {packet.reasoning && <p>Reasoning: {packet.reasoning.status} — derived from soil atoms, still unverified.</p>}
+              {packet.schema && <p>Schema: {packet.schema.id} — invariant root/wazn pattern, unverified.</p>}
             </div>
           )}
 
