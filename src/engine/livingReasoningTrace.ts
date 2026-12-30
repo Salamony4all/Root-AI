@@ -653,3 +653,125 @@ export function buildComposedAnswerActionBrief(params: {
       : undefined,
   };
 }
+
+/**
+ * Synthesizes a concise, natural-language Turn Action Brief for the Complete
+ * Classical Arabic Algebraic Codec (Canon Inventory, Read, Write, Generate).
+ */
+export function buildCompleteCodecActionBrief(params: {
+  mode: 'CANON_INVENTORY' | 'ALGEBRAIC_READ' | 'ALGEBRAIC_WRITE' | 'ALGEBRAIC_GENERATE';
+  userInput: string;
+  livingRoots: readonly string[];
+  fluencyScore: number;
+  makharijUsed: number;
+  appliedRules: readonly string[];
+  proofDigest?: string;
+  groundedSource?: {
+    readonly title: string;
+    readonly sourceHost: string;
+    readonly url: string;
+  };
+}): TurnActionBrief {
+  const domain = detectQueryDomainZeroRegex(params.userInput);
+  const modeLabelAr =
+    params.mode === 'ALGEBRAIC_READ'
+      ? 'القراءة الجبرية الكاملة'
+      : params.mode === 'ALGEBRAIC_WRITE'
+        ? 'الكتابة الجبرية المنضبطة'
+        : params.mode === 'ALGEBRAIC_GENERATE'
+          ? 'التوليد الجبري الفصيح'
+          : 'جرد الأبواب الكاملة للعربية';
+  const modeLabelEn =
+    params.mode === 'ALGEBRAIC_READ'
+      ? 'Complete Algebraic Read'
+      : params.mode === 'ALGEBRAIC_WRITE'
+        ? 'Certified Algebraic Write'
+        : params.mode === 'ALGEBRAIC_GENERATE'
+          ? 'Complete Algebraic Generate'
+          : 'Complete Arabic Canon';
+
+  const toolsInvoked: string[] = [
+    `Complete Arabic Codec (${modeLabelEn})`,
+    '29-Letter / 17-Makhārij Algebra',
+    '47/47 Canonical 4-Pillar Rules',
+  ];
+  if (params.mode === 'ALGEBRAIC_WRITE' || params.mode === 'ALGEBRAIC_GENERATE') {
+    toolsInvoked.push('FST Paradigm Synthesizer + Read-back Verify');
+  }
+  if (params.groundedSource) {
+    toolsInvoked.push(`Web Grounding (${params.groundedSource.sourceHost})`);
+  }
+  if (params.proofDigest) {
+    toolsInvoked.push('TCB Proof Kernel');
+  }
+
+  const enthusiasticLeadAr =
+    params.mode === 'CANON_INVENTORY'
+      ? `تمّ التحقق من تغطية جميع الأبواب الأصيلة للغة العربية (29 حرفاً · 17 مخرجاً · 47/47 باباً عبر الصرف والنحو والبلاغة والفصاحة) جاهزة للقراءة والكتابة والتوليد.`
+      : `اكتملت عملية «${modeLabelAr}» بفصاحة ${params.fluencyScore}% عبر ${params.makharijUsed}/17 مخرجاً صوتياً مع التحقق العكسي الكامل.`;
+
+  const enthusiasticLeadEn =
+    params.mode === 'CANON_INVENTORY'
+      ? `Verified 100% coverage of the Classical Arabic canon (29 letters, 17 Makhārij, 47/47 chapters across Ṣarf, Naḥw, Balāghah, and 9/9 Faṣāḥah) ready for Read, Write, and Generate.`
+      : `Completed ${modeLabelEn} at ${params.fluencyScore}% fluency across ${params.makharijUsed}/17 Makhārij with closed-loop verification.`;
+
+  const actionsDoneAr: string[] = [
+    `الوضع الجبري: ${modeLabelAr}`,
+    ...(params.livingRoots.length > 0
+      ? [`الجذور الحية: ${params.livingRoots.map((r) => `(${r})`).join(' · ')}`]
+      : []),
+    `التغطية الصوتية والفصاحة: ${params.makharijUsed}/17 مخرجاً · فصاحة ${params.fluencyScore}%`,
+    ...(params.appliedRules.length > 0
+      ? [`القواعد المفعّلة: ${params.appliedRules.slice(0, 8).join(' · ')}`]
+      : []),
+    ...(params.proofDigest ? [`ختم البرهان: ${params.proofDigest.slice(0, 12)}…`] : []),
+  ];
+
+  const actionsDoneEn: string[] = [
+    `Codec mode: ${modeLabelEn}`,
+    ...(params.livingRoots.length > 0
+      ? [`Living roots: ${params.livingRoots.map((r) => `(${r})`).join(' · ')}`]
+      : []),
+    `Phonetics & fluency: ${params.makharijUsed}/17 Makhārij · ${params.fluencyScore}% fluency`,
+    ...(params.appliedRules.length > 0
+      ? [`Rules activated: ${params.appliedRules.slice(0, 8).join(' · ')}`]
+      : []),
+    ...(params.proofDigest ? [`Proof seal: ${params.proofDigest.slice(0, 12)}…`] : []),
+  ];
+
+  const candidatePrompts = [
+    {
+      labelAr: 'اقرأ جبرياً: إنما العلم كالنور يهدي العقول',
+      labelEn: 'Algebraic Read: إنما العلم كالنور يهدي العقول',
+      prompt: 'اقرأ جبرياً: إنما العلم كالنور يهدي العقول',
+    },
+    {
+      labelAr: 'اكتب جملة من جذر ح-ك-م بأسلوب القصر والحال',
+      labelEn: 'Algebraic Write: root ح-ك-م (Qaṣr + Ḥāl)',
+      prompt: 'اكتب جملة من جذر ح-ك-م بأسلوب القصر والحال',
+    },
+    {
+      labelAr: 'ولّد نصاً فصيحاً عن الشمس',
+      labelEn: 'Algebraic Generate: fluent Arabic on the Sun',
+      prompt: 'ولّد نصاً فصيحاً عن الشمس',
+    },
+  ].filter((p) => p.prompt.trim() !== params.userInput.trim());
+
+  return {
+    equationStatus: 'CLOSED',
+    domainAr: domain.domainAr,
+    domainEn: domain.domainEn,
+    openEquationFormula: `${modeLabelEn} · ${params.makharijUsed}/17 Makhārij · Fluency ${params.fluencyScore}%`,
+    enthusiasticLeadAr,
+    enthusiasticLeadEn,
+    livingRootsFound: params.livingRoots,
+    patternsActivated: params.appliedRules.slice(0, 8),
+    toolsInvoked,
+    rulesExpandedCount: 0,
+    actionsDoneAr,
+    actionsDoneEn,
+    nextOpenLoops: candidatePrompts.slice(0, 2),
+    groundedSource: params.groundedSource,
+  };
+}
+

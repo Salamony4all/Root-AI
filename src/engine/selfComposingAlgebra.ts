@@ -779,6 +779,106 @@ export function parseSelfCompositionIntent(rawInput: string): SelfCompositionInt
     }
   }
 
+  // 5. Natural bare concept pairing (zero-regex): e.g. "water and machine",
+  // "light + water", "solar & battery", "الماء والآلة", "ماء مع حديد".
+  // Strictly requires short nominal phrases (1-2 content words per side), no
+  // sentence-level verbs/clauses, no digits/math operators, and no questions.
+  const bareNoPunct = trimmed.endsWith('.') ? trimmed.slice(0, -1).trim() : trimmed;
+  let hasDigitOrMath = false;
+  let hasClausePunct = false;
+  for (let i = 0; i < bareNoPunct.length; i++) {
+    const c = bareNoPunct.charCodeAt(i);
+    const ch = bareNoPunct[i];
+    if (
+      (c >= 0x0030 && c <= 0x0039) ||
+      (c >= 0x0660 && c <= 0x0669) ||
+      ch === '=' || ch === '*' || ch === '/' || ch === '(' || ch === ')'
+    ) {
+      hasDigitOrMath = true;
+      break;
+    }
+    if (ch === '?' || ch === '؟' || ch === ':' || ch === ';' || ch === ',' || ch === '،') {
+      hasClausePunct = true;
+      break;
+    }
+  }
+
+  if (!hasDigitOrMath && !hasClausePunct && bareNoPunct.length >= 5 && bareNoPunct.length <= 64) {
+    const EN_CLAUSE_STOP = new Set([
+      'is', 'are', 'was', 'were', 'be', 'been', 'being', 'has', 'have', 'had',
+      'do', 'does', 'did', 'can', 'could', 'will', 'would', 'shall', 'should',
+      'may', 'might', 'must', 'if', 'then', 'when', 'where', 'why', 'how',
+      'what', 'who', 'which', 'that', 'not', 'no', 'never', 'always', 'all',
+      'every', 'some', 'read', 'reads', 'wrote', 'writes', 'burned', 'burns',
+      'heats', 'heated', 'cools', 'cooled', 'define', 'let', 'compute', 'calculate',
+      'prove', 'check', 'explain', 'tell', 'show', 'give', 'find', 'solve',
+    ]);
+    const AR_CLAUSE_STOP = new Set([
+      'هل', 'ما', 'ماذا', 'كيف', 'لماذا', 'متى', 'أين', 'اين', 'من', 'إذا', 'اذا',
+      'لو', 'إن', 'ان', 'كان', 'كانت', 'ليس', 'ليست', 'لم', 'لن', 'لا', 'قد',
+      'قرأ', 'كتب', 'جاء', 'ذهب', 'فهم', 'علم', 'عرف', 'سخن', 'برد', 'احترق',
+    ]);
+
+    const separators = isAr
+      ? [' و ', ' مع ', ' + ', ' و']
+      : [' and ', ' with ', ' + ', ' & ', ' vs '];
+
+    for (const sep of separators) {
+      const idx = isAr
+        ? bareNoPunct.indexOf(sep)
+        : lower.indexOf(sep);
+      if (idx <= 0) continue;
+      // Ensure single clean pair (avoid multi-clause chains)
+      const secondIdx = isAr
+        ? bareNoPunct.indexOf(sep, idx + sep.length)
+        : lower.indexOf(sep, idx + sep.length);
+      if (secondIdx !== -1) continue;
+
+      const leftRaw = bareNoPunct.slice(0, idx).trim();
+      const rightRaw = bareNoPunct.slice(idx + sep.length).trim();
+      if (leftRaw.length < 2 || rightRaw.length < 2) continue;
+
+      const leftWords = leftRaw.split(' ').filter(Boolean);
+      const rightWords = rightRaw.split(' ').filter(Boolean);
+      if (leftWords.length > 2 || rightWords.length > 2) continue;
+
+      if (isAr) {
+        const allWords = [...leftWords, ...rightWords];
+        if (allWords.some((w) => AR_CLAUSE_STOP.has(stripDiacritics(w)))) continue;
+        return {
+          mode: 'COMPOSE',
+          language: 'AR',
+          terms: [leftRaw, rightRaw],
+          usesSessionPronouns: false,
+          wantsVisualBlueprint: true,
+        };
+      } else {
+        const allLower = [...leftWords, ...rightWords].map((w) => w.toLowerCase());
+        if (allLower.some((w) => EN_CLAUSE_STOP.has(w))) continue;
+        // Require purely alphabetic English tokens (allowing hyphenated terms)
+        let alphaOk = true;
+        for (const w of allLower) {
+          for (let j = 0; j < w.length; j++) {
+            const cc = w.charCodeAt(j);
+            if (!((cc >= 0x0061 && cc <= 0x007a) || cc === 0x002d)) {
+              alphaOk = false;
+              break;
+            }
+          }
+          if (!alphaOk) break;
+        }
+        if (!alphaOk) continue;
+        return {
+          mode: 'COMPOSE',
+          language: 'EN',
+          terms: [leftRaw, rightRaw],
+          usesSessionPronouns: false,
+          wantsVisualBlueprint: true,
+        };
+      }
+    }
+  }
+
   return null;
 }
 
