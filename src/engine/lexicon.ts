@@ -724,6 +724,18 @@ const corpusSignatureCache = new WeakMap<
  * Produces a deterministic fingerprint string for cache key isolation whenever
  * a user switches or uploads a custom corpus. Memoized via WeakMap so 500+
  * root O(1) index lookups do not re-serialize the corpus per token.
+ *
+ * Latency (2026-12-30): the fingerprint is a short dual-FNV hash of the
+ * same serialized fields, not the serialization itself. With the full
+ * packs loaded the old signature was 332,378 chars, and every
+ * generateTokenVocalizations call template-concatenated and compared it
+ * (`${index.signature}|${ontology}…`), forcing a flatten+compare of the
+ * whole string: ~1.5–2.9 ms per token call, cached or not (GATE3 pays
+ * it per token; proof-cache keys likewise). Consumers only ever compare
+ * signatures for equality or embed them in cache keys, so the short
+ * hash (two independent 32-bit FNV-1a passes + field counts + total
+ * serialized length) preserves cache-isolation semantics exactly for
+ * any realistic corpus pair.
  */
 export function computeCorpusSignature(corpus: LexiconCorpus): string {
   const cached = corpusSignatureCache.get(corpus);
@@ -735,16 +747,34 @@ export function computeCorpusSignature(corpus: LexiconCorpus): string {
   ) {
     return cached.sig;
   }
-  const rootPart = corpus.roots
-    .map((r) => `${r.root}:${r.core_meaning}:${r.bitmask10 ?? ''}:${r.human ?? ''}`)
-    .join('|');
-  const patternPart = corpus.patterns
-    .map((p) => `${p.pattern}:${p.pos}:${p.gender}:${p.vowel_template}:${p.is_maqsur ? 1 : 0}`)
-    .join('|');
-  const pnPart = corpus.proper_nouns
-    .map((n) => `${n.surface}:${n.gender}:${n.implicit_cases.join(',')}`)
-    .join('|');
-  const sig = `R[${rootPart}]P[${patternPart}]N[${pnPart}]`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193 ^ 0x9e3779b9;
+  let totalLen = 0;
+  const feed = (s: string) => {
+    totalLen += s.length + 1;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193);
+      h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+    }
+    // Field separator, mirroring the old ':'/'|' joins.
+    h1 = Math.imul(h1 ^ 0x7c, 0x01000193);
+    h2 = Math.imul(h2 ^ 0x7c, 0x85ebca6b);
+  };
+  for (const r of corpus.roots) {
+    feed(r.root); feed(r.core_meaning);
+    feed(String(r.bitmask10 ?? '')); feed(String(r.human ?? ''));
+  }
+  for (const p of corpus.patterns) {
+    feed(p.pattern); feed(p.pos); feed(p.gender);
+    feed(p.vowel_template); feed(p.is_maqsur ? '1' : '0');
+  }
+  for (const n of corpus.proper_nouns) {
+    feed(n.surface); feed(n.gender); feed(n.implicit_cases.join(','));
+  }
+  const sig =
+    `sig:${corpus.roots.length}.${corpus.patterns.length}.${corpus.proper_nouns.length}` +
+    `:${totalLen}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
   corpusSignatureCache.set(corpus, {
     rLen: corpus.roots.length,
     pLen: corpus.patterns.length,

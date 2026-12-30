@@ -3335,13 +3335,13 @@ export function disambiguateUnvoweledSentence(
       seenSent.add(vocalizedSentence);
       passEvaluated++; evaluatedReadings++;
 
-      // Sig cache pays only on prose-length HALT exhaustion; on the
-      // short band it is pure overhead (0 hits measured, GATE3).
-      // Disabling it there verifies directly — outcomes identical.
-      const sigKey =
-        perTokenCandidates.length >= 9
-          ? combo.map((c) => tokenSig(c.surface)).join(',')
-          : null;
+      // Sig cache pays on HALT exhaustion at every length: the GATE3
+      // DIS sentence shows 0 hits (19 evals), but the 5-token OOD HALT
+      // (سافر أخي إلى بغداد أمس, 268 evals over both passes) drops
+      // 61.7 -> 36.9 ms/iter with it on, GATE3 unchanged (2026-12-30
+      // latency profile). Only HALT outcomes are cached; survivors
+      // always run the full verifier, so verdicts are identical.
+      const sigKey = combo.map((c) => tokenSig(c.surface)).join(',');
       const cachedHalt = sigKey ? verifyHaltCache.get(sigKey) : undefined;
       if (sigKey) {
         if (cachedHalt) beamLatencyStats.cacheHits++; else beamLatencyStats.cacheMisses++;
