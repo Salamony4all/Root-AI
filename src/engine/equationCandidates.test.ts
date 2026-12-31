@@ -37,3 +37,22 @@ test('joint adoption margin gate keeps verified false', () => {
   assert.ok(r.atoms.every((a) => a.verified === false));
   assert.ok(r.generated > 0);
 });
+test('relative binding: indefinite antecedent لجسم يتحرك, subject جسم not الزاوي', () => {
+  const c = generateEquationCandidates('الزخم الزاوي لجسم يتحرك حول محور ثابت.', 'smoke');
+  assert.ok(c.some((a) => a.predicate === 'يتحرك' && a.args[0] === 'جسم'));
+  assert.ok(!c.some((a) => a.args.includes('الزاوي')));
+});
+test('relative binding: الذي/التي antecedent + و-coordinated verb inherits', () => {
+  const c = generateEquationCandidates('القوة التي تؤثر على جسم ما وتؤدي إلى تدويره.', 'smoke');
+  assert.ok(c.some((a) => a.predicate === 'تؤثر' && a.args[0] === 'القوة'));
+  assert.ok(c.some((a) => a.predicate === 'تؤدي' && a.args[0] === 'القوة'));
+  const d = generateEquationCandidates('الطالب الذي يقرأ الكتاب مجتهد.', 'smoke');
+  assert.ok(d.some((a) => a.predicate === 'يقرأ' && a.args[0] === 'الطالب' && a.args[1] === 'الكتاب'));
+});
+test('NP boundary: definite run modifier one NP, subject+object not glued', () => {
+  const c = generateEquationCandidates('يكتب الطالب الدرس في المكتبة.', 'smoke');
+  assert.ok(c.some((a) => a.args[0] === 'الطالب' && a.args[1] === 'الدرس'));
+  assert.ok(!c.some((a) => a.args.some((x) => x.includes('الطالب_الدرس'))));
+  const d = generateEquationCandidates('جسم صغير يتحرك بسرعة كبيرة.', 'smoke');
+  assert.ok(d.some((a) => a.predicate === 'يتحرك' && a.args[0] === 'جسم_صغير'));
+});

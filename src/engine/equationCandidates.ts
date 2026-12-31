@@ -33,6 +33,16 @@ const toks = (claim: string) => strip(claim).replace(/[.,;:!?؟،؛()«»""]/g, 
   .filter((w) => !/^(مثلا|أيضا|ايضا)$/.test(w.replace(/^و/, '')));
 
 interface Chunk { k: string; pos: number; end: number; prep: boolean }
+/** NP boundary: a definite run is ONE NP only when the following
+ *  definite is a modifier (na't) by morphology — nisba ي/ية,
+ *  ة-agreement, فعيل pattern. الطالب الدرس is subject+object,
+ *  never one NP; الزخم الزاوي is head+modifier, one NP. */
+const isModifierDef = (head: string, mod: string) => {
+  const m = mod.replace(/^ال/, '');
+  return /ي[ة]?$/.test(m) && m.length >= 3 // nisba الزاوي/الدورانية/الخطي
+    || (head.endsWith('ة') && mod.endsWith('ة')) // ة-agreement
+    || /^[\u0621-\u064a]{2}ي[\u0621-\u064a][ة]?$/.test(m); // فعيل الكبير/الجديد
+};
 function npChunks(t: string[]): Chunk[] {
   const out: Chunk[] = [];
   for (let i = 0; i < t.length; i++) {
@@ -42,7 +52,7 @@ function npChunks(t: string[]): Chunk[] {
       const parts = [w]; let j = i + 1;
       while (j < Math.min(i + 3, t.length)) {
         const n = t[j].replace(/^و(?=ال)/, '');
-        if (/^ال[\u0621-\u064a]{2,}$/.test(n) && !PARTICLE.has(n)) { parts.push(n); j++; } else break;
+        if (/^ال[\u0621-\u064a]{2,}$/.test(n) && !PARTICLE.has(n) && isModifierDef(parts[parts.length - 1], n)) { parts.push(n); j++; } else break;
       }
       out.push({ k: key(parts.join(' ')), pos: i, end: j - 1, prep });
       for (let q = 0; q < parts.length; q++) out.push({ k: key(parts[q]), pos: i + q, end: i + q, prep: q === 0 ? prep : false });
@@ -82,14 +92,15 @@ export function generateEquationCandidates(text: string, source: string, tier: P
     const t = toks(sentence);
     const chunks = npChunks(t);
     if (!topic && chunks.length) topic = chunks[0].k;
+    const maximal = (cs: Chunk[]) => cs.filter((c) => !cs.some((d) => d !== c && d.pos <= c.pos && d.end >= c.end && (d.end - d.pos) > (c.end - c.pos)));
     const negBefore = (i: number) => t.slice(Math.max(0, i - 2), i).some((w) => /^(لا|لم|لن|ليس|ليست)$/.test(w.replace(/^و/, '')));
     const push = (a: SoilAtom) => { if (a.args.length && a.args.every(Boolean) && !(a.args.length === 2 && a.args[0] === a.args[1])) out.push(a); };
 
     // nominal equations
     for (let i = 0; i < t.length; i++) {
       const w = t[i].replace(/^و/, '');
-      const before = chunks.filter((c) => c.end < i && !c.prep).pop();
-      const after = chunks.find((c) => c.pos > i && (!c.prep || w === 'جزء'));
+      const before = maximal(chunks.filter((c) => c.end < i && !c.prep)).pop();
+      const after = maximal(chunks.filter((c) => c.pos > i && (!c.prep || w === 'جزء')))[0];
       if (!before || !after) continue;
       if (/^(هو|هي)$/.test(w)) push(mkAtom('is_a', [before.k, after.k], sentence, source, tier, negBefore(i) ? 'NEGATIVE' : 'POSITIVE'));
       else if (w === 'مثل') push(mkAtom('simile', [before.k, after.k], sentence, source, tier, 'POSITIVE'));
@@ -98,6 +109,7 @@ export function generateEquationCandidates(text: string, source: string, tier: P
     }
 
     // verbal equations, every imperfect slot
+    let boundSubj = ''; // relative-clause subject, inherited by و-coordinated verb
     for (let i = 0; i < t.length; i++) {
       if (!isVerb(t[i])) continue;
       if (i > 0 && /^(هو|هي)$/.test(t[i - 1])) continue; // nominal predicate, not verb slot
@@ -105,9 +117,30 @@ export function generateEquationCandidates(text: string, source: string, tier: P
       const pol = negBefore(i) ? 'NEGATIVE' as const : 'POSITIVE' as const;
       const form = arFormOf(verb);
       const intransitive = ['VII', 'V', 'VI'].includes(form);
-      const shortest = (cs: Chunk[]) => cs.filter((c) => !cs.some((d) => d.pos === c.pos && d.k.length < c.k.length));
-      const before = shortest(chunks.filter((c) => c.end < i && !c.prep));
-      const after = shortest(chunks.filter((c) => c.pos > i && !c.prep));
+      // maximal NP only: subsumed chunk (الزاوي inside
+      // الزخم الزاوي) is not a rival boundary.
+      const before = maximal(chunks.filter((c) => c.end < i && !c.prep));
+      const after = maximal(chunks.filter((c) => c.pos > i && !c.prep));
+      // relative-clause subject binding: antecedent, never the
+      // nearest definite modifier. الذي/التي V, indefinite
+      // antecedent V (جملة صفة: لجسم يتحرك), وV inherits.
+      let relSubj = '';
+      const prevTok = i > 0 ? t[i - 1].replace(/^و/, '') : '';
+      if (/^(الذي|التي|الذين|اللذان|اللتان)$/.test(prevTok)) {
+        relSubj = maximal(chunks.filter((c) => c.end < i - 1)).pop()?.k || topic;
+      } else if (/^[بل]?[\u0621-\u064a]{3,}$/.test(prevTok) && !/^ال/.test(prevTok)
+        && !PARTICLE.has(prevTok) && !PREP.has(prevTok) && !isVerb(prevTok)
+        && !/^(ما|من|أي|كل|غير|ذو|ذات)$/.test(prevTok)) {
+        const head = prevTok.replace(/^[بل](?=[\u0621-\u064a]{3,})/, '');
+        const beforeHead = i > 1 ? t[i - 2].replace(/^و/, '') : '';
+        // جسم صغير يتحرك: adjective before verb, head before it
+        relSubj = (/ي[ة]?$/.test(head) || /^[\u0621-\u064a]{2}ي[\u0621-\u064a][ة]?$/.test(head))
+          && /^[بل]?[\u0621-\u064a]{3,}$/.test(beforeHead) && !/^ال/.test(beforeHead) && !PARTICLE.has(beforeHead)
+          ? key(`${beforeHead.replace(/^[بل]/, '')} ${head}`) : key(head);
+      } else if (/^و[يتنأ]/.test(t[i]) && boundSubj) {
+        relSubj = boundSubj; // القوة التي تؤثر ... وتؤدي: coordinated relative
+      }
+      if (relSubj) boundSubj = relSubj;
       const governedPrep = i + 1 < t.length && PREP.has(t[i + 1].replace(/^و/, ''));
       const governed = governedPrep ? chunks.find((c) => c.pos > i + 1) : undefined;
       // modal / complement subject: يمكن لNP أن V | أنها V | يمكن أن V (topic)
@@ -116,7 +149,7 @@ export function generateEquationCandidates(text: string, source: string, tier: P
       const lm = prev.match(/يمكن\s+لل?([\u0621-\u064a]+(?:\s+ال[\u0621-\u064a]+)?)\s+أن$/);
       if (lm) modalSubj = key(/^ال/.test(lm[1]) ? lm[1] : 'ال' + lm[1]);
       else if (/(أنها|أنه|أنهم)\s*$/.test(prev) || /يمكن\s+أن\s*$/.test(prev)) modalSubj = topic;
-      const subjBefore = modalSubj || before[before.length - 1]?.k || '';
+      const subjBefore = modalSubj || relSubj || before[before.length - 1]?.k || '';
       const objAfter = after.find((c) => c.k !== subjBefore)?.k || '';
 
       if (arEncliticObject(verb)) {
@@ -131,8 +164,9 @@ export function generateEquationCandidates(text: string, source: string, tier: P
         else if (!intransitive && objAfter) push(mkAtom(verb, [subjBefore, objAfter], sentence, source, tier, pol, verb));
         push(mkAtom(verb, [subjBefore], sentence, source, tier, pol, verb)); // intransitive rival
       }
-      // VSO rival: first NP after is subject
-      if (!modalSubj && after.length) {
+      // VSO rival: first NP after is subject (never when the
+      // subject is bound by a relative antecedent/modal)
+      if (!modalSubj && !relSubj && after.length) {
         const subj = after[0].k;
         const obj = after.find((c) => c.k !== subj && c.pos > after[0].end)?.k || '';
         if (!intransitive && obj && subj !== before[before.length - 1]?.k) push(mkAtom(verb, [subj, obj], sentence, source, tier, pol, verb));
