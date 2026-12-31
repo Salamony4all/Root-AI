@@ -20,6 +20,25 @@ const rootOf = (w: string) => { try { return extractRootFromBareStem(w, DEFAULT_
  *    fact and changes no atom.
  *  - hadhf (حذف): conjunct ellipsis كتب الطالب الدرس والمعلم الكتاب
  *    recovers the elided verb for the second conjunct.
+ * Soil self-typing: the document types its own unknown entities.
+ * Positive is_a/equals edges (and nominal-class predicate atoms,
+ * طائر[البومة]) form a type graph; an entity whose own type is
+ * UNKNOWN inherits the strong type of its class, transitively
+ * (الزمرد جوهرة، الجوهرة حجر => الزمرد CONCRETE), so a later
+ * ابتسم الزمرد is isti'ara and ابتسمت البومة (البومة طائر) stays
+ * literal. Only strong types propagate (seed fields, masdar EVENT,
+ * مفعال INSTRUMENT, nisba ABSTRACT); weak wazn leans (مفعل PLACE,
+ * فاعل AGENT) never type another entity. Conflicting class types
+ * inherit nothing (honest unresolved), negative is_a types nothing,
+ * a known-type subject never inherits (العلم نور stays isti'ara,
+ * not retyped CONCRETE). Inherited type is soil growth: it only
+ * steers figurative/literal typing, mints no fact, verified:false,
+ * tier of the weakest edge on the chain.
+ * Kinaya trait resolution: trait stays unresolved unless the soil
+ * itself states it — يعني/يدل/يرمز/is_a with the kinaya phrase as
+ * subject, or a nominal trait predicate over the phrase
+ * (كثير الرماد كرم). Resolved trait rides as args[2] with the soil
+ * claim in provenance; conflicting traits leave it unresolved.
  * Invariants: root/tier/verified:false never promoted by rhetoric.
  */
 export type SemType = 'ANIMATE' | 'ABSTRACT' | 'CONCRETE' | 'PLACE' | 'TIME' | 'EVENT' | 'INSTRUMENT' | 'AGENT' | 'PATIENT' | 'PROPERTY' | 'UNKNOWN';
@@ -52,6 +71,77 @@ export function semTypeOf(word: string): SemType {
   if (/ية$/.test(w)) return 'ABSTRACT'; // nisba-masdar صناعية/حرية shape
   return 'UNKNOWN';
 }
+/** Strong type: safe to propagate through the soil type graph.
+ *  Seed fields + derivational EVENT/INSTRUMENT + nisba ABSTRACT.
+ *  Weak wazn leans (مفعل PLACE, فاعل AGENT, مفعول PATIENT, فعيل
+ *  PROPERTY) describe the word itself, never type another entity. */
+export function strongTypeOf(word: string): SemType {
+  const w = head(word);
+  if (!w || w.length < 2) return 'UNKNOWN';
+  if (ANIMATE.has(w)) return 'ANIMATE';
+  if (TIME.has(w)) return 'TIME';
+  if (ABSTRACT.has(w)) return 'ABSTRACT';
+  if (PLACE.has(w)) return 'PLACE';
+  if (NATURE.has(w)) return 'CONCRETE';
+  const t = semTypeOf(word);
+  return t === 'EVENT' || t === 'INSTRUMENT' || t === 'ABSTRACT' ? t : 'UNKNOWN';
+}
+export interface SoilType { type: SemType; via: string[]; tier: SoilAtom['provenance']['tier'] }
+const TIER_RANK: Record<SoilAtom['provenance']['tier'], number> = { USER: 4, AXIOM: 3, STRUCTURED: 2, WEB_PROSE: 1 };
+const weakerTier = (a: SoilAtom['provenance']['tier'], b: SoilAtom['provenance']['tier']) => TIER_RANK[a] <= TIER_RANK[b] ? a : b;
+
+/** Document self-typing over its own soil atoms. Returns head ->
+ *  inherited type for entities whose own type is UNKNOWN. */
+export function documentTypes(atoms: SoilAtom[]): Map<string, SoilType> {
+  interface Edge { from: string; to: string; tier: SoilAtom['provenance']['tier'] }
+  const edges: Edge[] = [];
+  for (const a of atoms) {
+    if (a.polarity !== 'POSITIVE' || !a.args[0]) continue;
+    if ((a.predicate === 'is_a' || a.predicate === 'equals') && a.args[1]) {
+      edges.push({ from: head(a.args[0]), to: a.args[1], tier: a.provenance.tier });
+    } else if (a.args.length === 1 && strongTypeOf(a.predicate) !== 'UNKNOWN' && head(a.predicate) !== head(a.args[0])) {
+      edges.push({ from: head(a.args[0]), to: a.predicate, tier: a.provenance.tier }); // nominal class: طائر[البومة]
+    }
+  }
+  const known = new Map<string, SoilType>();
+  const conflicted = new Set<string>();
+  for (let round = 0; round < edges.length + 1; round++) {
+    let changed = false;
+    for (const e of edges) {
+      if (conflicted.has(e.from) || semTypeOf(e.from) !== 'UNKNOWN') continue;
+      const direct = strongTypeOf(e.to);
+      const inherited = direct !== 'UNKNOWN' ? { type: direct, via: [e.to], tier: e.tier }
+        : known.has(head(e.to)) ? { type: known.get(head(e.to))!.type, via: [e.to, ...known.get(head(e.to))!.via], tier: weakerTier(e.tier, known.get(head(e.to))!.tier) }
+        : null;
+      if (!inherited) continue;
+      const prev = known.get(e.from);
+      if (prev && prev.type !== inherited.type) { known.delete(e.from); conflicted.add(e.from); changed = true; }
+      else if (!prev) { known.set(e.from, inherited); changed = true; }
+    }
+    if (!changed) break;
+  }
+  return known;
+}
+/** Effective type: own algebra/seed type first, soil graph second. */
+export function effectiveTypeOf(word: string, types: Map<string, SoilType>): SemType {
+  const own = semTypeOf(word);
+  return own !== 'UNKNOWN' ? own : types.get(head(word))?.type ?? 'UNKNOWN';
+}
+
+/** Kinaya trait from soil only: يعني/يدل/يرمز/is_a over the phrase,
+ *  or a nominal trait predicate over it. Conflict => unresolved. */
+export function resolveKinayaTrait(phrase: string, atoms: SoilAtom[]): { trait: string; claim: string } | null {
+  const found = new Map<string, string>();
+  for (const a of atoms) {
+    if (a.polarity !== 'POSITIVE' || head(a.args[0] ?? '') !== head(phrase) || strip(a.args[0] ?? '') !== strip(phrase)) continue;
+    if (/^(يعني|يدل|يرمز|is_a|equals)$/.test(a.predicate) && a.args[1] && !kinayaPhrase(a.args[1])) found.set(head(a.args[1]), a.provenance.claim);
+    else if (a.args.length === 1 && /^[\u0621-\u064a]{3,}$/.test(a.predicate) && !isAnimateVerb(a.predicate) && !/^[يتنأ]/.test(a.predicate)) found.set(head(a.predicate), a.provenance.claim);
+  }
+  if (found.size !== 1) return null;
+  const [[trait, claim]] = [...found.entries()];
+  return { trait, claim };
+}
+
 /** Animate-required verb roots: speech, affect, cognition, sleep. */
 const ANIMATE_VERB_ROOTS = new Set(['ض-ح-ك', 'ب-ك-ي', 'ب-س-م', 'ن-ط-ق', 'ق-و-ل', 'ك-ل-م', 'غ-ن-ي', 'ر-ق-ص', 'ن-و-م', 'ي-ق-ظ', 'ح-ل-م', 'ف-ك-ر', 'ش-ع-ر', 'ب-ك-ى', 'ص-ر-خ', 'ه-م-س', 'غ-ض-ب', 'ف-ر-ح', 'ح-ز-ن', 'خ-و-ف', 'ح-ب-ب', 'ك-ر-ه', 'أ-م-ل', 'ي-ئ-س', 'ن-د-م', 'خ-ج-ل', 'ع-ج-ب', 'د-ه-ش', 'س-أ-ل', 'ج-و-ب', 'د-ع-و', 'ن-د-ي', 'و-ع-د', 'ك-ذ-ب', 'ص-د-ق']);
 const verbRootOf = (pred: string) => rootOf(head(pred).replace(/^[يتنأ](?=[\u0621-\u064a]{2,})/, ''));
@@ -88,19 +178,23 @@ export const hasKinaya = (claim: string) => {
   return t.some((_, i) => i + 1 < t.length && kinayaPhrase(`${t[i]}_${t[i + 1]}`));
 };
 
-function repairAtom(a: SoilAtom): SoilAtom | null {
+function repairAtom(a: SoilAtom, types: Map<string, SoilType>, soil: SoilAtom[]): SoilAtom | null {
   const { predicate, args } = a;
-  // kinaya: is_a/property whose object is a trait phrase -> kinaya, not literal
+  // kinaya: is_a/property whose object is a trait phrase -> kinaya, not literal;
+  // trait resolved only when the soil itself states it (args[2])
   if (args.length >= 2 && kinayaPhrase(args[1])) {
-    return { ...a, predicate: 'kinaya', args: [args[0], args[1]] };
+    const resolved = resolveKinayaTrait(args[1], soil);
+    return resolved
+      ? { ...a, predicate: 'kinaya', args: [args[0], args[1], resolved.trait], provenance: { ...a.provenance, claim: `${a.provenance.claim} | trait soil: ${resolved.claim}` } }
+      : { ...a, predicate: 'kinaya', args: [args[0], args[1]] };
   }
-  // isti'ara: animate-required verb, non-animate subject
-  if (args.length >= 1 && isAnimateVerb(predicate) && NON_ANIMATE.includes(semTypeOf(args[0]))) {
+  // isti'ara: animate-required verb, non-animate subject (own or soil type)
+  if (args.length >= 1 && isAnimateVerb(predicate) && NON_ANIMATE.includes(effectiveTypeOf(args[0], types))) {
     return { ...a, predicate: 'istiara', args: [args[0], predicate, ...args.slice(1)] };
   }
   // isti'ara / tashbih baligh: is_a across disjoint semantic types
   if (predicate === 'is_a' && args.length >= 2) {
-    const ta = semTypeOf(args[0]); const tb = semTypeOf(args[1]);
+    const ta = effectiveTypeOf(args[0], types); const tb = effectiveTypeOf(args[1], types);
     if (ta !== 'UNKNOWN' && tb !== 'UNKNOWN' && disjoint(ta, tb)) {
       return { ...a, predicate: 'istiara', root: 'ع-و-ر', args: [args[0], args[1]] };
     }
@@ -109,7 +203,7 @@ function repairAtom(a: SoilAtom): SoilAtom | null {
 }
 
 /** Minting: hadhf conjunct ellipsis, kinaya nominal, verb+PP glue repair. */
-function mintOntology(text: string, atoms: SoilAtom[]): SoilAtom[] {
+function mintOntology(text: string, atoms: SoilAtom[], types: Map<string, SoilType>): SoilAtom[] {
   const out: SoilAtom[] = [];
   const tier = atoms[0]?.provenance.tier ?? 'WEB_PROSE';
   const source = atoms[0]?.provenance.source ?? 'ontology';
@@ -133,14 +227,18 @@ function mintOntology(text: string, atoms: SoilAtom[]): SoilAtom[] {
     const ki = t.findIndex((_, i) => i + 1 < t.length && kinayaPhrase(`${t[i]}_${t[i + 1]}`));
     if (ki >= 1 && !atoms.some((a) => a.provenance.claim.trim() === s && a.predicate === 'kinaya')) {
       const subj = /^(هو|هي)$/.test(t[ki - 1]) ? t[ki - 1] : t.slice(0, ki).join('_');
-      out.push(mk('kinaya', [subj, `${t[ki]}_${t[ki + 1]}`], s, rootOf(head(t[ki])) || t[ki]));
+      const phrase = `${t[ki]}_${t[ki + 1]}`;
+      const resolved = resolveKinayaTrait(phrase, atoms);
+      const atom = mk('kinaya', resolved ? [subj, phrase, resolved.trait] : [subj, phrase], s, rootOf(head(t[ki])) || t[ki]);
+      if (resolved) atom.provenance.claim = `${s} | trait soil: ${resolved.claim}`;
+      out.push(atom);
       continue;
     }
     // verb + subject + PP glue: ابتسم الصباح للناس / ابتسم الطفل لأمه
     if (t.length === 3 && /^ال/.test(t[1]) && /^[لب]ال|^ل[\u0621-\u064a]/.test(t[2]) && !/^ال/.test(t[0])) {
       const already = atoms.some((a) => a.provenance.claim.trim() === s && a.args[0] === t[1]);
       if (!already) {
-        if (isAnimateVerb(t[0]) && NON_ANIMATE.includes(semTypeOf(t[1]))) out.push(mk('istiara', [t[1], t[0]], s, verbRootOf(t[0]) || t[0]));
+        if (isAnimateVerb(t[0]) && NON_ANIMATE.includes(effectiveTypeOf(t[1], types))) out.push(mk('istiara', [t[1], t[0]], s, verbRootOf(t[0]) || t[0]));
         else out.push(mk(t[0], [t[1]], s, rootOf(t[0]) || t[0]));
       }
     }
@@ -159,6 +257,7 @@ export function applyOntology(atoms: SoilAtom[], text = ''): SoilAtom[] {
     return true;
   });
   void claims;
-  const repaired = kept.map(repairAtom).filter((a): a is SoilAtom => !!a);
-  return text ? [...repaired, ...mintOntology(text, repaired)] : repaired;
+  const types = documentTypes(kept);
+  const repaired = kept.map((a) => repairAtom(a, types, kept)).filter((a): a is SoilAtom => !!a);
+  return text ? [...repaired, ...mintOntology(text, repaired, types)] : repaired;
 }
