@@ -5,6 +5,7 @@ import { resolveDiscourse, isEntityLike } from './discourseGraph';
 import { applySkeletonGrammar } from './skeletonGrammar';
 import { applyBalagha } from './balagha';
 import { applyOntology } from './ontology';
+import { applyGrammarEquations } from './grammarEquations';
 const STOP=new Set(['the','a','an','is','are','was','were','be','been','about','approximately','it','its','this','that','of','on','in','to','than','because','due']);
 export function normalizeSoilKey(s:string):string{return s.toLowerCase().replace(/[\u064b-\u0652\u0640]/g,'').replace(/[^a-z0-9\u0621-\u064a]+/g,'_').replace(/^_+|_+$/g,'').split('_').filter(w=>w&&!STOP.has(w)).join('_');}
 export function soilRootOf(term:string):string{const ar=term.match(/[\u0621-\u064a]+/)?.[0];if(ar){const r=extractRootFromBareStem(ar,DEFAULT_LEXICON);if(r&&!r.includes('NON'))return r;}const skel=normalizeSoilKey(term).replace(/_/g,'').replace(/[aeiou]/g,'');return skel.slice(0,3).split('').join('-')||normalizeSoilKey(term);}
@@ -1679,5 +1680,5 @@ export function parseDocumentClaims(text:string, source:string, tier:ProvenanceT
     }
   }
   const seen=new Set<string>();
-  return applyOntology(applyBalagha(applySkeletonGrammar(resolveDiscourse(out.filter(a=>a.predicate&&a.args.every(Boolean)))),text),text).filter(a=>{const k=`${a.predicate}|${a.args.join(',')}|${a.polarity}|${a.attr?.value??''}`; if(seen.has(k))return false; seen.add(k); return true;});
+  return applyGrammarEquations(applyOntology(applyBalagha(applySkeletonGrammar(resolveDiscourse(out.filter(a=>a.predicate&&a.args.every(Boolean)))),text),text),text).filter(a=>{const k=`${a.predicate}|${a.args.join(',')}|${a.polarity}|${a.attr?.value??''}`; if(seen.has(k))return false; seen.add(k); return true;});
 }
