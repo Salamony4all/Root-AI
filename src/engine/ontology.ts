@@ -178,6 +178,44 @@ export const hasKinaya = (claim: string) => {
   return t.some((_, i) => i + 1 < t.length && kinayaPhrase(`${t[i]}_${t[i + 1]}`));
 };
 
+/**
+ * Majaz mursal (المجاز المرسل): figurative by relation, not similarity
+ * (that is isti'ara). Relation algebra over the soil graph + finite
+ * anatomical/place classes:
+ *  part_for_whole   العيون تراقب / أرسلت العيون (part named, whole meant)
+ *  whole_for_part   أصابعهم في آذانهم (whole named, fingertip meant)
+ *  place_for_inhabitants اسأل القرية (place named, people meant)
+ *  cause_for_effect رعينا الغيث (rain named, vegetation meant)
+ * Soil-graph form: term part_of whole in soil + animate verb on term
+ * => majaz(part_for_whole, term, whole, verb), never literal fact.
+ * اعتبار ما كان/سيكون needs temporal type of object: unresolved here.
+ */
+const PART_NOUN = new Set(['عين', 'عيون', 'يد', 'أيدي', 'رأس', 'قلب', 'لسان', 'وجه', 'رقبة', 'صدر', 'أذن', 'آذان', 'إصبع', 'أصابع', 'كف', 'ذراع', 'عنق', 'جبين', 'ظهر', 'ساق', 'قدم']);
+const PLACE_INHABITED = new Set(['قرية', 'مدينة', 'بلدة', 'بلد', 'دار', 'وطن', 'أرض', 'مصر', 'بغداد', 'دمشق', 'القاهرة']);
+const CAUSE_NOUN = new Set(['غيث', 'مطر', 'سحاب', 'نار', 'شمس']);
+export type MajazRelation = 'part_for_whole' | 'whole_for_part' | 'place_for_inhabitants' | 'cause_for_effect';
+export function majazOf(claim: string): { relation: MajazRelation; term: string } | null {
+  const t = toks(claim);
+  // whole_for_part: part-noun + في + part-noun
+  const fi = t.indexOf('في');
+  if (fi >= 1 && t[fi + 1] && PART_NOUN.has(head(t[fi - 1])) && PART_NOUN.has(head(t[fi + 1])))
+    return { relation: 'whole_for_part', term: t[fi - 1] };
+  // place_for_inhabitants: animate verb + inhabited place (subject or object)
+  if (t.length >= 2 && isAnimateVerb(t[0]) && PLACE_INHABITED.has(head(t[1])))
+    return { relation: 'place_for_inhabitants', term: t[1] };
+  // part_for_whole: part noun subject of a verb (العيون تراقب) or
+  // definite part-noun object of a sending/placing verb (أرسلت العيون)
+  if (t.length >= 2 && PART_NOUN.has(head(t[0])) && /^[يتنأ][\u0621-\u064a]{2,}$/.test(t[1]))
+    return { relation: 'part_for_whole', term: t[0] };
+  if (t.length >= 2 && /^(أرسل|أرسلت|بعث|بعثت|وضع|وضعت|جعل|جعلت|يجعلون|ترسل|يبعث)$/.test(t[0]) && PART_NOUN.has(head(t[1])))
+    return { relation: 'part_for_whole', term: t[1] };
+  // cause_for_effect: grazing/eating verb + rain noun object
+  if (t.length >= 2 && /^(رعى|رعينا|رعت|أكل|أكلنا)$/.test(t[0]) && CAUSE_NOUN.has(head(t[1])))
+    return { relation: 'cause_for_effect', term: t[1] };
+  return null;
+}
+export const hasMajaz = (claim: string) => majazOf(claim) !== null;
+
 function repairAtom(a: SoilAtom, types: Map<string, SoilType>, soil: SoilAtom[]): SoilAtom | null {
   const { predicate, args } = a;
   // kinaya: is_a/property whose object is a trait phrase -> kinaya, not literal;
@@ -187,6 +225,21 @@ function repairAtom(a: SoilAtom, types: Map<string, SoilType>, soil: SoilAtom[])
     return resolved
       ? { ...a, predicate: 'kinaya', args: [args[0], args[1], resolved.trait], provenance: { ...a.provenance, claim: `${a.provenance.claim} | trait soil: ${resolved.claim}` } }
       : { ...a, predicate: 'kinaya', args: [args[0], args[1]] };
+  }
+  // majaz mursal: relation-figurative, typed before isti'ara so
+  // اسأل القرية is place_for_inhabitants, not similarity-figurative.
+  {
+    const mj = majazOf(a.provenance.claim);
+    if (mj && (args.some((x) => head(x) === head(mj.term)) || predicate === mj.term)) {
+      const verb = head(predicate) === head(mj.term) ? (toks(a.provenance.claim).find((w) => /^[يتنأ][\u0621-\u064a]{2,}$/.test(w)) ?? predicate) : predicate;
+      return { ...a, predicate: 'majaz', root: 'ج-و-ز', args: [mj.relation, mj.term, verb, ...args.filter((x) => head(x) !== head(mj.term) && head(x) !== head(verb))] };
+    }
+    // soil-graph: subject part_of whole in soil + animate verb
+    if (args.length >= 1 && isAnimateVerb(predicate)) {
+      const whole = soil.find((x) => x.predicate === 'part_of' && head(x.args[0] ?? '') === head(args[0]))?.args[1]
+        ?? soil.find((x) => x.predicate === 'contains' && head(x.args[1] ?? '') === head(args[0]))?.args[0];
+      if (whole) return { ...a, predicate: 'majaz', root: 'ج-و-ز', args: ['part_for_whole', args[0], whole, predicate, ...args.slice(1)] };
+    }
   }
   // isti'ara: animate-required verb, non-animate subject (own or soil type)
   if (args.length >= 1 && isAnimateVerb(predicate) && NON_ANIMATE.includes(effectiveTypeOf(args[0], types))) {
@@ -216,6 +269,12 @@ function mintOntology(text: string, atoms: SoilAtom[], types: Map<string, SoilTy
     const s = raw.replace(/[.!?؟]+$/, '').trim();
     if (!s) continue;
     const t = toks(s);
+    // majaz mursal mint when no repaired atom already carries it
+    const mj = majazOf(s);
+    if (mj && !atoms.some((a) => a.provenance.claim.trim().replace(/[.!?؟]+$/, '') === s && a.predicate === 'majaz')) {
+      out.push(mk('majaz', [mj.relation, mj.term, t[0]], s, 'ج-و-ز'));
+      continue;
+    }
     // hadhf: VERB NP NP وNP NP — elided verb recovered for 2nd conjunct
     if (t.length === 5 && /^و[\u0621-\u064a]{2,}$/.test(t[3]) && /^ال/.test(t[1]) && /^ال/.test(t[2]) && /^ال/.test(t[4])
       && !/^[يتنأ]/.test(t[0]) && t[0].length >= 3 && !/^ال/.test(t[0])) {

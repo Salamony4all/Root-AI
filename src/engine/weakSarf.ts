@@ -20,7 +20,7 @@ export function classifyRoot(root: string): WeakClass {
   if (w[0]) return c[0]==='و' ? 'mithal-wawi' : 'mithal-yai';
   if (w[1]) return c[1]==='و' ? 'ajwaf-wawi' : 'ajwaf-yai';
   if (w[2]) return c[2]==='و' ? 'naqis-wawi' : 'naqis-yai';
-  if (c.includes('أ')||c.includes('إ')||c.includes('ء')) return 'hamzated';
+  if (c.some(x=>'أإآؤئء'.includes(x))) return 'hamzated';
   if (c[1]===c[2]) return 'doubled';
   return 'sound';
 }
@@ -52,6 +52,17 @@ export function generateWeakParadigm(root: string, bab?: 'u'|'i'|'a'): WeakParad
     ap = `${c1}ا${c2}${c3}`;                    // واجد
     pp = `م${c1}${c2}و${c3}`;                   // موجود
     masdar = null;                              // وجود/وضع lexical classes vary
+  } else if (cls === 'doubled') {
+    // idgham: C2=C3 merge under shadda; unvoweled surface مد/يمد
+    past = `${c1}${c2}`; imperfect = `ي${c1}${c2}`; imperative = `${c1}${c2}`;
+    ap = `${c1}ا${c2}`; pp = `م${c1}${c2}و${c3}`; masdar = `${c1}${c2}`; // مدّ/يمدّ/مادّ/ممدود
+  } else if (cls === 'hamzated') {
+    // hamza seat by position; imperative hamza deletes in the closed
+    // exception class أكل/أخذ/أمر -> كل/خذ/مر, else اقرأ/اسأل shape
+    past = `${c1}${c2}${c3}`; imperfect = `ي${c1}${c2}${c3}`;
+    imperative = c1 === 'أ' && 'كلخذمر'.includes(c2 + c3) ? `${c2}${c3}` : `ا${c1}${c2}${c3}`.replace('اأ', 'ا');
+    ap = `${c1}ا${c2}${c3}`; pp = `م${c1}${c2}و${c3}`; // آكل shape unvoweled اكل, مأكول
+    if (c1 === 'أ') { ap = `آ${c2}${c3}`; }
   } else {
     past = `${c1}${c2}${c3}`; imperfect = `ي${c1}${c2}${c3}`; imperative = `ا${c1}${c2}${c3}`;
     ap = `${c1}ا${c2}${c3}`; pp = `م${c1}${c2}و${c3}`;
@@ -81,8 +92,21 @@ export function analyzeWeakSurface(word: string): WeakAnalysis[] {
     if (s.length===3 && (s[2]==='و'||s[2]==='ي')) add(`${s[0]}-${s[1]}-${s[2]}`,'imperfect');
     if (s.length===3 && s[2]==='ى') { add(`${s[0]}-${s[1]}-ي`,'imperfect'); add(`${s[0]}-${s[1]}-و`,'imperfect'); }
     // imperfect mithal: يجد يضع يصل يقف (2-letter stem, C1 deleted)
-    if (s.length===2) add(`و-${s[0]}-${s[1]}`,'imperfect');
+    // imperfect doubled: يمد يشد يحب (2-letter stem, C2=C3 idgham) — both licensed
+    if (s.length===2) { add(`و-${s[0]}-${s[1]}`,'imperfect'); add(`${s[0]}-${s[1]}-${s[1]}`,'imperfect'); }
+    // imperfect hamzated: يأكل يسأل يقرأ يؤمن (hamza seat retained in stem)
+    if (s.length===3 && [...s].some(x=>'أإآؤئء'.includes(x))) add(`${s[0]}-${s[1]}-${s[2]}`,'imperfect');
   }
+  // past hamzated أكل سأل قرأ ; past doubled مد شد (CC idgham shape)
+  if (w.length===3 && [...w].some(x=>'أإآؤئء'.includes(x)) && !PERSON.has(w[0])) add(`${w[0]}-${w[1]}-${w[2]}`,'past');
+  if (w.length===2) add(`${w[0]}-${w[1]}-${w[1]}`,'past');
+  // doubled participles: مادّ (فاعل idgham) / ممدود (مفعول retained)
+  if (w.length===3 && w[1]==='ا') add(`${w[0]}-${w[2]}-${w[2]}`,'participle');
+  if (w.length===5 && w[0]==='م' && w[3]==='و' && w[1]!==w[4]) add(`${w[1]}-${w[2]}-${w[4]}`,'participle');
+  // hamzated imperative exception class: كل خذ مر (hamza deleted)
+  if (w==='كل') add('أ-ك-ل','imperative');
+  if (w==='خذ') add('أ-خ-ذ','imperative');
+  if (w==='مر') add('أ-م-ر','imperative');
   // past ajwaf قال باع ; past naqis دعا رمى خشي
   if (w.length===3 && w[1]==='ا') { add(`${w[0]}-و-${w[2]}`,'past'); add(`${w[0]}-ي-${w[2]}`,'past'); }
   if (w.length===3 && w[2]==='ا') add(`${w[0]}-${w[1]}-و`,'past');
@@ -141,6 +165,23 @@ export function generateDerivedWeakParadigm(root:string, form:number): DerivedWe
     else if(form===8){past=`ات${c2}${c3}`;imperfect=`يت${c2}${c3}`;masdar=`ات${c2}ا${c3}`;}
     else if(form===10){past=`است${c1}${c2}${c3}`;imperfect=`يست${c1}${c2}${c3}`;masdar=`استي${c2}ا${c3}`;}
     else return null;
+  } else if(cls==='doubled'){
+    // idgham retained in IV/VII/VIII/X: أمدّ/انشدّ/امتدّ/استمدّ
+    if(form===2){past=`${c1}${c2}ّ${c3}`;imperfect=`ي${c1}${c2}ّ${c3}`;masdar=`ت${c1}${c2}ي${c3}`;}
+    else if(form===4){past=`أ${c1}${c2}`;imperfect=`ي${c1}${c2}`;masdar=`إ${c1}${c2}ا${c3}`;ap=`م${c1}${c2}`;}
+    else if(form===5){past=`ت${c1}${c2}ّ${c3}`;imperfect=`يت${c1}${c2}ّ${c3}`;}
+    else if(form===7){past=`ان${c1}${c2}`;imperfect=`ين${c1}${c2}`;masdar=`ان${c1}${c2}ا${c3}`;}
+    else if(form===8){past=`ا${c1}ت${c2}`;imperfect=`ي${c1}ت${c2}`;masdar=`ا${c1}ت${c2}ا${c3}`;}
+    else if(form===10){past=`است${c1}${c2}`;imperfect=`يست${c1}${c2}`;masdar=`است${c1}${c2}ا${c3}`;ap=`مست${c1}${c2}`;}
+    else return null;
+  } else if(cls==='hamzated'){
+    // IV hamza+hamza -> madda آمن/يؤمن/إيمان; VIII/X hamza retained اتخذ shape is assimilation, استأذن retained
+    if(form===2){past=`${c1}${c2}ّ${c3}`;imperfect=`ي${c1}${c2}ّ${c3}`;masdar=`ت${c1}${c2}ي${c3}`;}
+    else if(form===4&&c1==='أ'){past=`آ${c2}${c3}`;imperfect=`يؤ${c2}${c3}`;masdar=`إي${c2}ا${c3}`;ap=`مؤ${c2}${c3}`;}
+    else if(form===4){past=`أ${c1}${c2}${c3}`;imperfect=`ي${c1}${c2}${c3}`;masdar=`إ${c1}${c2}ا${c3}`;}
+    else if(form===8&&c1==='أ'){past=`ات${c2}${c3}`;imperfect=`يت${c2}${c3}`;masdar=`ات${c2}ا${c3}`;}
+    else if(form===10){past=`است${c1}${c2}${c3}`;imperfect=`يست${c1}${c2}${c3}`;masdar=`است${c1}${c2}ا${c3}`;}
+    else return null;
   } else return null;
   return {root,cls,form,past,imperfect,masdar,activeParticiple:ap};
 }
@@ -187,5 +228,21 @@ export function analyzeDerivedWeakSurface(word:string): WeakAnalysis[] {
   if(m=w.match(/^استي(.)ا(.)$/)) add(`و-${m[1]}-${m[2]}`);
   if(m=w.match(/^استو(..)$/)) add(`و-${m[1][0]}-${m[1][1]}`);
   if(m=w.match(/^[يتنأ]ستو(..)$/)) add(`و-${m[1][0]}-${m[1][1]}`);
+  // doubled derived: أمدّ يمدّ إمداد امتدّ يمتدّ استمدّ يستمدّ انشدّ (CC idgham stem)
+  if(m=w.match(/^أ(..)$/)) add(`${m[1][0]}-${m[1][1]}-${m[1][1]}`);
+  if(m=w.match(/^إ(.)(.)ا(.)$/)) { if(m[2]===m[3]) add(`${m[1]}-${m[2]}-${m[3]}`); }
+  if(m=w.match(/^ا(.)ت(.)$/)) add(`${m[1]}-${m[2]}-${m[2]}`);
+  if(m=w.match(/^[يتنأ](.)ت(.)$/)) add(`${m[1]}-${m[2]}-${m[2]}`);
+  if(m=w.match(/^است(..)$/)) add(`${m[1][0]}-${m[1][1]}-${m[1][1]}`);
+  if(m=w.match(/^[يتنأ]ست(..)$/)) add(`${m[1][0]}-${m[1][1]}-${m[1][1]}`);
+  if(m=w.match(/^ان(..)$/)) add(`${m[1][0]}-${m[1][1]}-${m[1][1]}`);
+  if(m=w.match(/^است(.)(.)ا(.)$/)) { if(m[2]===m[3]) add(`${m[1]}-${m[2]}-${m[3]}`); }
+  // hamzated derived: آمن يؤمن إيمان مؤمن استأذن يستأذن
+  if(m=w.match(/^آ(..)$/)) add(`أ-${m[1][0]}-${m[1][1]}`);
+  if(m=w.match(/^[يتنأ]ؤ(..)$/)) add(`أ-${m[1][0]}-${m[1][1]}`);
+  if(m=w.match(/^مؤ(..)$/)) add(`أ-${m[1][0]}-${m[1][1]}`);
+  if(m=w.match(/^إي(.)ا(.)$/)) add(`أ-${m[1]}-${m[2]}`);
+  if(m=w.match(/^است([أإآؤئء]..)$/)) add(`${m[1][0]}-${m[1][1]}-${m[1][2]}`);
+  if(m=w.match(/^[يتنأ]ست([أإآؤئء]..)$/)) add(`${m[1][0]}-${m[1][1]}-${m[1][2]}`);
   return out;
 }

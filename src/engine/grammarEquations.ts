@@ -1,7 +1,7 @@
 import type { SoilAtom } from './soilIr';
 import { extractRootFromBareStem } from './unzipper';
 import { DEFAULT_LEXICON } from './lexicon';
-const rootOf = (w: string) => { try { return extractRootFromBareStem(w.replace(/^ال/, ''), DEFAULT_LEXICON); } catch { return ''; } };
+const rootOf = (w: string) => { const bare = w.replace(/^ال/, ''); try { const r = extractRootFromBareStem(bare, DEFAULT_LEXICON); if (r && !r.includes('NON') && r.split('-').length >= 3) return r; } catch { /* fall through */ } return /^[\u0621-\u064a]{2}$/.test(bare) ? `${bare[0]}-${bare[1]}-${bare[1]}` : bare; };
 
 /**
  * Grammar equations layer (nahw as code), filling the highest-
@@ -110,14 +110,38 @@ function mintEquations(text: string, atoms: SoilAtom[]): SoilAtom[] {
         }
       }
     }
-    // NA-11 الشرط: إن/إذا/من/ما/مهما/متى/أينما/حيثما COND RESULT
-    if (/^(إن|إذا|من|مهما|متى|أينما|حيثما)$/.test(t[0]) && t.length >= 3 && !(t[0] === 'إن' && DEF(t[1]))) {
-      // result = last verb clause; cond = between particle and result verb
-      let ri = -1;
-      for (let i = t.length - 1; i >= 2; i--) if (VERB(t[i]) || /^ف[يتنأ][ء-ي]{2,}$/.test(t[i])) { ri = i; break; }
-      if (ri >= 2 && t.slice(1, ri).some((w) => VERB(w) || PAST(w))) {
-        const cond = core(t.slice(1, ri)); const res = core(t.slice(ri).map((w, i) => i === 0 ? w.replace(/^ف/, '') : w));
-        if (cond && res && cond !== res) { out.push(mint(atoms, 'implies', [cond, res], s, 'ش-ر-ط')); continue; }
+    // NA-11 الشرط completion: إن/إذا/من/ما/مهما/متى/أينما/حيثما/كيفما
+    // COND RESULT; كلما correlation (both clauses fact-shaped, implies);
+    // لو counterfactual RESULT marked ل/ف; أي NP COND RESULT;
+    // ف-result split (فإن/فهو/فقد/فسوف/فلن + nominal result).
+    // Guards: من/ما conditional only before a verb (من الغلاف PP, ما
+    // negation/qasr are not conditional); إن + definite NP is inna.
+    {
+      const COND = /^(إن|إذا|من|ما|مهما|متى|أينما|حيثما|كيفما|كلما|لو)$/;
+      const isCond = COND.test(t[0]) && t.length >= 3 && !(t[0] === 'إن' && DEF(t[1]))
+        && !(/^(من|ما)$/.test(t[0]) && !(VERB(t[1]) || (PAST(t[1]) && t[2] && (VERB(t[2]) || PAST(t[2])))));
+      const ayy = t[0] === 'أي' && t.length >= 4 && t[1] && !DEF(t[1]);
+      if (isCond || ayy) {
+        const start = ayy ? 2 : 1; // أي كتاب تقرأ تستفد: NP is cond argument
+        const body = t.slice(start);
+        // ف-result: first ف-clause head after a cond verb
+        let ri = -1;
+        for (let i = 1; i < body.length; i++) {
+          if (/^ف(إن|أن|هو|هي|قد|سوف|لن|لا|ما|لقد)$/.test(body[i]) || /^ف[يتنأ][ء-ي]{2,}$/.test(body[i]) || /^فس[يتنأ][ء-ي]{2,}$/.test(body[i]) || /^فال[ء-ي]{2,}$/.test(body[i])
+            || (t[0] === 'لو' && /^ل[ء-ي]{3,}$/.test(body[i]))) { ri = i; break; }
+        }
+        if (ri < 0) { // bare result = last verb clause (من يجتهد ينجح, كلما زاد العلم زاد التواضع)
+          for (let i = body.length - 1; i >= 1; i--) if (VERB(body[i]) || (PAST(body[i]) && body[i + 1] && DEF(body[i + 1]))) { ri = i; break; }
+        }
+        if (ri >= 1 && body.slice(0, ri).some((w) => VERB(w) || PAST(w))) {
+          const condToks = ayy ? [t[1], ...body.slice(0, ri)] : body.slice(0, ri);
+          const resToks = body.slice(ri).map((w, i) => i === 0 ? w.replace(/^ف(?=ال)/, '').replace(/^[فل](?=[يتنأء-ي]{2,})/, '').replace(/^(إن|أن)$/, '') : w).filter(Boolean);
+          const cond = core(condToks); const res = core(resToks);
+          if (cond && res && cond !== res) {
+            out.push(mint(atoms, 'implies', [t[0] === 'لو' ? `لو_${cond}` : cond, res], s, 'ش-ر-ط'));
+            continue;
+          }
+        }
       }
     }
     // NA-11 لولا X لY: implies(not X, Y)
@@ -199,6 +223,15 @@ function mintEquations(text: string, atoms: SoilAtom[]): SoilAtom[] {
         out.push(mint(atoms, 'manner', [`${t[0]}_${subj}`, `${prev.replace(/ا$/, '')}_${last}`], s, rootOf(prev))); continue;
       }
     }
+    // SA-12 doubled/hamzated past VSO: مد الطالب يده / شد الحبل / أكل الطالب الطعام
+    // CC idgham verb is not an NP head; skeleton glues verb_subject.
+    if (t.length >= 3 && (/^[\u0621-\u064a]{2}$/.test(t[0]) || /^[أإ][\u0621-\u064a]{2}$/.test(t[0]))
+      && !/^(يد|عين|رأس|قلب|لسان|وجه|أذن|قدم|ساق|ذراع|كف|صدر|ظهر|عنق|باب|دار|نور|ماء|هواء)$/.test(t[0])
+      && DEF(t[1]) && t[2] && !/^(في|على|من|إلى|عن)$/.test(t[2])) {
+      const subj = DEF(t[2]) && t[3] && !VERB(t[3]) ? key(t.slice(1, 3)) : t[1];
+      const objToks = t.slice(subj.includes('_') ? 3 : 2);
+      if (objToks.length) { out.push(mint(atoms, t[0], [subj, key(objToks.slice(0, 2))], s, rootOf(t[0]))); continue; }
+    }
     // SVO hal: NP V Adj-ا (الجيش عاد منتصرا) / cognate
     if (DEF(t[0]) && t.length === 3 && (VERB(t[1]) || PAST(t[1])) && !KANA.test(t[1]) && ACC_ADJ(t[2])) {
       out.push(mint(atoms, t[1], [t[0]], s, rootOf(t[1].replace(/^[يتنأ]/, ''))));
@@ -233,6 +266,9 @@ export function applyGrammarEquations(atoms: SoilAtom[], text = ''): SoilAtom[] 
   const mintedClaims = new Set(minted.map((m) => normClaim(m.provenance.claim)));
   const kept = repaired.filter((a) => {
     if (!mintedClaims.has(normClaim(a.provenance.claim))) return true;
+    // كلما correlation: both clauses are fact-shaped, implies rides
+    // beside them, never supersedes the subject atoms.
+    if (/^كلما\s/.test(normClaim(a.provenance.claim)) && !ACC_ADJ(a.predicate)) return true;
     const predRoot = rootOf(a.predicate.replace(/ا$/, ''));
     const mintedArgs = minted.filter((m) => normClaim(m.provenance.claim) === normClaim(a.provenance.claim)).flatMap((m) => m.args);
     const nonFact = minted.some((m) => normClaim(m.provenance.claim) === normClaim(a.provenance.claim)

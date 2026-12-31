@@ -1,7 +1,7 @@
 import type { SoilAtom } from './soilIr';
 import { extractRootFromBareStem } from './unzipper';
 import { DEFAULT_LEXICON } from './lexicon';
-import { hasIstiaara, hasKinaya, sajPairs } from './ontology';
+import { hasIstiaara, hasKinaya, hasMajaz, sajPairs } from './ontology';
 const rootOf = (w: string) => { try { return extractRootFromBareStem(w, DEFAULT_LEXICON); } catch { return ''; } };
 
 /**
@@ -24,7 +24,7 @@ export interface RhetoricVector {
   tashbih: boolean; qasr: boolean; tawkeed: boolean; taqdim: boolean;
   hadhf: boolean; istifham: boolean; tibaq: boolean; jinas: boolean;
   iltifat: boolean; fasaha: number; ijaz: number;
-  istiaara: boolean; kinaya: boolean; saj: boolean;
+  istiaara: boolean; kinaya: boolean; saj: boolean; majaz: boolean;
 }
 const strip = (s: string) => s.replace(/[\u064b-\u0652\u0640]/g, '');
 const toks = (s: string) => strip(s).replace(/[.,;:!?؟،؛()«»"]/g, ' ').split(/\s+/).filter(Boolean);
@@ -50,7 +50,7 @@ export function rhetoricVector(claim: string): RhetoricVector {
     iltifat: persons.size > 1,
     fasaha: fasahaOf(claim),
     ijaz: t.length ? Math.min(1, 6 / t.length) : 0,
-    istiaara: hasIstiaara(claim), kinaya: hasKinaya(claim), saj: sajPairs(claim) > 0,
+    istiaara: hasIstiaara(claim), kinaya: hasKinaya(claim), saj: sajPairs(claim) > 0, majaz: hasMajaz(claim),
   };
 }
 /** Fasaha floor: تعقيد (long idafa glue), تنافر (adjacent same-root
