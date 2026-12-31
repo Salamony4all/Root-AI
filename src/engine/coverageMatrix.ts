@@ -40,11 +40,11 @@ export const ARABIC_RULES: ArabicRule[] = [
   R('SA-08','sarf','اسم التفضيل','أفعل elative + من comparative','covered','arabicAlgebraCoverage; proofCompose comparative',2),
   R('SA-09','sarf','الرباعي','quad root C1C2C3C4 patterns','covered','arabicAlgebraCoverage quad',1),
   R('SA-10','sarf','الأفعال الخمسة/الأسماء الخمسة','يفعلان/يفعلون…, أبو/أخو/ذو… case by letter','covered','arabicAlgebraCoverage five verbs/nouns',2),
-  R('SA-11','sarf','المعتل: أجوف/ناقص/مثال','weak radical و/ي by attestation','partial','weak selection by corpus; both-attested defaults weak',3),
+  R('SA-11','sarf','المعتل: أجوف/ناقص/مثال','mithal/ajwaf/naqis/lafif paradigm equations, generation+inverse, ambiguity returned','covered','weakSarf paradigms; يقول/يبيع/يجد/يدعو root repair in soilRootOf; قال both-attested ambiguity named',3),
   R('SA-12','sarf','المهموز والمضعف','hamzated/doubled conjugation paradigms','partial','candidate generation shapes',2),
   R('SA-13','sarf','التصغير','فعيل diminutive','missing','no equation',1),
   R('SA-14','sarf','اسم المرة/الهيئة','فعلة/فعلة للمرة والهيئة','missing','no equation',1),
-  R('SA-15','sarf','الإعلال والإبدال','weak-letter substitution laws قال/باع/رمى','partial','emergent in candidates, not equation system',2),
+  R('SA-15','sarf','الإعلال والإبدال','i lal laws: weak->alif/hamza, deletion jussive/imperative, Form VIII assimilation يتصل/ينتشر','partial','weakSarf Form I + VIII equations; derived-form weak paradigms (أقام/استقال) not yet',2),
   // ---- nahw / grammar ----
   R('NA-01','nahw','الجملة الفعلية VSO/SVO','V S O / S V O, case Nom/Acc propagation','covered','verifier+phraseParser; composite sealed 60-67%',3),
   R('NA-02','nahw','الجملة الاسمية','topic + predicate Nom, copula هو','covered','phraseParser; definition shapes',3),

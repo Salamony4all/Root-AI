@@ -6,9 +6,11 @@ import { applySkeletonGrammar } from './skeletonGrammar';
 import { applyBalagha } from './balagha';
 import { applyOntology } from './ontology';
 import { applyGrammarEquations } from './grammarEquations';
+import { analyzeWeakSurface } from './weakSarf';
 const STOP=new Set(['the','a','an','is','are','was','were','be','been','about','approximately','it','its','this','that','of','on','in','to','than','because','due']);
 export function normalizeSoilKey(s:string):string{return s.toLowerCase().replace(/[\u064b-\u0652\u0640]/g,'').replace(/[^a-z0-9\u0621-\u064a]+/g,'_').replace(/^_+|_+$/g,'').split('_').filter(w=>w&&!STOP.has(w)).join('_');}
-export function soilRootOf(term:string):string{const ar=term.match(/[\u0621-\u064a]+/)?.[0];if(ar){const r=extractRootFromBareStem(ar,DEFAULT_LEXICON);if(r&&!r.includes('NON'))return r;}const skel=normalizeSoilKey(term).replace(/_/g,'').replace(/[aeiou]/g,'');return skel.slice(0,3).split('').join('-')||normalizeSoilKey(term);}
+const SEED_ROOTS=new Set(DEFAULT_LEXICON.roots.map(r=>r.root));
+export function soilRootOf(term:string):string{const ar=term.match(/[\u0621-\u064a]+/)?.[0];if(ar){const weak=[...new Set(analyzeWeakSurface(ar).map(a=>a.root))].filter(r=>SEED_ROOTS.has(r));if(weak.length===1)return weak[0];const r=extractRootFromBareStem(ar,DEFAULT_LEXICON);if(r&&!r.includes('NON'))return r;if(weak.length>1)return weak[0];}const skel=normalizeSoilKey(term).replace(/_/g,'').replace(/[aeiou]/g,'');return skel.slice(0,3).split('').join('-')||normalizeSoilKey(term);}
 /**
  * Compositional clause parser (whole-document absorption).
  * Finite closed-class grammar (auxiliaries, negation, conditionals,
