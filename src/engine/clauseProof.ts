@@ -21,6 +21,7 @@ import {
 import { unzipWord } from './unzipper';
 import { getOrBuildLexiconIndex } from './lexiconIndex';
 import { correctReadingWithPack } from './soilOnDemand';
+import type { CandidateTuple } from './unzipper';
 
 export type ClauseBoundary =
   | 'START'
@@ -55,6 +56,12 @@ export interface ClauseVerdict extends ClauseSegment {
    * holds only the first, shown braced); 0 otherwise. A tie is
    * never silently collapsed to its first reading. */
   tiedReadings: number;
+  /** Winner parse candidates when DISAMBIGUATED (root×wazn algebra
+   * reading); null on TIE/HALT — a tie never mints an atom. */
+  winner: {
+    verb: CandidateTuple; subject: CandidateTuple; object: CandidateTuple;
+    clauseType: string; order: string; polarity: string;
+  } | null;
 }
 
 export type ClauseCompositionStatus =
@@ -404,7 +411,7 @@ export function composeClauseProof(
       return {
         ...seg, status: 'HALT' as const, haltCategory: 'DUPLICATED_PP',
         reading: null, growth: seg.text, unresolved: [seg.text], latencyMs: 0,
-        soilCorrections: [], tiedReadings: 0,
+        soilCorrections: [], tiedReadings: 0, winner: null,
       };
     }
     const cached = beamCache.get(seg.text);
@@ -449,6 +456,11 @@ export function composeClauseProof(
       latencyMs: cached ? 0 : r.latencyMs,
       soilCorrections,
       tiedReadings: r.status === 'AMBIGUOUS_TIE' ? r.tiedReadings.length : 0,
+      winner: r.status === 'DISAMBIGUATED' && r.winnerVerification?.winner
+        ? { verb: r.winnerVerification.winner.verb, subject: r.winnerVerification.winner.subject,
+            object: r.winnerVerification.winner.object, clauseType: r.winnerVerification.winner.clauseType,
+            order: r.winnerVerification.winner.order, polarity: r.winnerVerification.winner.polarity }
+        : null,
     };
   });
 

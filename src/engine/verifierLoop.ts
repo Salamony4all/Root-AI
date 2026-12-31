@@ -4,6 +4,7 @@ import { generateRootFamily, parseRootSeed, type RootFamilyEntry } from './rootF
 import { growOpenWorldAnswer, type GroundedGrowth, type SoilFetcher } from './groundedGrowth';
 import { compileSoilClaims, parseSoilGoal, solveSoilGoal, type SoilAtom, type SoilSolveResult } from './soilIr';
 import { parseDocumentClaims } from './clauseParser';
+import { atomsFromClauseProof } from './beamAtoms';
 import { compressSchema, instantiateSchema, planToGoal, reviseBeliefs, type RevisionReport, type Schema, type Transition } from './awzanAlgebra';
 
 /**
@@ -65,8 +66,9 @@ export async function buildVerifierPacket(
   const partialProof = isArabicSentence ? composeClauseProof(seed, corpus) : null;
   const soil = soilFetcher ? await growOpenWorldAnswer(seed, soilFetcher) : null;
   const documentAtoms = isDocument ? parseDocumentClaims(seed, 'pasted document', 'STRUCTURED') : [];
+  const beamAtoms = partialProof ? atomsFromClauseProof(partialProof, 'beam reading', 'STRUCTURED') : [];
   const soilAtoms = documentAtoms.length ? documentAtoms : soil?.claims.length
-    ? compileSoilClaims(soil.claims, soil.sources[0] ?? 'web soil', 'WEB_PROSE', corpus) : [];
+    ? compileSoilClaims(soil.claims, soil.sources[0] ?? 'web soil', 'WEB_PROSE', corpus) : beamAtoms;
   const goal = parseSoilGoal(seed);
   const reasoning = goal && priorSoilAtoms.length ? solveSoilGoal(goal, priorSoilAtoms) : null;
   // Live wiring: revision of prior beliefs by new soil, planning to the
