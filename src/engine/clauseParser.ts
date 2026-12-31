@@ -127,6 +127,7 @@ function arPurposeStem(t:string):string|null{
   if(/^لل[\u0621-\u064a]{3,}$/.test(t)){const stem=t.slice(2);return AR_MASDAR.test(stem)?stem:null;}
   if(!/^ل[\u0621-\u064a]{3,}$/.test(t)||/^لل/.test(t)) return null;
   const stem=t.slice(1);
+  if(/^(هذا|هذه|ذلك|تلك|هؤلاء)$/.test(stem)) return null; // لهذا demonstrative adjunct
   if(AR_MASDAR.test(stem)) return stem;
   if(/^[يتنأ][\u0621-\u064a]{2,}$/.test(stem)) return stem;
   if(AR_QUANT.has(stem)||/^(مئات|آلاف|سنين|أيام|أعوام)$/.test(stem)) return null;
@@ -167,7 +168,7 @@ function arNPAt(toks:string[],i:number,mode:'subject'|'object'='object'):ArNP|nu
       parts.push(t);j++;continue;
     }
     // indefinite idafa chain: انبعاث ثاني أكسيد الكربون
-    if(!/^ال/.test(parts[0])&&!parts.some(x=>/^ال/.test(x))&&!AR_QUANT.has(parts[0])&&!/^و/.test(t)&&!(/^[يتن][\u0621-\u064a]{2,}$/.test(t)&&!/^ت[\u0621-\u064a]{2}ي[\u0621-\u064a]$/.test(t))&&!(parts.length===1&&!/ة$/.test(parts[0])&&/^أ[\u0621-\u064a]{3,}$/.test(t))&&!/^[بل][\u0621-\u064a]{3,}$/.test(t)&&!/^[بل]ال/.test(t)&&!/^(ذلك|هذا|هذه|تلك)$/.test(t)&&!/^(تقريبا|أيضا|عادة|غالبا|دائما|أحيانا|هو|هي|هما|أن|إن|الذي|التي|ما|لا|أو|مثل|مما|حيث|وذلك|ذلك|مستعينة|مستعينا|كانت|كان|يعرف|تعرف|مكونة|مكون|محاطة|محاط|تنوعا|انتشارا|المشتقة|المشتق)$/.test(t)&&!AR_PREP.has(t)&&parts.length<3&&(!toks[j+1]||/^ال/.test(toks[j+1])||/^(هو|هي)$/.test(toks[j+1])||/^[\u0621-\u064a]{3,}$/.test(toks[j+1]))){parts.push(t);j++;continue;}
+    if(!/^ال/.test(parts[0])&&!parts.some(x=>/^ال/.test(x))&&!AR_QUANT.has(parts[0])&&!/^و/.test(t)&&!(/^[يتن][\u0621-\u064a]{2,}$/.test(t)&&!/^ت[\u0621-\u064a]{2}ي[\u0621-\u064a]$/.test(t))&&!(parts.length===1&&!/ة$/.test(parts[0])&&/^أ[\u0621-\u064a]{3,}$/.test(t))&&!/^[بل][\u0621-\u064a]{3,}$/.test(t)&&!/^[بل]ال/.test(t)&&!/^(ذلك|هذا|هذه|تلك)$/.test(t)&&!/^(تقريبا|أيضا|عادة|غالبا|دائما|أحيانا|هو|هي|هما|أن|إن|الذي|التي|ما|لا|أو|مثل|مما|حيث|وذلك|ذلك|مستعينة|مستعينا|كانت|كان|يعرف|تعرف|مكونة|مكون|محاطة|محاط|تنوعا|انتشارا|المشتقة|المشتق|كله|كلها|جميعها|جميعا|بعضها|هذا|هذه)$/.test(t)&&!AR_PREP.has(t)&&parts.length<3&&(!toks[j+1]||/^ال/.test(toks[j+1])||/^(هو|هي)$/.test(toks[j+1])||/^[\u0621-\u064a]{3,}$/.test(toks[j+1]))){parts.push(t);j++;continue;}
     if(mode==='object'&&!/^ال/.test(parts[0])&&!/^(مكونة|مكون|محاطة|محاط|مستعينة)$/.test(t)&&(/ة$/.test(parts[0])||/ات$/.test(parts[0])||/^(وهي|وهو|التي|الذي)$/.test(toks[j+1]??''))&&/ة$/.test(t)&&(!/^[بلو]/.test(t)||/ية$/.test(t))&&!AR_PREP.has(t)){parts.push(t);j++;continue;}
     if(parts.length===2&&AR_QUANT.has(parts[0])&&/ية$/.test(t)){parts.push(t);j++;continue;}
     if(parts.length>=1&&/(ي|ية)$/.test(t)&&!/^ال/.test(parts[0])&&AR_PREP.has(toks[j+1]??'')){parts.push(t);j++;continue;}
@@ -191,10 +192,11 @@ function arObjects(toks:string[],i:number):string[]{
   }
   if(/^ب[\u0621-\u064a]{3,}$/.test(toks[j]??'')&&AR_MASDAR.test(toks[j].slice(1))&&!toks[j+1]) return [];
   if(/^(هذا|هذه|ذلك|تلك|إلا)$/.test(toks[j]??'')) j++;
+  if(/^ل(هذا|هذه|ذلك|تلك)$/.test(toks[j]??'')) return arObjects(toks,j+2); // لهذا النوع adjunct, never predicate/object
   if(toks[j]==='ما'&&/^(يقارب|يزيد|يناهز)$/.test(toks[j+1]??'')){j+=2;if(/^\d/.test(toks[j]??''))j+=2;}
   if(/^(نحو|حوالي|قرابة)$/.test(toks[j]??'')&&/^\d/.test(toks[j+1]??'')) j+=3;
   if(AR_PREP.has(toks[j]??'')&&/^(بعضها|بعضه|بعضهم|نفسها|نفسه|ذاتها|ذاته)$/.test(toks[j+1]??'')) return [];
-  if(/^(بعضها|بعضه|بعضهم)$/.test(toks[j]??'')) return arObjects(toks,j+3);
+  if(/^(بعضها|بعضه|بعضهم|كله|كلها|كلهم|جميعها|جميعه|جميعهم|جميعا)$/.test(toks[j]??'')) return arObjects(toks,j+1); // quantifier-enclitic boundary: يدخل الضوء كله إلى... / يدخل كله في...
   if(toks[j]==='بعد'&&/^(ذلك|هذا)$/.test(toks[j+1]??'')) return arObjects(toks,j+2);
   if(toks[j]==='من'&&toks[j+1]==='أجل') return arObjects(toks,j+2);
   if(toks[j]==='وفق'){const ii=toks.findIndex((t,idx)=>idx>j&&t==='إلى');if(ii>0)j=ii;}
@@ -213,6 +215,7 @@ function arObjects(toks:string[],i:number):string[]{
   const idafaHead=!/^ال/.test(toks[j-(np.end-(j)) ]??'')&&np.text.includes('_')&&!/^ال/.test(np.text);
   while(j<toks.length&&/^و[\u0621-\u064a]{2,}$/.test(toks[j])){
     const conj=toks[j].slice(1);
+    if(/^(كله|كلها|جميعها|جميعا|بعضها)$/.test(conj)) break;
     if(AR_PREP.has(conj)||/^[يتنأ][\u0621-\u064a]{2,}$/.test(conj)||/^(ذلك|هذا|هذه|كذلك)$/.test(conj)) break;
     if(conj.length<=3&&/ة$/.test(conj)&&/^(الأكثر|الأقل|الأكبر|الأصغر)$/.test(toks[j-1]??'')) break;
     const sub=[conj,...toks.slice(j+1)];
@@ -249,14 +252,15 @@ function verbAtomEarly(toks:string[],topic:string,prov:SoilAtom['provenance'],po
   for(const o of objs) atoms.push(mk({root:arVerbRoot(verb),wazn:rel?'IS_A':'FORM_I_ACTION',predicate:rel??clean(verb),args:[topic,o],polarity:pol,provenance:prov}));
 }
 export function parseArabicClause(clause:string,prov:SoilAtom['provenance'],topic:string):{atoms:SoilAtom[];topic:string}|null{
-  const _nt=clause.split(/\s+/); const _ni=_nt.findIndex(t=>/^(لا|لم|لن|ليس|ليست)$/.test(t.replace(/[،؛:]/g,'')));
+  const _nt=clause.split(/\s+/); const _ni=_nt.findIndex(t=>/^(لا|ولا|لم|ولم|لن|ولن|ليس|ليست|فلا)$/.test(t.replace(/[،؛:]/g,'')));
   const arNeg=(_ni>=0&&_ni<=4&&!/^(يمكنه|يمكنها|يمكن|يستطيع|تستطيع)$/.test(_nt[_ni+1]??'')&&!_nt.slice(0,_ni).some(t=>/^(هو|هي)$/.test(t)))||/^ما\s+[يتنأ][\u0621-\u064a]{2,}/.test(clause.trim());
   let toks=clause.split(/\s+/).map(t=>t.replace(/[،؛:()«»"«»]/g,'')).filter(Boolean);
   toks=toks.filter(t=>!/^(دائما|أيضا|غالبا|عادة|تقريبا|كثيرا|أحيانا|جدا|نموذجيا|تاريخيا|أساسا|بحيث|فحيث|مباشرة|تماما|أيضاً|كهربائيا|عادة|عموما|لذا|لذلك|كما)$/.test(t));
   // strip discourse/aux heads: اليوم، / قد / سوف / لا يزال / ما زال
   while(toks.length>2&&/^(اليوم|أيضا|كذلك|قد|سوف|لقد)$/.test(toks[0])) toks=toks.slice(1);
   if(/^(لا|ما)$/.test(toks[0])&&/^(يزال|تزال|زال)$/.test(toks[1]??'')) toks=toks.slice(2);
-  toks=toks.filter((t,idx)=>!(idx===0&&/^(لا|لم|لن)$/.test(t)));
+  toks=toks.filter((t,idx)=>!(idx===0&&/^(لا|ولا|لم|ولم|لن|ولن|فلا)$/.test(t)));
+  {const ni=toks.findIndex((t,idx)=>idx>=1&&idx<=4&&/^(لا|ولا|لم|لن)$/.test(t)&&/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[idx+1]??''));if(ni>0)toks.splice(ni,1);}
   // sentence-initial conjunction و: وتنجم / ومرحلة الجزر يحدث
   if(toks.length>2&&/^و[\u0621-\u064a]{3,}$/.test(toks[0])&&(/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[0].slice(1))||/ت$/.test(toks[0])||/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[2]??'')||/^(هو|هي)$/.test(toks[2]??''))) toks[0]=toks[0].slice(1);
   while(toks.length>2&&/^(غالبا|عادة|كثيرا|أحيانا)$/.test(toks[0])&&toks[1]==='ما') toks=toks.slice(2);
@@ -348,6 +352,115 @@ export function parseArabicClause(clause:string,prov:SoilAtom['provenance'],topi
       return{atoms,topic:topic||subj.text};
     }
   }
+  // contains-list: تشمل/تضم + indefinite list, subject is topic
+  // (تشمل هوريكين، وتيفون، وعاصفة استوائية) each item contained.
+  if(topic&&/^(تشمل|يشمل|تضم|يضم|تحتوي|يحتوي)$/.test(toks[0])&&toks[1]&&!/^ال/.test(toks[1])){
+    const items:string[]=[];let seg:string[]=[];
+    const flush=()=>{if(seg.length){const np=arNPAt(seg,0);if(np)items.push(np.text);seg=[];}};
+    for(const t of toks.slice(1)){if(t==='أو'){flush();continue;}if(/^و[\u0621-\u064a]{2,}$/.test(t)&&seg.length){flush();seg=[t.slice(1)];}else seg.push(t);}
+    flush();
+    if(items.length>=2){for(const it of items)emit('ش-م-ل','IS_A','contains',[topic,it]);return{atoms,topic};}
+  }
+  // quantifier-pronoun subject boundary: يدخل كله في الحساب (subject
+  // omitted/topic, كله is boundary not an argument).
+  if(/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[0])&&/^(كله|كلها|كلهم|جميعها|جميعه|بعضها|بعضه)$/.test(toks[1]??'')){
+    const objs=arObjects(toks,2);
+    const subj=topic||clean(toks[1]);
+    if(objs.length)for(const o of objs)emit(arVerbRoot(toks[0]),'FORM_I_ACTION',clean(toks[0]),[subj,o]);
+    else emit(arVerbRoot(toks[0]),'FORM_I_ACTION',clean(toks[0]),[subj]);
+    return{atoms,topic};
+  }
+  // negation scope ولا يعني/لا تعني أن...: negated implication, subject
+  // is topic/ذلك antecedent, object is the أن-clause subject NP.
+  if(/^(يعني|تعني|يعنى)$/.test(toks[0])&&pol==='NEGATIVE'){
+    const ai=toks.findIndex(t=>t==='أن'||t==='بأن');
+    const obj=ai>0?arNPAt(toks,ai+1,'subject'):arNPAt(toks,1);
+    const subj=topic||'ذلك';
+    if(obj) emit('ع-ن-ي','FORM_I_ACTION','يعني',[subj,obj.text]);
+    else emit('ع-ن-ي','FORM_I_ACTION','يعني',[subj]);
+    if(atoms.length) return {atoms,topic};
+  }
+  // passive classification verb-initial: يعد/تصنف/يعتبر NP (ضمن|إلى|من)? NP
+  // (يعد الهوريكين إعصارا استوائيا، تصنف العواصف ضمن الأعاصير) is_a,
+  // following relative/verb clause kept with classified subject.
+  if(/^(يعد|تعد|يعتبر|تعتبر|يصنف|تصنف|يُصنف|تُصنف)$/.test(toks[0])&&toks[1]&&/^ال/.test(toks[1])){
+    const subj=arNPAt(toks,1,'subject');
+    if(subj&&toks[subj.end]){
+      let pi=subj.end; if(/^(ضمن|إلى|من|ك)$/.test(toks[pi])) pi++;
+      const pred=arNPAt(toks,pi);
+      if(pred&&pred.text!==subj.text){
+        emit(soilRootOf(pred.text),'IS_A','is_a',[subj.text,clean(pred.text.replace(/ا(?=_|$)/g,''))]);
+        const vi=toks.findIndex((t,idx)=>idx>=pred.end&&/^[يتنأ][\u0621-\u064a]{2,}$/.test(t));
+        if(vi>0){const objs=arObjects(toks,vi+1);for(const o of objs)emit(arVerbRoot(toks[vi]),'FORM_I_ACTION',clean(toks[vi]),[subj.text,o]);}
+        return {atoms,topic:subj.text};
+      }
+    }
+  }
+  // passive يشار إلى NP بأسماء/باسم NP: subject is the إلى-NP, then
+  // تشمل list items are contained names of that subject.
+  if(/^(يشار|تشار)$/.test(toks[0])&&toks[1]==='إلى'){
+    const subj=arNPAt(toks,2,'subject');
+    if(subj){
+      const bi=toks.findIndex((t,idx)=>idx>=subj.end&&/^[بل][\u0621-\u064a]{2,}$/.test(t));
+      const nm=bi>0?arNPAt(toks,bi):null;
+      emit('ش-و-ر','FORM_VII_RESULTANT','يشار',[subj.text,...(nm?[nm.text]:[])]);
+      const ci=toks.findIndex(t=>/^(تشمل|يشمل|تضم|يضم)$/.test(t));
+      if(ci>0){const items=arObjects(toks,ci+1);for(const it of items)emit('ش-م-ل','IS_A','contains',[subj.text,it]);}
+      return {atoms,topic:subj.text};
+    }
+  }
+  // كان/يكون PP or elative predicate: كان المركز في الوسط، يكون دورانها
+  // ضد عقارب الساعة، NP يكون مركزها أكثر دفئا من أطرافها.
+  {
+    const ki=toks.findIndex((t,idx)=>(AR_KANA.has(t)||/^(يكون|تكون)$/.test(t))&&(!/^(ظل|ظلت|بات|أمسى|أضحى)$/.test(t)||idx===0||/^ال/.test(toks[idx-1]??''))&&(idx<=8||toks.slice(Math.max(0,idx-4),idx).includes('أن'))); // ظل noun (ظل القمر) is not kana
+    if(ki>=0){
+      const subj=arNPAt(toks,ki+1,'subject');
+      if(subj&&toks[subj.end]){
+        const rest=subj.end;
+        if(AR_PREP.has(toks[rest])&&toks[rest]!=='من'){
+          const objs=arObjects(toks,rest);
+          for(const o of objs) emit('ك-و-ن','PROPERTY',clean(toks[rest]),[subj.text,o]);
+          if(atoms.length) return {atoms,topic:topic||subj.text};
+        }
+        if(/^(أكثر|أقل|أكبر|أصغر|أشد|أقوى|أضعف)$/.test(toks[rest])&&toks[rest+1]){
+          const pred=clean(toks[rest]+' '+arTanwin(toks[rest+1]));
+          const objs=toks[rest+2]==='من'?arObjects(toks,rest+2):[];
+          emit(soilRootOf(toks[rest+1]),'PROPERTY',pred,[subj.text,...objs.slice(0,1)]);
+          return {atoms,topic:topic||subj.text};
+        }
+        if(ki>0&&ki<=4&&!/^ال/.test(toks[rest])&&!/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[rest])){
+          const pred=arTanwin(toks[rest]); const objs=arObjects(toks,rest+1);
+          emit(soilRootOf(pred),'PROPERTY',clean(pred),[subj.text,...objs.slice(0,1)]);
+          return {atoms,topic:topic||subj.text};
+        }
+      }
+    }
+  }
+  // definition هو after أو-alternatives / naming list:
+  // الإعصار، أو المداري ويعرف باسم النوجة هو عاصفة تتميز...
+  {
+    const hi=toks.findIndex(t=>/^(هو|هي)$/.test(t));
+    if(hi>=3&&toks[hi+1]&&!/^ال/.test(toks[hi+1])){
+      const subj=toks[0]==='أو'?(topic?{text:topic,end:1}:arNPAt(toks,1,'subject')):arNPAt(toks,0,'subject');
+      const pred=arNPAt(toks,hi+1);
+      if(subj&&pred&&pred.text!==subj.text){
+        emit(soilRootOf(pred.text),'IS_A','is_a',[subj.text,pred.text]);
+        const yi=toks.findIndex(t=>/^(يعرف|تعرف|يسمى|تسمى)$/.test(t));
+        if(yi>0&&yi<hi){const bi=toks.findIndex((t,idx)=>idx>yi&&idx<hi&&(t==='باسم'||/^[بل][\u0621-\u064a]{2,}$/.test(t)));const nm=bi>0?arNPAt(toks,toks[bi]==='باسم'?bi+1:bi):null;if(nm)emit(soilRootOf(nm.text),'IS_A','is_a',[subj.text,nm.text]);}
+        const vi=toks.findIndex((t,idx)=>idx>=pred.end&&/^[يتنأ][\u0621-\u064a]{2,}$/.test(t));
+        if(vi>0){const objs=arObjects(toks,vi+1);for(const o of objs)emit(arVerbRoot(toks[vi]),'FORM_I_ACTION',clean(toks[vi]),[subj.text,o]);}
+        return {atoms,topic:subj.text};
+      }
+    }
+  }
+  // وهي ظاهرة تعرف باسم NP: property noun + naming, subject topic.
+  if(/^(وهي|وهو)$/.test(toks[0])&&topic&&toks[1]&&!/^ال/.test(toks[1])&&/^(تعرف|يعرف|تسمى|يسمى)$/.test(toks[2]??'')){
+    emit(soilRootOf(toks[1]),'PROPERTY',clean(toks[1]),[topic]);
+    const bi=toks.findIndex((t,idx)=>idx>=3&&(t==='باسم'||/^[بل][\u0621-\u064a]{2,}$/.test(t)));
+    const nm=bi>0?arNPAt(toks,toks[bi]==='باسم'?bi+1:bi):null;
+    if(nm) emit(soilRootOf(nm.text),'IS_A','is_a',[topic,nm.text]);
+    return {atoms,topic};
+  }
   // numeric attribute: NP نحو/حوالي NUM UNIT, or يبلغ NP NUM UNIT
   const numI=toks.findIndex(t=>/^-?\d+(\.\d+)?(-\d+(\.\d+)?)?$/.test(t));
   const isYear=numI>=1&&/^(عام|سنة|العام)$/.test(toks[numI-1])&&Number(toks[numI])>=1000;
@@ -377,7 +490,15 @@ export function parseArabicClause(clause:string,prov:SoilAtom['provenance'],topi
     if(/^(ما_يقارب|يقارب|نحو|حوالي)$/.test(name)){const np1=arNPAt(toks,numI+2);if(np1)name=np1.text;}
     if(/^(يحتوي|تحتوي|تشمل|يشمل|تضم|يضم)$/.test(toks[0])){const subj=arNPAt(toks,1,'subject');const obj=arNPAt(toks,numI+2);if(subj&&obj)atoms.unshift(mk({root:arVerbRoot(toks[0]),wazn:'IS_A',predicate:'contains',args:[subj.text,obj.text],polarity:pol,provenance:prov}));}
     if(!name||/^(تقدر|يقدر|ب)$/.test(name)){const np0=arNPAt(toks,0,'subject');if(np0)name=np0.text;}
-    if(name) emit(soilRootOf(name),'ATTR_VALUE',name,[topic||name],{name,value:parseFloat(toks[numI]),unit:/^و\d+$/.test(toks[numI+1])?(toks[numI+2]??''): (/^(منها|منه|فيها|فيه)$/.test(toks[numI+1])?'':toks[numI+1])});
+    name=name.replace(/_(قد|للغاية|جدا|نحو|حوالي)$/,'').replace(/^(قد|للغاية)_/,'');
+    let modalSubj='';{const mi3=toks.findIndex(t=>t==='يمكن');const ai3=toks.findIndex((t,idx)=>idx>mi3&&t==='أن');
+     if(mi3>0&&ai3>mi3&&toks[ai3+1]&&/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[ai3+1])){
+       const subj=arNPAt(toks,Math.max(0,mi3-2),'subject')||arNPAt(toks,0,'subject');
+       const objs=arObjects(toks,ai3+2);
+       if(subj){modalSubj=subj.text;for(const o of objs) atoms.unshift(mk({root:arVerbRoot(toks[ai3+1]),wazn:'FORM_I_ACTION',predicate:clean(toks[ai3+1]),args:[subj.text,o],polarity:pol,provenance:prov}));}
+     }}
+    const attrEntity=(/^(قطر|محيط)_ال/.test(name)?name.split('_').slice(1).join('_'):(modalSubj||topic||name));
+    if(name) emit(soilRootOf(name),'ATTR_VALUE',name,[attrEntity],{name,value:parseFloat(toks[numI]),unit:/^و\d+$/.test(toks[numI+1])?(toks[numI+2]??''): (/^(منها|منه|فيها|فيه)$/.test(toks[numI+1])?'':toks[numI+1])});
     const num2=toks.findIndex((t,idx)=>idx>numI+2&&/^-?\d+(\.\d+)?(-\d+(\.\d+)?)?$/.test(t));
     if(num2>0&&toks[num2+1]){let st2=num2;while(st2>0&&/^(نحو|حوالي|في|من|بين)$/.test(toks[st2-1]))st2--;let nm2=clean(toks.slice(Math.max(numI+2,st2-3),st2).join(' ').replace(/^و(?=ال)/,''));if(/يعادل|يقابل/.test(nm2))nm2=toks[num2+1]==='%'?'نسبة':(topic||'قيمة');if(/^(يتراوح|تتراوح)$/.test(toks[0]))nm2=name;if(nm2)emit(soilRootOf(nm2),'ATTR_VALUE',nm2,[topic||nm2],{name:nm2,value:parseFloat(toks[num2]),unit:toks[num2+1]});}
     const vhi=toks.findIndex((t,idx)=>idx>numI&&/^[يتنأ][\u0621-\u064a]{2,}(ها|ه)$/.test(t));
@@ -503,7 +624,7 @@ export function parseArabicClause(clause:string,prov:SoilAtom['provenance'],topi
   // أو-alternatives definition: الخلية الشمسية أو الضوئية جهاز يحول الطاقة
   {
     const s=arNPAt(toks,0,'subject');
-    if(s&&toks[s.end]==='أو'){
+    if(s&&toks[s.end]==='أو'&&!toks.some(t=>/^(هو|هي)$/.test(t))){
       let j=s.end;
       while(toks[j]==='أو'&&toks[j+1]){const alt=arNPAt(toks,j+1,'subject');if(!alt)break;j=alt.end;}
       const pred=arNPAt(toks,j);
@@ -990,7 +1111,7 @@ export function parseArabicClause(clause:string,prov:SoilAtom['provenance'],topi
   const s0=arNPAt(toks,0,'subject');
   if(s0&&(/^ال/.test(toks[0])||AR_QUANT.has(toks[0])||s0.text.includes('_ال'))&&!/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[0])&&toks[s0.end]&&!AR_PREP.has(toks[s0.end])){
     let verb=toks[s0.end].replace(/^و(?=[يتنأ][\u0621-\u064a]{2,}$)/,''); const negVerb=/^لا[يتنأ]/.test(verb); if(negVerb) verb=verb.slice(2);
-    if(!/^(إما|أو|بين|داخل|خارج|وكذلك|كذلك|وذلك)$/.test(verb)&&!/^[بل]ال/.test(verb)&&(/^[يتنأ][\u0621-\u064a]{2,}$/.test(verb)||(/^[\u0621-\u064a]{3,}$/.test(verb)&&!/(ة|ية)$/.test(verb)&&toks.length>s0.end+1))){
+    if(!/^(إما|أو|بين|داخل|خارج|وكذلك|كذلك|وذلك|هذا|هذه|ذلك|تلك)$/.test(verb)&&!/^[بل]ال/.test(verb)&&(/^[يتنأ][\u0621-\u064a]{2,}$/.test(verb)||(/^[\u0621-\u064a]{3,}$/.test(verb)&&!/(ة|ية)$/.test(verb)&&toks.length>s0.end+1))){
       // يعتبر/يعد + adj عن NP | من NP  -> property / is_a
       if(/^(يعتبر|تعتبر|يعد|تعد|اعتبر)$/.test(verb)){
         const rest=toks.slice(s0.end+1);
@@ -1130,7 +1251,7 @@ export function parseDocumentClaims(text:string, source:string, tier:ProvenanceT
   const doc=preprocessDocument(text);
   const sentences=doc.split(/(?<=[.!?؟])\s+/).map(s=>s.replace(/\u0001/g,'.')).filter(s=>s.trim().length>2);
   for(const sentence of sentences){
-    const clauses=sentence.split(/\s*[:：]\s*|\s*[;؛]\s*|\s+(?=و[يتنأ][\u0621-\u064a]{2,}\s+(?:ال|هذا|هذه|ذلك))|\s+(?=بحيث\s)|،\s*(?=و?(?:عادة|غالبا)\s+ما\s)|،\s*(?=و?ال[\u0621-\u064a]+\s+(?:ال[\u0621-\u064a]+\s+)?(?:و?(?:تحدث|يحدث|تكون|يكون)|هي|هو)\s)|,\s+(?=(?:while|whereas)\s)|\s+(?=because\s)|\s*,\s*(?=which\s)|,\s+(?=and\s+(?:it|they|he|she)\s)|،\s*(?=(?:بينما|لكن|لكنها|لكنه|حيث)\s)|\s+(?=(?:لأن|حيث|بينما)\s)|؛\s*|،\s*(?=(?:وهي|وهو|والذي|والتي|ولكن|لكن)\s)|،\s*(?=ال[\u0621-\u064a]+\s+(?:ال[\u0621-\u064a]+\s+)?(?:هي|هو)\s)|،\s*(?=إذ\s)|\s+(?=(?:ينبغي|يجب)\s)|،\s*(?=ومن\s+بينها\s)|،\s*(?=و?[يتنأ][\u0621-\u064a]{2,}\s)|،\s*(?=فال[\u0621-\u064a]+\s)|،\s*(?=(?:وعند|فعند|عند)\s)|،\s*(?=و?إن\s)|،\s*(?=دون\s+أن\s)|،\s*(?=ل[يتنأ][\u0621-\u064a]{2,}\s)|،\s*(?=و[\u0621-\u064a]+ها\s)|\s+(?=دون\s+أن\s)|\s+(?=و[يتنأ][\u0621-\u064a]{2,}\s+ب[\u0621-\u064a])/i);
+    const clauses=sentence.split(/\s*[:：]\s*|\s*[;؛]\s*|\s+(?=و[يتنأ][\u0621-\u064a]{2,}\s+(?:ال|هذا|هذه|ذلك))|\s+(?=بحيث\s)|،\s*(?=و?(?:عادة|غالبا)\s+ما\s)|،\s*(?=و?ال[\u0621-\u064a]+\s+(?:ال[\u0621-\u064a]+\s+)?(?:و?(?:تحدث|يحدث|تكون|يكون)|هي|هو)\s)|,\s+(?=(?:while|whereas)\s)|\s+(?=because\s)|\s*,\s*(?=which\s)|,\s+(?=and\s+(?:it|they|he|she)\s)|،\s*(?=(?:بينما|لكن|لكنها|لكنه|حيث)\s)|\s+(?=(?:لأن|حيث|بينما)\s)|؛\s*|،\s*(?=(?:وهي|وهو|والذي|والتي|ولكن|لكن)\s)|،\s*(?=ال[\u0621-\u064a]+\s+(?:ال[\u0621-\u064a]+\s+)?(?:هي|هو)\s)|،\s*(?=إذ\s)|\s+(?=(?:ينبغي|يجب)\s)|،\s*(?=ومن\s+بينها\s)|،\s*(?=و?[يتنأ][\u0621-\u064a]{2,}\s)|،\s*(?=فال[\u0621-\u064a]+\s)|،\s*(?=(?:وعند|فعند|عند)\s)|،\s*(?=و?إن\s)|،\s*(?=دون\s+أن\s)|،\s*(?=ل[يتنأ][\u0621-\u064a]{2,}\s)|،\s*(?=و[\u0621-\u064a]+ها\s)|\s+(?=دون\s+أن\s)|\s+(?=و[يتنأ][\u0621-\u064a]{2,}\s+ب(?!اسم|أنها|أنه)[\u0621-\u064a])/i);
     for(let clause of clauses){
       clause=clause.replace(/[.!?؟]+$/,'').trim().replace(/^(and|but|while|whereas)\s+/i,'');
       if(!clause || clause.split(/\s+/).length<2) continue;
