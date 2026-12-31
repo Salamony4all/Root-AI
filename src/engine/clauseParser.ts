@@ -423,6 +423,59 @@ export function parseArabicClause(clause:string,prov:SoilAtom['provenance'],topi
   if(toks[0]==='كما') toks=toks.slice(1);
   if(toks[0]==='بوجه'&&toks[1]==='عام') toks=toks.slice(2);
   if(toks[0]==='بشكل'&&toks[1]==='عام') toks=toks.slice(2);
+  // أي أنها/أنه + verb: explanatory coreference, subject = topic
+  // (أي أنها تقاس بالمقدار والاتجاه -> تقاس(السرعة, المقدار/الاتجاه))
+  if(toks[0]==='أي'&&/^(أنها|أنه)$/.test(toks[1]??'')) toks=toks.slice(2);
+  // قانون حساب NP ... هو: equation head, formula is not a claim atom
+  if(toks[0]==='قانون'&&toks.some(t=>t==='='||t==='هو')) return null;
+  if(toks.includes('=')) return null; // formula, not a prose claim
+  // ومن أنواع NP NP: enumeration, contained type (ومن أنواع السرعة
+  // سرعة ثابتة -> contains(السرعة, سرعة_ثابتة)); head alone mints nothing
+  if(/^(ومن|من)$/.test(toks[0])&&toks[1]==='أنواع'){
+    const whole=arNPAt(toks,2,'subject');
+    if(whole){const rest=arObjects(toks,whole.end);
+      for(const o of rest)emit('ن-و-ع','IS_A','contains',[whole.text,o]);
+      return{atoms,topic:whole.text};}
+    return null;
+  }
+  // يرمز لها/له بـNP, يرمز إلى NP بالرمز NP: symbol naming dimension
+  {
+    const vi=toks.findIndex(t=>/^(يرمز|ترمز)$/.test(t));
+    if(vi>=0){
+      const bi=toks.findIndex((t,idx)=>idx>vi&&(/^[ب][\u0621-\u064a]{2,}$/.test(t)&&!AR_PREP.has(t)||t==='بالرمز'));
+      if(bi>vi){
+        const sym=arNPAt(toks,toks[bi]==='بالرمز'?bi+1:bi);
+        const subj=vi>0?arNPAt(toks,0,'subject')?.text:topic;
+        if(sym&&subj){emit('ر-م-ز','FORM_I_ACTION','يرمز',[subj,clean(sym.text.replace(/^ب/,''))]);return{atoms,topic:subj};}
+      }
+      if(vi===0||/^(لها|له)$/.test(toks[vi+1]??'')) return null; // symbol alone, no garbage
+    }
+  }
+  // وحدتها/وحدته NP: unit dimension of topic (وحدتها المتر بالثانية)
+  if(/^(وحدتها|وحدته)$/.test(toks[0])&&topic){
+    const unit=arNPAt(toks,1,'subject');
+    if(unit){emit('و-ح-د','IS_A','وحدة',[topic,unit.text]);return{atoms,topic};}
+  }
+  // تساوي/يساوي equality: NP تساوي NP / تساوي NUM NP (subject topic)
+  {
+    const vi=toks.findIndex(t=>/^(تساوي|يساوي|تعادل|يعادل)$/.test(t));
+    if(vi>=0&&!/^\d/.test(toks[vi+1]??'')){ // numeric يساوي = attr value, handled below
+      const subj=vi>0?arNPAt(toks,0,'subject')?.text:topic;
+      const objs=arObjects(toks,vi+1);
+      if(subj&&objs.length){for(const o of objs)emit('س-و-ي','IS_A','equals',[subj,o]);return{atoms,topic:subj};}
+      if(subj){emit('س-و-ي','IS_A','equals',[subj]);return{atoms,topic:subj};}
+    }
+  }
+  // relative فيها/فيه verb: NP التي يقطع فيها الجسم إزاحات ->
+  // يقطع(الجسم, إزاحات), antecedent is place dimension not object
+  {
+    const vi=toks.findIndex((t,idx)=>idx>=1&&/^[يتنأ][\u0621-\u064a]{2,}$/.test(t)&&!/^(تقاس|يقاس|تسمى|يسمى)$/.test(t)&&/^(فيها|فيه)$/.test(toks[idx+1]??''));
+    if(vi>0){
+      const subj=arNPAt(toks,vi+2,'subject');
+      if(subj){const objs=arObjects(toks,subj.end);
+        for(const o of objs)emit(arVerbRoot(toks[vi]),'FORM_I_ACTION',clean(toks[vi]),[subj.text,o]);
+        if(atoms.length)return{atoms,topic};}}
+  }
   // يشار إليها (pronoun object, naming elsewhere) / لتمييزها عن NP
   // purpose masdar+enclitic: adjuncts, mint nothing.
   if(toks.some((t,i)=>/^(يشار|تشار)$/.test(t)&&/^(إليها|إليه|إليهما)$/.test(toks[i+1]??''))){

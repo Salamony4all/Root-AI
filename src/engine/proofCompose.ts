@@ -21,6 +21,9 @@ const COMPOSE: Record<string, Record<string, string>> = {
   contains: { contains: 'contains', is_a: 'contains', part_of: 'part_of' },
   causes: { causes: 'causes' },
   depends_on: { depends_on: 'depends_on' },
+  // equality is an equivalence: equals∘equals/is_a/part_of/contains
+  // transports the relation across the equal term (تساوي algebra).
+  equals: { equals: 'equals', is_a: 'is_a', part_of: 'part_of', contains: 'contains' },
 };
 const weakest = (a: ProvenanceTier, b: ProvenanceTier): ProvenanceTier =>
   TIER_RANK[a] <= TIER_RANK[b] ? a : b;
@@ -88,11 +91,16 @@ export function composeReasoning(atoms: readonly SoilAtom[]): SoilAtom[] {
         grew = add(`${c[1] === 'less' ? 'more' : 'less'}_${c[2]}_than`,
           [a.args[1], a.args[0]], 'POSITIVE', a, a, 'comparative-inverse') || grew;
     }
-    // property inheritance: is_a(x,y) + P(y) ⇒ P(x), single-arg P only,
-    // never attr/comparative; direct ¬P(x) defeats in resolution.
+    // equality symmetry: equals(x,y) ⇒ equals(y,x)
+    for (const a of bin) {
+      if (a.predicate === 'equals' && a.polarity === 'POSITIVE')
+        grew = add('equals', [a.args[1], a.args[0]], 'POSITIVE', a, a, 'equals-symmetry') || grew;
+    }
+    // property inheritance: is_a/equals(x,y) + P(y) ⇒ P(x), single-arg
+    // P only, never attr/comparative; direct ¬P(x) defeats in resolution.
     const props = all.filter((a) => a.args.length === 1 && !a.attr && a.polarity === 'POSITIVE');
     for (const a of bin) {
-      if (a.predicate !== 'is_a' || a.polarity !== 'POSITIVE') continue;
+      if ((a.predicate !== 'is_a' && a.predicate !== 'equals') || a.polarity !== 'POSITIVE') continue;
       for (const p of props) {
         if (p.args[0] !== a.args[1]) continue;
         grew = add(p.predicate, [a.args[0]], 'POSITIVE', a, p, 'property-inheritance') || grew;
