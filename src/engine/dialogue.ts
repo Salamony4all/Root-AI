@@ -31,6 +31,7 @@ import { VerbFormId } from './phonology';
 import { verifySentence } from './verifier';
 import { parseRootSeed, generateRootFamily } from './rootFamily';
 import { buildVerifierPacket, type VerifierPacket } from './verifierLoop';
+import { specifyCommand } from './omnideskVerifier';
 import { compileSoilClaims, parseSoilGoal, soilGoalRelevant, type SoilAtom } from './soilIr';
 import { buildTemporalPlan, formatTemporalPlan } from './temporalPlanner';
 import {
@@ -5587,6 +5588,17 @@ async function processDialogueTurnCore(
         },
         nextState,
       };
+    }
+
+    // 0.0B0-COMMAND: device command seed -> approval card packet.
+    // Intent spec only, nothing executes; user approves exact card.
+    // Questions/negations/mentions mint no card and fall through safe.
+    if (['SPECIFIED', 'PARTIAL', 'BLOCKED'].includes(specifyCommand(originalRawInput).status)) {
+      const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus);
+      if (verifierPacket.commandCard) {
+        const proofHash = await sealDialogueTurn({ mode: 'COMMAND_SPEC', input: originalRawInput, status: verifierPacket.commandCard.spec.status });
+        return { userMessage, assistantMessage: { id: `A-${turnNum}-${now}`, role: 'assistant', text: verifierPacket.prose, speechAct: 'QUERY', proofHash, parentFactHashes, status: 'OK', verifierPacket, durationMs: elapsedMs(), timestamp: Date.now() }, nextState };
+      }
     }
 
     // 0.0B1-DOCUMENT: pasted huge document (Arabic or English) compiles

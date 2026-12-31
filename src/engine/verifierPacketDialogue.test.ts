@@ -77,3 +77,27 @@ test('long Arabic turn carries partial-proof packet, whole never verified', asyn
   assert.match(packet!.prose, /Here's my reading:/);
   assert.doesNotMatch(packet!.prose, /Partial proof \(|verified: false|wholeSentenceVerified/);
 });
+
+test('command turn carries approval card packet, never VERIFIED', async () => {
+  const res = await turn('Open YouTube on my phone');
+  const packet = res.assistantMessage.verifierPacket;
+  assert.ok(packet?.commandCard);
+  assert.equal(packet!.commandCard!.spec.status, 'SPECIFIED');
+  assert.equal(packet!.commandCard!.spec.target, 'YouTube');
+  assert.equal(packet!.commandCard!.spec.device, 'phone');
+  assert.equal(packet!.commandCard!.approvable, true);
+  assert.equal(packet!.verified, false);
+  assert.notEqual(res.assistantMessage.status, 'VERIFIED');
+  assert.match(res.assistantMessage.text, /approve to run it/);
+});
+
+test('question and ambiguous command mint no approvable card in chat', async () => {
+  for (const text of ['what on my phone?', "don't open YouTube on my phone"]) {
+    const res = await turn(text);
+    assert.notEqual(res.assistantMessage.verifierPacket?.commandCard?.approvable, true, text);
+    assert.notEqual(res.assistantMessage.status, 'VERIFIED');
+  }
+  const partial = await turn('delete it');
+  assert.equal(partial.assistantMessage.verifierPacket?.commandCard?.spec.status, 'PARTIAL');
+  assert.equal(partial.assistantMessage.verifierPacket?.commandCard?.approvable, false);
+});

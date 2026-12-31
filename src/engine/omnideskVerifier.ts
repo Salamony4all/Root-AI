@@ -84,13 +84,14 @@ export function specifyCommand(seed: string): CommandSpec {
     .replace(/\b(on my phone|on the phone|on my pc|on the pc|on my computer)\b/i, '')
     .replace(/(على هاتفي|في الهاتف|على الحاسوب)/, '')
     .trim();
-  const [head, ...rest] = stripped.split(/\s+/);
+  const negated = NEGATION.test(text);
+  const [head, ...rest] = stripped.replace(/^(don't|do not|never|لا|لن)\s+/i, '').split(/\s+/);
   const action = ACTIONS[head?.toLowerCase()] ?? ACTIONS[head];
   if (!action) {
     return { ...base, device, action: 'none', root: '', wazn: '', risk: 'low', status: 'NOT_A_COMMAND', unresolved: [`no command verb: ${head ?? ''}`] };
   }
   const verb = head.toLowerCase() in ACTIONS ? head.toLowerCase() : head;
-  if (NEGATION.test(text)) {
+  if (negated) {
     return { ...base, device, action: verb, ...action, status: 'BLOCKED', unresolved: ['negated command'] };
   }
   const target = rest.join(' ').replace(/^(the|a|an)\s+/i, '').trim() || null;
@@ -106,7 +107,9 @@ export function buildApprovalCard(seed: string): ApprovalCard {
   const spec = specifyCommand(seed);
   const prose = spec.status === 'SPECIFIED'
     ? `I can ${spec.action} ${spec.target}${spec.device ? ` on your ${spec.device}` : ''} — approve to run it.`
-    : spec.status === 'NOT_A_COMMAND'
+    : spec.status === 'BLOCKED'
+      ? 'That command is negated — nothing will run.'
+      : spec.status === 'NOT_A_COMMAND'
       ? 'That reads as a question or mention, not a command — nothing to run.'
       : `I need one thing before this can run: ${spec.unresolved[0]}.`;
   return { seed, prose, spec, requiresApproval: true, approvable: spec.status === 'SPECIFIED', verified: false };

@@ -73,7 +73,7 @@ export async function buildVerifierPacket(
   const soilAtoms = documentAtoms.length ? documentAtoms : soil?.claims.length
     ? compileSoilClaims(soil.claims, soil.sources[0] ?? 'web soil', 'WEB_PROSE', corpus) : beamAtoms;
   const commandCard0 = buildApprovalCard(seed);
-  const commandCard = commandCard0.spec.status === 'SPECIFIED' || commandCard0.spec.status === 'PARTIAL' ? commandCard0 : null;
+  const commandCard = ['SPECIFIED','PARTIAL','BLOCKED'].includes(commandCard0.spec.status) ? commandCard0 : null;
   const goal = parseSoilGoal(seed);
   const reasoning = goal && priorSoilAtoms.length ? solveSoilGoal(goal, priorSoilAtoms) : null;
   // Live wiring: revision of prior beliefs by new soil, planning to the
