@@ -122,7 +122,7 @@ const arTanwin=(t:string):string=>t.length>=4&&/[^اوي]ا$/.test(t)?t.slice(0,
 /** Purpose ل-clitic by wazn: ل+imperfect (ليصل), ل+masdar pattern
  *  (لتحقيق تفعيل, لحماية فعالة, للحصول فعول), or ل+فعل whose full
  *  form has no lexicon root while the stem does (لصنع/لرصد, not لحم). */
-const AR_MASDAR=/^(ت[\u0621-\u064a]{2}ي[\u0621-\u064a]|إ[\u0621-\u064a]{2}ا[\u0621-\u064a]|است[\u0621-\u064a]{3}ا[\u0621-\u064a]|ا[\u0621-\u064a]ت[\u0621-\u064a]{2}ا[\u0621-\u064a]|ان[\u0621-\u064a]{3}ا[\u0621-\u064a]|م[\u0621-\u064a]{2}ا[\u0621-\u064a]{2}ة|[\u0621-\u064a]{2}ا[\u0621-\u064a]ة|[\u0621-\u064a]{2}و[\u0621-\u064a])$/;
+const AR_MASDAR=/^(ت[\u0621-\u064a]{2}ي[\u0621-\u064a]|إ[\u0621-\u064a]{2}ا[\u0621-\u064a]|است[\u0621-\u064a]{3}ا[\u0621-\u064a]|ا[\u0621-\u064a]ت[\u0621-\u064a]{2}ا[\u0621-\u064a]|ان[\u0621-\u064a]{3}ا[\u0621-\u064a]|م[\u0621-\u064a]{2}ا[\u0621-\u064a]{2}ة|م[\u0621-\u064a]ا[\u0621-\u064a]{2}ة|[\u0621-\u064a]{2}ا[\u0621-\u064a]ة|[\u0621-\u064a]{2}و[\u0621-\u064a])$/;
 function arPurposeStem(t:string):string|null{
   if(/^لل[\u0621-\u064a]{3,}$/.test(t)){const stem=t.slice(2);return AR_MASDAR.test(stem)?stem:null;}
   if(!/^ل[\u0621-\u064a]{3,}$/.test(t)||/^لل/.test(t)) return null;
@@ -281,6 +281,58 @@ export function parseArabicClause(clause:string,prov:SoilAtom['provenance'],topi
     if(args.every(Boolean)) atoms.push(mk({root,wazn,predicate,args,polarity:pol,provenance:prov,...(attr?{attr}:{})}));
   };
   if(toks[0]==='حيث') toks=toks.slice(toks[1]==='أن'?2:1);
+  // بينما contrast split: each side its own subject (يعبر جزؤه الحقيقي عن...)
+  {const bi=toks.findIndex((t,idx)=>idx>=2&&t==='بينما');
+   if(bi>0){const l=parseArabicClause(toks.slice(0,bi).join(' '),prov,topic);const r=parseArabicClause(toks.slice(bi+1).join(' '),prov,topic);
+     if(l)atoms.push(...l.atoms);if(r)atoms.push(...r.atoms);if(atoms.length)return{atoms,topic};}}
+  // كلما conditional correlation: كلما ازدادت الكثافة زاد معامل الانكسار
+  if(toks[0]==='كلما'&&toks[1]&&!/^ال/.test(toks[1])&&toks[1].length>=3){
+    const s1=arNPAt(toks,2,'subject');
+    if(s1&&toks[s1.end]&&!/^ال/.test(toks[s1.end])&&!AR_PREP.has(toks[s1.end])){
+      const v2=toks[s1.end];const s2=arNPAt(toks,s1.end+1,'subject');
+      emit(arVerbRoot(toks[1]),'FORM_I_ACTION',clean(toks[1]),[s1.text]);
+      if(s2)emit(arVerbRoot(v2),'FORM_I_ACTION',clean(v2),[s2.text]);
+      if(atoms.length)return{atoms,topic:topic||s1.text};
+    }
+  }
+  // وهو/وهي + nominal predicate + relative verb: وهو معامل يبين مدى...
+  if(/^(وهو|وهي)$/.test(toks[0])&&topic&&toks[1]&&!/^ال/.test(toks[1])&&/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[2]??'')){
+    emit(soilRootOf(toks[1]),'IS_A','is_a',[topic,clean(toks[1])]);
+    const objs=arObjects(toks,3);
+    for(const o of objs)emit(arVerbRoot(toks[2]),'FORM_I_ACTION',clean(toks[2]),[topic,o]);
+    return{atoms,topic};
+  }
+  // modal garbage suppression: ويمكن مشاهدة ذلك (masdar+demonstrative, no claim)
+  if(/^(و?يمكن)$/.test(toks[0])&&toks[1]&&AR_MASDAR.test(toks[1])&&/^(ذلك|هذا|هذه)$/.test(toks[2]??'')) return null;
+  // NP يمكن أن يوصف NP كNP: modal passive, subject is initial NP
+  {const mi=toks.findIndex(t=>t==='يمكن');
+   if(mi>=1&&toks[mi+1]==='أن'&&/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[mi+2]??'')){
+     const subj=arNPAt(toks,0,'subject');const verb=toks[mi+2];
+     if(subj){const objs=arObjects(toks,mi+3);
+       if(objs.length)for(const o of objs)emit(arVerbRoot(verb),'FORM_I_ACTION',clean(verb),[subj.text,o]);
+       else emit(arVerbRoot(verb),'FORM_I_ACTION',clean(verb),[subj.text]);
+       return{atoms,topic:topic||subj.text};}}}
+  // masdar subject + يؤدي إلى masdar: زيادة معامل الانكسار يؤدي إلى نقصان سرعة الضوء
+  {const yi=toks.findIndex((t,idx)=>idx>=1&&/^(يؤدي|تؤدي|يؤديان)$/.test(t)&&toks[idx+1]==='إلى');
+   if(yi>0){const subj=arNPAt(toks,0,'subject');
+     if(subj&&subj.end>=yi){subj.text=clean(toks.slice(0,yi).join(' '));const objs=arObjects(toks,yi+2);
+       for(const o of objs)emit('أ-د-ي','FORM_I_ACTION','يؤدي',[subj.text,o]);
+       if(atoms.length)return{atoms,topic:topic||subj.text};}}}
+  // ليس لNP NP: ليس لمعامل الانكسار وحدة (negated possession, ل stripped)
+  if(/^(ليس|ليست)$/.test(toks[0])&&/^ل[\u0621-\u064a]{2,}$/.test(toks[1]??'')){
+    const subj=arNPAt([/^لل/.test(toks[1])?'ال'+toks[1].slice(2):toks[1].slice(1),...toks.slice(2)],0,'subject');
+    if(subj){const pred=arNPAt(toks,1+subj.end);
+      if(pred){emit(soilRootOf(pred.text),'IS_A','is_a',[subj.text,pred.text]);return{atoms,topic:subj.text};}}
+  }
+  // passive تستعمل هذه NP لmasdar NP: subject after demonstrative, purpose object
+  if(/^(تستعمل|يستعمل|تستخدم|يستخدم)$/.test(toks[0])&&/^(هذا|هذه|ذلك|تلك)$/.test(toks[1]??'')){
+    const subj=arNPAt(toks,2,'subject');
+    if(subj){const stem=arPurposeStem(toks[subj.end]??'');
+      if(stem){const objs=arObjects(toks,subj.end+1);
+        const obj=objs[0]?clean(stem)+'_'+objs[0]:clean(stem);
+        emit(arVerbRoot(toks[0]),'FORM_I_ACTION',clean(toks[0]),[subj.text,obj]);
+        return{atoms,topic:subj.text};}}
+  }
   if(/^(فهي|فهو|وهي|وهو)$/.test(toks[0])&&topic&&/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[1]??'')){const rel=arRelationOf(toks[1]);let objs=arObjects(toks,2);if(toks[2]==='ما')objs=arObjects(toks,4);for(const o of objs)emit(arVerbRoot(toks[1]),rel?'IS_A':'FORM_I_ACTION',rel??clean(toks[1]),[topic,o]);if(atoms.length)return{atoms,topic};}
   if(/^(لكنها|لكنه|لكنهم)$/.test(toks[0])&&topic&&toks[1]){verbAtomEarly(toks,topic,prov,pol,atoms);if(atoms.length)return{atoms,topic};}
   if(toks[0]==='أما'){
@@ -497,8 +549,11 @@ export function parseArabicClause(clause:string,prov:SoilAtom['provenance'],topi
        const objs=arObjects(toks,ai3+2);
        if(subj){modalSubj=subj.text;for(const o of objs) atoms.unshift(mk({root:arVerbRoot(toks[ai3+1]),wazn:'FORM_I_ACTION',predicate:clean(toks[ai3+1]),args:[subj.text,o],polarity:pol,provenance:prov}));}
      }}
-    const attrEntity=(/^(قطر|محيط)_ال/.test(name)?name.split('_').slice(1).join('_'):(modalSubj||topic||name));
-    if(name) emit(soilRootOf(name),'ATTR_VALUE',name,[attrEntity],{name,value:parseFloat(toks[numI]),unit:/^و\d+$/.test(toks[numI+1])?(toks[numI+2]??''): (/^(منها|منه|فيها|فيه)$/.test(toks[numI+1])?'':toks[numI+1])});
+    let lahuEntity='';{const li=toks.findIndex((t,idx)=>idx<numI&&/^(له|لها|لهم)$/.test(t));
+      if(li>0){for(const st of [li-3,li-2,li-1]){if(st<0)continue;const cand=arNPAt(toks,st,'subject');if(cand&&cand.end===li){lahuEntity=cand.text;break;}}}}
+    if(/بنسبة/.test(name))name='نسبة';
+    const attrEntity=lahuEntity||(/^(قطر|محيط)_ال/.test(name)?name.split('_').slice(1).join('_'):(modalSubj||topic||name));
+    if(name) emit(soilRootOf(name),'ATTR_VALUE',name,[attrEntity],{name,value:parseFloat(toks[numI]),unit:/^و\d+$/.test(toks[numI+1])?(toks[numI+2]??''): (/^(منها|منه|فيها|فيه|هذا|هذه|ذلك|تلك|عنها|عنه|عليها|عليه)$/.test(toks[numI+1])?'':toks[numI+1])});
     const num2=toks.findIndex((t,idx)=>idx>numI+2&&/^-?\d+(\.\d+)?(-\d+(\.\d+)?)?$/.test(t));
     if(num2>0&&toks[num2+1]){let st2=num2;while(st2>0&&/^(نحو|حوالي|في|من|بين)$/.test(toks[st2-1]))st2--;let nm2=clean(toks.slice(Math.max(numI+2,st2-3),st2).join(' ').replace(/^و(?=ال)/,''));if(/يعادل|يقابل/.test(nm2))nm2=toks[num2+1]==='%'?'نسبة':(topic||'قيمة');if(/^(يتراوح|تتراوح)$/.test(toks[0]))nm2=name;if(nm2)emit(soilRootOf(nm2),'ATTR_VALUE',nm2,[topic||nm2],{name:nm2,value:parseFloat(toks[num2]),unit:toks[num2+1]});}
     const vhi=toks.findIndex((t,idx)=>idx>numI&&/^[يتنأ][\u0621-\u064a]{2,}(ها|ه)$/.test(t));
@@ -1217,7 +1272,7 @@ export function parseArabicClause(clause:string,prov:SoilAtom['provenance'],topi
     if(np1&&verbFem===topicFem&&np1.text!==topic){
       const head=toks[1];
       const conjunct=/^و[\u0621-\u064a]{2,}$/.test(toks[np1.end]??'');
-      const indefIdafa=!/^ال/.test(head)&&np1.text.includes('_ال');
+      const indefIdafa=!/^ال/.test(head)&&!/(ه|ها)$/.test(head)&&np1.text.includes('_ال'); // جزؤه الحقيقي: possessive-enclitic NP is VSO subject, not object
       if(!AR_QUANT.has(head)&&(verbFem!==arFem(head)||indefIdafa||conjunct)){
         verbAtom(toks[0],[topic],1);
         if(atoms.length)return{atoms,topic};
