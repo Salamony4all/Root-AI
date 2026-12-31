@@ -2,6 +2,7 @@ import type { SoilAtom } from './soilIr';
 import { extractRootFromBareStem } from './unzipper';
 import { DEFAULT_LEXICON } from './lexicon';
 import { hasIstiaara, hasKinaya, hasMajaz, sajPairs } from './ontology';
+import { hasHusnTalil, gharabaOf } from './remainingRules';
 const rootOf = (w: string) => { try { return extractRootFromBareStem(w, DEFAULT_LEXICON); } catch { return ''; } };
 
 /**
@@ -25,6 +26,7 @@ export interface RhetoricVector {
   hadhf: boolean; istifham: boolean; tibaq: boolean; jinas: boolean;
   iltifat: boolean; fasaha: number; ijaz: number;
   istiaara: boolean; kinaya: boolean; saj: boolean; majaz: boolean;
+  tawriya: boolean; husnTalil: boolean; gharaba: number;
 }
 const strip = (s: string) => s.replace(/[\u064b-\u0652\u0640]/g, '');
 const toks = (s: string) => strip(s).replace(/[.,;:!?؟،؛()«»"]/g, ' ').split(/\s+/).filter(Boolean);
@@ -51,6 +53,7 @@ export function rhetoricVector(claim: string): RhetoricVector {
     fasaha: fasahaOf(claim),
     ijaz: t.length ? Math.min(1, 6 / t.length) : 0,
     istiaara: hasIstiaara(claim), kinaya: hasKinaya(claim), saj: sajPairs(claim) > 0, majaz: hasMajaz(claim),
+    tawriya: false, husnTalil: hasHusnTalil(claim), gharaba: gharabaOf(claim),
   };
 }
 /** Fasaha floor: تعقيد (long idafa glue), تنافر (adjacent same-root
@@ -63,6 +66,7 @@ export function fasahaOf(surface: string): number {
     if (a && a === rootOf(t[i].replace(/^ال/, '')) && t[i - 1] !== t[i]) score -= 0.1;
   }
   if (t.some((w) => PARTICLE_ARG.test(w))) score -= 0.3;
+  score -= Math.min(0.15, gharabaOf(surface) * 0.15); // FA-04 غرابة
   return Math.max(0, Math.min(1, score));
 }
 export const coreKey = (a: SoilAtom) => `${a.predicate}|${a.args.join(',')}|${a.polarity}`;

@@ -6,6 +6,7 @@ import { applySkeletonGrammar } from './skeletonGrammar';
 import { applyBalagha } from './balagha';
 import { applyOntology } from './ontology';
 import { applyGrammarEquations } from './grammarEquations';
+import { applyRemainingRules } from './remainingRules';
 import { analyzeWeakSurface } from './weakSarf';
 const STOP=new Set(['the','a','an','is','are','was','were','be','been','about','approximately','it','its','this','that','of','on','in','to','than','because','due']);
 export function normalizeSoilKey(s:string):string{return s.toLowerCase().replace(/[\u064b-\u0652\u0640]/g,'').replace(/[^a-z0-9\u0621-\u064a]+/g,'_').replace(/^_+|_+$/g,'').split('_').filter(w=>w&&!STOP.has(w)).join('_');}
@@ -1682,5 +1683,5 @@ export function parseDocumentClaims(text:string, source:string, tier:ProvenanceT
     }
   }
   const seen=new Set<string>();
-  return applyGrammarEquations(applyOntology(applyBalagha(applySkeletonGrammar(resolveDiscourse(out.filter(a=>a.predicate&&a.args.every(Boolean)))),text),text),text).filter(a=>{const k=`${a.predicate}|${a.args.join(',')}|${a.polarity}|${a.attr?.value??''}`; if(seen.has(k))return false; seen.add(k); return true;});
+  return applyRemainingRules(applyGrammarEquations(applyOntology(applyBalagha(applySkeletonGrammar(resolveDiscourse(out.filter(a=>a.predicate&&a.args.every(Boolean)))),text),text),text),text).filter(a=>{const k=`${a.predicate}|${a.args.join(',')}|${a.polarity}|${a.attr?.value??''}`; if(seen.has(k))return false; seen.add(k); return true;});
 }

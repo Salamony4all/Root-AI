@@ -15,7 +15,7 @@ test('coverage matrix: five domains, equations, honest statuses', () => {
   for (const d of ['alphabet', 'sarf', 'nahw', 'balagha', 'fasaha'] as const)
     assert.ok(sum.byDomain[d].total >= 7, d);
   assert.ok(ARABIC_RULES.every((r) => r.equation.length > 5 && r.evidence.length > 3));
-  assert.ok(sum.missing > 0 && sum.partial > 0); // not complete: no breakthrough claim
+  assert.equal(sum.missing, 0); assert.ok(sum.partial > 0); // no missing, partials remain: no breakthrough claim
   assert.ok(sum.highestMissing.length > 0);
 });
 
