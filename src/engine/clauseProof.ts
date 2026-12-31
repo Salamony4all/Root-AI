@@ -51,6 +51,10 @@ export interface ClauseVerdict extends ClauseSegment {
    * reading/growth surface. Unverified growth, verdict unchanged,
    * never VERIFIED from soil. */
   soilCorrections: string[];
+  /** Number of tied readings when status is AMBIGUOUS_TIE (reading
+   * holds only the first, shown braced); 0 otherwise. A tie is
+   * never silently collapsed to its first reading. */
+  tiedReadings: number;
 }
 
 export type ClauseCompositionStatus =
@@ -73,6 +77,10 @@ export interface ClauseCompositionResult {
   unresolvedClauses: string[];
   tokenCoverageDis: number;
   tokenCoverageResolved: number;
+  /** Clause tokens exactly partition the input tokens, in order.
+   * If false, composition is downgraded (never COMPOSED_*) and
+   * coverage is measured against the input, not the clauses. */
+  partitionOk: boolean;
   latencyMs: number;
 }
 
@@ -375,36 +383,49 @@ export function composeClauseProof(
   sentence: string,
   corpus: LexiconCorpus,
 ): ClauseCompositionResult {
-  const t0 = Date.now();
+  const t0 = performance.now();
+  const inputTokens = sentence.trim().split(/\s+/).filter(Boolean);
   const segments = segmentClauses(sentence, corpus);
-  // Latency (exact equivalence): attestation map is corpus-level;
-  // hoisting avoids per-clause index signature checks. Same map,
-  // same corrections, verdicts untouched.
-  const attestation = getOrBuildLexiconIndex(corpus).attestationByBare;
+  // Latency (exact equivalence): attestation map is corpus-level and
+  // built lazily — only when a clause surface actually needs pack
+  // correction (empty/dup-only inputs never pay the index build).
+  // Same map, same corrections, verdicts untouched.
+  let attestation: ReturnType<typeof getOrBuildLexiconIndex>['attestationByBare'] | null = null;
+  const getAttestation = () =>
+    (attestation ??= getOrBuildLexiconIndex(corpus).attestationByBare);
+  // Latency (exact equivalence): the beam is a pure function of
+  // (clause text, corpus), so a repeated clause text reuses its
+  // verdict verbatim instead of re-running the beam. Adjacent
+  // identical chunks are still HALT-guarded below before any reuse.
+  const beamCache = new Map<string, UnvoweledBeamResult>();
   const clauses: ClauseVerdict[] = segments.map((seg, idx) => {
     // Duplicated adjacent chunk: never compose two proven copies.
     if ((idx > 0 && seg.text === segments[idx - 1].text) || hasDuplicatedPP(seg.tokens, corpus)) {
       return {
         ...seg, status: 'HALT' as const, haltCategory: 'DUPLICATED_PP',
         reading: null, growth: seg.text, unresolved: [seg.text], latencyMs: 0,
-        soilCorrections: [],
+        soilCorrections: [], tiedReadings: 0,
       };
     }
-    const r = disambiguateUnvoweledSentence(seg.text, corpus);
+    const cached = beamCache.get(seg.text);
+    const r = cached ?? disambiguateUnvoweledSentence(seg.text, corpus);
+    if (!cached) beamCache.set(seg.text, r);
     // Stem correctness, weakest placement: pack-soil correction of
     // the reading/growth surface only, after the verdict. Status,
     // tie, and halt category are untouched; corrections are named
     // unverified growth for Mohamed, the verifier.
     const soilCorrections: string[] = [];
     const correct = (surface: string | null, growth: boolean): string | null => {
-      if (!surface || attestation.size === 0) return surface;
+      if (!surface) return surface;
+      const att = getAttestation();
+      if (att.size === 0) return surface;
       const c = correctReadingWithPack(
         {
           status: r.status, originalInput: seg.text,
           restoredVocalization: growth ? null : surface,
           growthVocalization: growth ? surface : null,
         },
-        attestation,
+        att,
         { applyToGrowth: growth },
       );
       for (const x of c.corrections) soilCorrections.push(`${x.before} -> ${x.after} (attestation pack, unverified)`);
@@ -423,33 +444,54 @@ export function composeClauseProof(
       reading,
       growth: correct(r.growthVocalization ?? null, true),
       unresolved: r.growthUnresolved ?? [],
-      latencyMs: r.latencyMs,
+      // Cache hit: no beam ran for this clause; report 0, not the
+      // original clause's latency copied over.
+      latencyMs: cached ? 0 : r.latencyMs,
       soilCorrections,
+      tiedReadings: r.status === 'AMBIGUOUS_TIE' ? r.tiedReadings.length : 0,
     };
   });
 
-  const proven = clauses.filter((c) => c.status === 'DISAMBIGUATED');
-  const tied = clauses.filter((c) => c.status === 'AMBIGUOUS_TIE');
-  const halted = clauses.filter((c) => c.status === 'HALT');
-  const totalTokens = clauses.reduce((a, c) => a + c.tokens.length, 0) || 1;
+  // Honesty guards. (a) Partition: clause tokens must be exactly the
+  // input tokens in order — coverage over a subset must never read
+  // as coverage of the sentence. (b) A DIS/TIE clause with no reading
+  // surface proves nothing composable: it counts as unresolved here
+  // (its beam status is preserved on the clause) instead of being
+  // silently dropped from the composed reading at full coverage.
+  // (c) Empty input composes nothing: HALT_GROWTH, never a vacuous
+  // COMPOSED_DISAMBIGUATED.
+  const flat = clauses.flatMap((c) => c.tokens);
+  const partitionOk =
+    flat.length === inputTokens.length &&
+    flat.every((t, i) => t === inputTokens[i]) &&
+    clauses.every((c, i) =>
+      c.startToken === clauses.slice(0, i).reduce((a, x) => a + x.tokens.length, 0));
+  const proven = clauses.filter((c) => c.status === 'DISAMBIGUATED' && c.reading);
+  const tied = clauses.filter((c) => c.status === 'AMBIGUOUS_TIE' && c.reading);
+  const unresolved = clauses.filter(
+    (c) => c.status === 'HALT' || !c.reading,
+  );
+  const totalTokens = inputTokens.length || 1;
   const disTokens = proven.reduce((a, c) => a + c.tokens.length, 0);
   const resolvedTokens = disTokens + tied.reduce((a, c) => a + c.tokens.length, 0);
 
   const status: ClauseCompositionStatus =
-    halted.length === 0 && tied.length === 0
-      ? 'COMPOSED_DISAMBIGUATED'
-      : halted.length === 0
-        ? 'COMPOSED_TIE'
-        : proven.length + tied.length > 0
+    clauses.length === 0
+      ? 'HALT_GROWTH'
+      : !partitionOk || unresolved.length > 0
+        ? proven.length + tied.length > 0
           ? 'PARTIAL_PROOF'
-          : 'HALT_GROWTH';
+          : 'HALT_GROWTH'
+        : tied.length === 0
+          ? 'COMPOSED_DISAMBIGUATED'
+          : 'COMPOSED_TIE';
 
   const composedReading = clauses
     .map((c) =>
-      c.status === 'DISAMBIGUATED'
+      c.status === 'DISAMBIGUATED' && c.reading
         ? c.reading
-        : c.status === 'AMBIGUOUS_TIE'
-          ? `{${c.reading ?? c.text}}`
+        : c.status === 'AMBIGUOUS_TIE' && c.reading
+          ? `{${c.reading}}`
           : `[${c.growth ?? c.text}]`,
     )
     .join(' ');
@@ -462,9 +504,10 @@ export function composeClauseProof(
     composedReading,
     provenClauses: proven.length,
     tiedClauses: tied.length,
-    unresolvedClauses: halted.map((c) => c.text),
-    tokenCoverageDis: disTokens / totalTokens,
-    tokenCoverageResolved: resolvedTokens / totalTokens,
-    latencyMs: Date.now() - t0,
+    unresolvedClauses: unresolved.map((c) => c.text),
+    tokenCoverageDis: Math.min(1, disTokens / totalTokens),
+    tokenCoverageResolved: Math.min(1, resolvedTokens / totalTokens),
+    partitionOk,
+    latencyMs: performance.now() - t0,
   };
 }

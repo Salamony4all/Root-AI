@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compileSoilClaims, parseSoilGoal, resolveSoilAtoms, solveSoilGoal } from './soilIr';
+import { compileSoilClaims, parseSoilGoal, resolveSoilAtoms, solveSoilGoal, transitiveClosure, weakestTier } from './soilIr';
 import { buildVerifierPacket } from './verifierLoop';
 import { DEFAULT_LEXICON } from './lexicon';
 import { buildDictionaryEnrichedCorpus } from './dictionary';
@@ -86,4 +86,65 @@ test('dialogue turn2 reasons over soil atoms stored turn1', async () => {
   const t2 = await processDialogueTurn({ ...base, userInput: 'Does ice float on water?', state: t1.nextState });
   assert.equal(t2.assistantMessage.verifierPacket?.reasoning?.status, 'PROVED_TRUE');
   assert.notEqual(t2.assistantMessage.status, 'VERIFIED');
+});
+
+// Authored SMOKE probe: weakest-tier inheritance across turn-2 soil
+// reasoning — conclusion never promoted above its weakest premise,
+// and never verified at any tier (Mohamed is the verifier).
+test('mixed-tier chain inherits weakest premise tier, stays unverified', () => {
+  const pool = [
+    ...compileSoilClaims(['Zorblax is a mineral'], 'user', 'USER'),
+    ...compileSoilClaims(['A mineral is a solid'], SRC), // WEB_PROSE
+  ];
+  const r = ask('Is zorblax a solid?', pool);
+  assert.equal(r.status, 'PROVED_TRUE');
+  assert.equal(r.inheritedTier, 'WEB_PROSE');
+  assert.equal(r.verified, false);
+  assert.match(r.provenance.join('\n'), /zorblax -> mineral -> solid/);
+  assert.equal(weakestTier(pool), 'WEB_PROSE');
+  assert.equal(weakestTier([]), null);
+});
+
+test('closure conclusion faces defeasible precedence at inherited tier', () => {
+  // USER chain (inherited USER) defeats WEB_PROSE direct negation.
+  const userChain = [
+    ...compileSoilClaims(['Zorblax is not a solid'], SRC),
+    ...compileSoilClaims(['Zorblax is a mineral', 'A mineral is a solid'], 'user', 'USER'),
+  ];
+  const r1 = ask('Is zorblax a solid?', userChain);
+  assert.equal(r1.status, 'PROVED_TRUE');
+  assert.equal(r1.inheritedTier, 'USER');
+  assert.equal(r1.verified, false); // USER tier is not verification
+  assert.ok(r1.defeated.some((a) => a.polarity === 'NEGATIVE' && a.provenance.tier === 'WEB_PROSE'));
+  // WEB_PROSE chain loses to USER direct negation.
+  const webChain = [
+    ...compileSoilClaims(['Zorblax is a mineral', 'A mineral is a solid'], SRC),
+    ...compileSoilClaims(['Zorblax is not a solid'], 'user', 'USER'),
+  ];
+  const r2 = ask('Is zorblax a solid?', webChain);
+  assert.equal(r2.status, 'PROVED_FALSE');
+  assert.equal(r2.inheritedTier, 'USER');
+  assert.equal(r2.verified, false);
+});
+
+test('solver-path and unproved results carry honest inherited tier', () => {
+  const sym = ask('Does beta interact with alpha?'); // Form VI symmetry via solver
+  assert.equal(sym.status, 'PROVED_TRUE');
+  assert.equal(sym.inheritedTier, 'WEB_PROSE');
+  assert.equal(sym.verified, false);
+  const gap = ask('Is zorblax a gas?');
+  assert.equal(gap.status, 'UNPROVED');
+  assert.equal(gap.inheritedTier, null);
+  assert.equal(gap.verified, false);
+});
+
+test('closure dedupes alternative derivations to strongest weakest-link', () => {
+  const pool = [
+    ...compileSoilClaims(['Zorblax is a mineral', 'A mineral is a solid'], SRC),
+    ...compileSoilClaims(['Zorblax is a crystal', 'A crystal is a solid'], 'user', 'USER'),
+  ];
+  const derived = transitiveClosure(pool).filter((a) => a.predicate === 'is_a' && a.args[0] === 'zorblax' && a.args[1] === 'solid');
+  assert.equal(derived.length, 1);
+  assert.equal(derived[0].provenance.tier, 'USER');
+  assert.equal(derived[0].verified, false);
 });

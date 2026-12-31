@@ -212,7 +212,19 @@ export interface SoilSolveResult {
   provenance: string[];
   defeated: SoilAtom[];
   abduction: { missingPremise: string; lookupQuery: string; question: string } | null;
+  /** Weakest premise tier the conclusion inherits; null when UNPROVED.
+   *  Even USER tier stays verified:false — Mohamed is the verifier. */
+  inheritedTier: ProvenanceTier | null;
   verified: false;
+}
+
+/** Weakest (lowest-rank) tier among premises; null for no premises. */
+export function weakestTier(atoms: readonly SoilAtom[]): ProvenanceTier | null {
+  let weakest: ProvenanceTier | null = null;
+  for (const a of atoms) {
+    if (!weakest || TIER_RANK[a.provenance.tier] < TIER_RANK[weakest]) weakest = a.provenance.tier;
+  }
+  return weakest;
 }
 
 /** Parse a turn-2 yes/no goal into an atom-shaped query, or null. */
@@ -293,25 +305,29 @@ export function transitiveClosure(atoms: readonly SoilAtom[]): SoilAtom[] {
     for (const e of edges) adj.set(e.args[0], [...(adj.get(e.args[0]) ?? []), e]);
     const direct = new Set(edges.map((e) => `${e.args[0]}>${e.args[1]}`));
     for (const start of adj.keys()) {
-      // BFS carrying weakest premise tier: derived atom never promoted
-      // above its weakest link (WEB_PROSE chain stays WEB_PROSE).
+      // BFS carrying weakest premise tier + path: derived atom never
+      // promoted above its weakest link (WEB_PROSE chain stays
+      // WEB_PROSE). Alternative derivations keep the strongest
+      // weakest-link (maximin), one atom per conclusion.
       const best = new Map<string, ProvenanceTier>([[start, 'USER']]);
-      const queue: Array<{node:string;tier:ProvenanceTier;root:string;wazn:SoilAtom['wazn']}> =
-        (adj.get(start) ?? []).map((e) => ({node:e.args[1],tier:e.provenance.tier,root:e.root,wazn:e.wazn}));
+      const queue: Array<{node:string;tier:ProvenanceTier;root:string;wazn:SoilAtom['wazn'];path:string[]}> =
+        (adj.get(start) ?? []).map((e) => ({node:e.args[1],tier:e.provenance.tier,root:e.root,wazn:e.wazn,path:[start,e.args[1]]}));
       while (queue.length) {
         const cur = queue.shift()!;
         const prev = best.get(cur.node);
         if (prev && TIER_RANK[prev] >= TIER_RANK[cur.tier]) continue;
         best.set(cur.node, cur.tier);
         if (cur.node !== start && !direct.has(`${start}>${cur.node}`)) {
-          out.push({ id: `CLOSURE-${pred}-${start}-${cur.node}`, root: cur.root, wazn: cur.wazn,
+          const derived: SoilAtom = { id: `CLOSURE-${pred}-${start}-${cur.node}`, root: cur.root, wazn: cur.wazn,
             predicate: pred, args: [start, cur.node], polarity: 'POSITIVE', verified: false,
             provenance: { tier: cur.tier, source: `transitive-closure:${pred}`,
-              claim: `${pred} chain ${start} -> ... -> ${cur.node} (weakest premise ${cur.tier})` } });
+              claim: `${pred} chain ${cur.path.join(' -> ')} (weakest premise ${cur.tier})` } };
+          const at = out.findIndex((a) => a.id === derived.id);
+          if (at >= 0) out[at] = derived; else out.push(derived);
         }
         for (const e of adj.get(cur.node) ?? []) {
           const tier = TIER_RANK[e.provenance.tier] < TIER_RANK[cur.tier] ? e.provenance.tier : cur.tier;
-          queue.push({node:e.args[1],tier,root:e.root,wazn:e.wazn});
+          queue.push({node:e.args[1],tier,root:e.root,wazn:e.wazn,path:[...cur.path,e.args[1]]});
         }
       }
     }
@@ -340,15 +356,21 @@ export function solveSoilGoal(goal: SoilAtom, atoms: readonly SoilAtom[]): SoilS
     }
     scoped = atoms.filter((a) => keep.has(a.id));
   }
-  const { kept: baseKept, defeated } = resolveSoilAtoms(scoped);
-  const kept = [...baseKept, ...transitiveClosure(baseKept)];
+  const { kept: baseKept, defeated: baseDefeated } = resolveSoilAtoms(scoped);
+  // Derived closure atoms face the same defeasible precedence as base
+  // atoms, at their inherited weakest tier: a USER-tier chain defeats
+  // a WEB_PROSE direct negation, and a USER direct negation defeats a
+  // WEB_PROSE chain. Equal-tier conflict keeps the direct atom.
+  const resolved = resolveSoilAtoms([...baseKept, ...transitiveClosure(baseKept)]);
+  const kept = resolved.kept;
+  const defeated = [...baseDefeated, ...resolved.defeated];
   const facts: IRFactNode[] = kept.filter((a) => !a.attr).map((a) => ({
     kind: 'FACT', id: a.id, atoms: [atomToIR(a)],
     provenance: `${a.provenance.tier}:${a.provenance.source}`, rawText: a.provenance.claim,
     language: 'en', anaphora: [],
   }));
   const direct=kept.find((a)=>a.predicate===goal.predicate&&a.args.length===goal.args.length&&a.args.every((x,i)=>headMatch(x,goal.args[i])));
-  if(direct)return{status:direct.polarity===goal.polarity?'PROVED_TRUE':'PROVED_FALSE',explanation:`${direct.predicate}(${direct.args.join(', ')})`,provenance:[direct,...kept.filter((a)=>a.attr&&a.args.some((x)=>goal.args.some((g)=>headMatch(x,g))))].slice(0,24).map((a)=>`${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}] \u2190 ${a.provenance.tier} ${a.provenance.source}`),defeated,abduction:null,verified:false};
+  if(direct)return{status:direct.polarity===goal.polarity?'PROVED_TRUE':'PROVED_FALSE',explanation:`${direct.predicate}(${direct.args.join(', ')})`,provenance:[direct,...kept.filter((a)=>a.attr&&a.args.some((x)=>goal.args.some((g)=>headMatch(x,g))))].slice(0,24).map((a)=>`${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}] \u2190 ${a.provenance.tier} ${a.provenance.source}: ${a.provenance.claim}`),defeated,abduction:null,inheritedTier:direct.provenance.tier,verified:false};
   const res = solveDefeasibleGoal({
     goal: atomToIR(goal), irFacts: facts,
     irAttrFacts: kept.filter((a) => a.attr).map((a) => ({ kind: 'ATTR_FACT' as const, id: a.id,
@@ -356,14 +378,25 @@ export function solveSoilGoal(goal: SoilAtom, atoms: readonly SoilAtom[]): SoilS
       attr: a.attr!.name, value: a.attr!.value, unit: a.attr!.unit,
       provenance: `${a.provenance.tier}:${a.provenance.source}`, rawText: a.provenance.claim, language: 'en' as const })), irRules: waznAxiomRules(), language: 'en',
   });
-  const provenance = kept.slice(0, 24).map((a) => `${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}] ← ${a.provenance.tier} ${a.provenance.source}`);
+  const line = (a: SoilAtom) => `${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}] ← ${a.provenance.tier} ${a.provenance.source}: ${a.provenance.claim}`;
   if (res.status !== 'UNPROVED') {
-    return { status: res.status, explanation: res.explanationEn, provenance, defeated, abduction: null, verified: false };
+    // Premises are the solver's referenced facts when it names them;
+    // otherwise fall back conservatively to kept atoms sharing the
+    // goal's entities/predicate — inherited tier is their weakest,
+    // never promoted, and the conclusion stays unverified growth.
+    const byId = new Map(kept.map((a) => [a.id, a]));
+    const referenced = [...new Set(res.refs)].map((id) => byId.get(id)).filter((a): a is SoilAtom => Boolean(a));
+    const premises = referenced.length ? referenced
+      : kept.filter((a) => a.predicate === goal.predicate || a.args.some((x) => goal.args.some((g) => headMatch(x, g))));
+    return { status: res.status, explanation: res.explanationEn,
+      provenance: (premises.length ? premises : kept).slice(0, 24).map(line),
+      defeated, abduction: null, inheritedTier: weakestTier(premises.length ? premises : kept), verified: false };
   }
+  const provenance = kept.slice(0, 24).map(line);
   const gap: AbductiveGap | undefined = res.abductiveGaps?.[0];
   const missing = gap?.promptEn ?? `Missing premise linking ${goal.args.join(' and ')} via ${goal.predicate}`;
   const lookup = gap?.researchTerm ?? `${displayKey(goal.args[0] ?? '')} ${displayKey(goal.predicate)}`.trim();
-  return { status: 'UNPROVED', explanation: '', provenance, defeated, verified: false,
+  return { status: 'UNPROVED', explanation: '', provenance, defeated, inheritedTier: null, verified: false,
     abduction: { missingPremise: missing, lookupQuery: lookup,
       question: `To close this proof I need one premise: is ${displayKey(goal.args[0] ?? '')} linked by ${displayKey(goal.predicate)}${goal.args[1] ? ` to ${displayKey(goal.args[1])}` : ''}? Assert it, or I fetch soil for "${lookup}".` } };
 }

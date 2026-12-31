@@ -149,3 +149,72 @@ test('smoke: discourse adjuncts, bima-anna, prep-anna, min al-mutawaqqa', () => 
     'HALT_GROWTH',
   );
 });
+
+test('smoke: composition honesty guards (empty, partition, tie count, equivalence)', () => {
+  // Empty/whitespace composes nothing — never vacuous COMPOSED_*.
+  for (const s of ['', '   ']) {
+    const r = composeClauseProof(s, corpus);
+    assert.equal(r.status, 'HALT_GROWTH', JSON.stringify(s));
+    assert.equal(r.wholeSentenceVerified, false);
+    assert.equal(r.tokenCoverageDis, 0);
+    assert.equal(r.clauses.length, 0);
+  }
+  // Tie is named with its alternative count, first reading braced only.
+  const tie = composeClauseProof('ضرب موسى عيسى', corpus);
+  assert.equal(tie.status, 'COMPOSED_TIE');
+  assert.ok(tie.clauses[0].tiedReadings >= 2, JSON.stringify(tie.clauses[0]));
+  assert.ok(tie.composedReading.startsWith('{') && tie.composedReading.endsWith('}'));
+  assert.equal(tie.tokenCoverageDis, 0);
+  assert.equal(tie.tokenCoverageResolved, 1);
+  // Exact verdict equivalence spot: per-clause status equals the beam
+  // run directly on that clause (dup-PP guard excepted), partition
+  // holds, coverage recomputes against the input token count, and
+  // wholeSentenceVerified is false in every case — including the
+  // all-DIS and legitimately-repeated-coordination cases.
+  const cases = [
+    'ضرب موسى عيسى',
+    'كتبت الطالب الدرس',
+    'كتب الطالب الدرس في المدرسة ثم قرأ الكتاب الجديد في المكتبة لأن المعلم طلب ذلك منه',
+    'كتب الطالب الدرس في المدرسة الكبيرة ثم كتب الطالب الدرس في المدرسة الكبيرة',
+    'كتب الطالب الدرس في المدرسة في المدرسة',
+    'على الرغم من الصعوبات كتب الطالب الدرس في المدرسة الكبيرة أمس',
+    'كتب الطالب الدرس الطويل في المدرسة الكبيرة ثم قرأ الكتاب الجديد في المكتبة القريبة أمس',
+  ];
+  for (const s of cases) {
+    const r = composeClauseProof(s, corpus);
+    assert.equal(r.wholeSentenceVerified, false, s);
+    assert.equal(r.partitionOk, true, s);
+    assert.deepEqual(r.clauses.flatMap((c) => c.tokens), s.trim().split(/\s+/), s);
+    const disTok = r.clauses
+      .filter((c) => c.status === 'DISAMBIGUATED' && c.reading)
+      .reduce((a, c) => a + c.tokens.length, 0);
+    assert.equal(r.tokenCoverageDis, disTok / s.trim().split(/\s+/).length, s);
+    for (const c of r.clauses) {
+      if (c.haltCategory === 'DUPLICATED_PP') continue;
+      assert.equal(c.status, disambiguateUnvoweledSentence(c.text, corpus).status, c.text);
+      if (c.status === 'DISAMBIGUATED') assert.ok(c.reading, c.text);
+      if (c.status === 'AMBIGUOUS_TIE') assert.ok(c.tiedReadings >= 2, c.text);
+    }
+    // Status mapping recomputed independently from clause verdicts.
+    const unresolved = r.clauses.filter((c) => c.status === 'HALT' || !c.reading).length;
+    const expected =
+      unresolved === 0 && r.tiedClauses === 0 ? 'COMPOSED_DISAMBIGUATED'
+      : unresolved === 0 ? 'COMPOSED_TIE'
+      : r.provenClauses + r.tiedClauses > 0 ? 'PARTIAL_PROOF' : 'HALT_GROWTH';
+    assert.equal(r.status, expected, s);
+    assert.ok(Number.isFinite(r.latencyMs) && r.latencyMs >= 0, s);
+  }
+  // Non-adjacent repeated clause text reuses the beam verdict
+  // exactly (cache): identical status/reading, latency reported 0
+  // for the cache hit. (Adjacent identical chunks stay HALT-guarded.)
+  const rep = composeClauseProof(
+    'كتب الطالب الدرس في المدرسة ثم قرأ الكتاب الجديد في المكتبة لأن المعلم طلب ذلك منه ثم قرأ الكتاب الجديد في المكتبة',
+    corpus,
+  );
+  const dup = rep.clauses.filter((c) => c.text === 'ثم قرأ الكتاب الجديد في المكتبة');
+  assert.equal(dup.length, 2, JSON.stringify(rep.clauses.map((c) => c.text)));
+  assert.equal(dup[1].status, dup[0].status);
+  assert.equal(dup[1].reading, dup[0].reading);
+  assert.equal(dup[1].latencyMs, 0);
+  assert.equal(rep.wholeSentenceVerified, false);
+});

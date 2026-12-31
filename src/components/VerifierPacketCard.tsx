@@ -133,14 +133,12 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
                   <li key={a.id}>{a.predicate}({a.args.join(', ')}) [{a.root}/{a.wazn}] ← {a.provenance.tier} {a.provenance.source}</li>
                 ))}
               </ul>
-              {packet.reasoning && <p>Reasoning: {packet.reasoning.status} — derived from soil atoms, still unverified.</p>}
-              {packet.schema && <p>Schema: {packet.schema.id} — invariant root/wazn pattern, unverified.</p>}
             </div>
           )}
 
           {(packet.reasoning || packet.schema || packet.revision || packet.plan) && (
             <div className="space-y-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-              {packet.reasoning && <p>Turn-2 reasoning: {packet.reasoning.status} — derived, still unverified.</p>}
+              {packet.reasoning && <p>Turn-2 reasoning: {packet.reasoning.status}{packet.reasoning.inheritedTier ? ` · inherited tier ${packet.reasoning.inheritedTier} (weakest premise)` : ''} — derived from soil, still unverified; you verify.</p>}
               {packet.reasoning?.provenance?.slice(0, 6).map((pr) => <p key={pr} className="font-mono text-[11px]">{pr}</p>)}
               {packet.schema && <p>Schema: {packet.schema.id} — invariant root/wazn pattern, unverified.</p>}
               {packet.schemaInstance?.length > 0 && <p>Schema instance: {packet.schemaInstance.map((a) => `${a.predicate}(${a.args.join(', ')})`).join('; ')} (unverified)</p>}
