@@ -58,7 +58,7 @@ export function generateWeakParadigm(root: string, bab?: 'u'|'i'|'a'): WeakParad
   }
   return { root, cls, past, imperfect, imperative, activeParticiple: ap, passiveParticiple: pp, masdar };
 }
-export interface WeakAnalysis { root:string; cls:WeakClass; form:'imperfect'|'past'|'imperative'|'participle'|'form-viii'; }
+export interface WeakAnalysis { root:string; cls:WeakClass; form:'imperfect'|'past'|'imperative'|'participle'|'form-viii'|'derived'; }
 const PERSON = new Set(['ي','ت','أ','ن']);
 /** Inverse equations. Returns every licensed root; caller attests. */
 export function analyzeWeakSurface(word: string): WeakAnalysis[] {
@@ -94,5 +94,98 @@ export function analyzeWeakSurface(word: string): WeakAnalysis[] {
   if (w.length===4 && w[1]==='ا' && w[2]==='ئ') { add(`${w[0]}-و-${w[3]}`,'participle'); add(`${w[0]}-ي-${w[3]}`,'participle'); }
   if (w.length===4 && w[0]==='م' && (w[2]==='و'||w[2]==='ي')) add(`${w[1]}-${w[2]}-${w[3]}`,'participle');
   if (w.length===4 && w[0]==='م' && (w[3]==='و'||w[3]==='ي')) add(`${w[1]}-${w[2]}-${w[3]}`,'participle');
+  for (const d of analyzeDerivedWeakSurface(w)) add(d.root,'derived');
+  return out;
+}
+
+/**
+ * Derived-form weak paradigms (Forms II-X): same i'lal laws, form
+ * prefix/suffix algebra. Ajwaf IV/X/VII/VIII: weak -> alif in past
+ * (أقام/استقال/انقاد/اقتاد), -> ya in imperfect (يقيم/يستقيل), masdar
+ * compensates deleted weak with ة (إقامة/استقالة). Naqis IV/X:
+ * أعطى/يعطي/إعطاء, استدعى/يستدعي. Mithal IV/X: أوقف/يوقف, استوقف
+ * (C1 retained under hamza prefix, unlike Form I يجد). II/V/VI/III
+ * retain the weak letter (قوّم/تعاون/قاوم). Ambiguity و/ي returned.
+ */
+export interface DerivedWeakParadigm { root:string; cls:WeakClass; form:number; past:string; imperfect:string; masdar:string|null; activeParticiple:string|null; }
+export function generateDerivedWeakParadigm(root:string, form:number): DerivedWeakParadigm|null {
+  const [c1,c2,c3]=root.replace(/-/g,'').split(''); const cls=classifyRoot(root);
+  if(!c3||form<2||form>10) return null;
+  let past='',imperfect='',masdar:string|null=null,ap:string|null=null;
+  if(cls.startsWith('ajwaf')){
+    if(form===2){past=`${c1}${c2}ّ${c3}`;imperfect=`ي${c1}${c2}ّ${c3}`;masdar=`ت${c1}${c2}ي${c3}`;}
+    else if(form===3){past=`${c1}ا${c2}${c3}`;imperfect=`ي${c1}ا${c2}${c3}`;masdar=`م${c1}ا${c2}${c3}ة`;}
+    else if(form===4){past=`أ${c1}ا${c3}`;imperfect=`ي${c1}ي${c3}`;masdar=`إ${c1}ا${c3}ة`;ap=`م${c1}ي${c3}`;}
+    else if(form===5){past=`ت${c1}${c2}ّ${c3}`;imperfect=`يت${c1}${c2}ّ${c3}`;}
+    else if(form===6){past=`ت${c1}ا${c2}${c3}`;imperfect=`يت${c1}ا${c2}${c3}`;}
+    else if(form===7){past=`ان${c1}ا${c3}`;imperfect=`ين${c1}ا${c3}`;masdar=`ان${c1}ي${c3}ا${c3}`.replace(/(.)\1$/,'$1');masdar=`ان${c1}يا${c3}`;}
+    else if(form===8){past=`ا${c1}تا${c3}`;imperfect=`ي${c1}تا${c3}`;masdar=`ا${c1}تيا${c3}`;}
+    else if(form===10){past=`است${c1}ا${c3}`;imperfect=`يست${c1}ي${c3}`;masdar=`است${c1}ا${c3}ة`;ap=`مست${c1}ي${c3}`;}
+    else return null;
+  } else if(cls.startsWith('naqis')||cls.startsWith('lafif')){
+    const fin=c3;
+    if(form===2){past=`${c1}${c2}ّى`;imperfect=`ي${c1}${c2}ّي`;masdar=`ت${c1}${c2}ية`;}
+    else if(form===3){past=`${c1}ا${c2}ى`;imperfect=`ي${c1}ا${c2}ي`;masdar=`م${c1}ا${c2}اة`;}
+    else if(form===4){past=`أ${c1}${c2}ى`;imperfect=`ي${c1}${c2}ي`;masdar=`إ${c1}${c2}اء`;ap=`م${c1}${c2}ي`;}
+    else if(form===5){past=`ت${c1}${c2}ّى`;imperfect=`يت${c1}${c2}ّى`;}
+    else if(form===6){past=`ت${c1}ا${c2}ى`;imperfect=`يت${c1}ا${c2}ى`;}
+    else if(form===7){past=`ان${c1}${c2}ى`;imperfect=`ين${c1}${c2}ي`;masdar=`ان${c1}${c2}اء`;}
+    else if(form===8){past=`ا${c1}ت${c2}ى`;imperfect=`ي${c1}ت${c2}ي`;masdar=`ا${c1}ت${c2}اء`;}
+    else if(form===10){past=`است${c1}${c2}ى`;imperfect=`يست${c1}${c2}ي`;masdar=`است${c1}${c2}اء`;ap=`مست${c1}${c2}ي`;}
+    else return null;
+    void fin;
+  } else if(cls.startsWith('mithal')){
+    if(form===3){past=`${c1}ا${c2}${c3}`;imperfect=`ي${c1}ا${c2}${c3}`;masdar=`م${c1}ا${c2}${c3}ة`;}
+    else if(form===4){past=`أ${c1}${c2}${c3}`;imperfect=`ي${c1}${c2}${c3}`;masdar=`إي${c2}ا${c3}`;ap=`م${c1}${c2}${c3}`;}
+    else if(form===6){past=`ت${c1}ا${c2}${c3}`;imperfect=`يت${c1}ا${c2}${c3}`;}
+    else if(form===8){past=`ات${c2}${c3}`;imperfect=`يت${c2}${c3}`;masdar=`ات${c2}ا${c3}`;}
+    else if(form===10){past=`است${c1}${c2}${c3}`;imperfect=`يست${c1}${c2}${c3}`;masdar=`استي${c2}ا${c3}`;}
+    else return null;
+  } else return null;
+  return {root,cls,form,past,imperfect,masdar,activeParticiple:ap};
+}
+/** Inverse derived equations. Every licensed root, و/ي ambiguity kept. */
+export function analyzeDerivedWeakSurface(word:string): WeakAnalysis[] {
+  const w=word.replace(/[\u064b-\u0652\u0640]/g,'').replace(/^ال/,'');
+  const out:WeakAnalysis[]=[];
+  const add=(root:string)=>{if(!out.some(o=>o.root===root))out.push({root,cls:classifyRoot(root),form:'derived'});};
+  const both=(c1:string,c3:string)=>{add(`${c1}-و-${c3}`);add(`${c1}-ي-${c3}`);};
+  let m:RegExpMatchArray|null;
+  // ajwaf X/VII/VIII/IV past: استقال انقاد اقتاد أقام ; imperfect يستقيل ينقاد يقتاد يقيم
+  if(m=w.match(/^است(.)ا(.)$/)) both(m[1],m[2]);
+  if(m=w.match(/^[يتنأ]ست(.)ي(.)$/)) both(m[1],m[2]);
+  if(m=w.match(/^ان(.)ا(.)$/)) both(m[1],m[2]);
+  if(m=w.match(/^[يتنأ]ن(.)ا(.)$/)) both(m[1],m[2]);
+  if(m=w.match(/^ا(.)تا(.)$/)) both(m[1],m[2]);
+  if(m=w.match(/^[يتنأ](.)تا(.)$/)) both(m[1],m[2]);
+  if(m=w.match(/^أ(.)ا(.)$/)) both(m[1],m[2]);
+  if((m=w.match(/^[يتنأ](.)ي(.)$/))&&!/^[يتنأ]ست/.test(w)) both(m[1],m[2]);
+  // ajwaf masdars/participles: إقامة استقالة اختيار انقياد مقيم مستقيل مقاومة تقويم
+  if(m=w.match(/^إ(.)ا(.)ة$/)) both(m[1],m[2]);
+  if(m=w.match(/^است(.)ا(.)ة$/)) both(m[1],m[2]);
+  if(m=w.match(/^ا(.)تيا(.)$/)) both(m[1],m[2]);
+  if(m=w.match(/^ان(.)يا(.)$/)) both(m[1],m[2]);
+  if(m=w.match(/^م(.)ي(.)$/)) both(m[1],m[2]);
+  if(m=w.match(/^مست(.)ي(.)$/)) both(m[1],m[2]);
+  if(m=w.match(/^م(.)ا([وي])(.)ة$/)) add(`${m[1]}-${m[2]}-${m[3]}`);
+  if(m=w.match(/^ت(.)([وي])ي(.)$/)) add(`${m[1]}-${m[2]}-${m[3]}`);
+  // naqis IV/X/VII: أعطى يعطي إعطاء استدعى يستدعي انتهى ينتهي ; II masdar تسمية
+  if(m=w.match(/^أ(..)ى$/)) {add(`${m[1][0]}-${m[1][1]}-ي`);add(`${m[1][0]}-${m[1][1]}-و`);}
+  if((m=w.match(/^[يتنأ](..)ي$/))&&w.length===4) add(`${m[1][0]}-${m[1][1]}-ي`);
+  if(m=w.match(/^إ(..)اء$/)) {add(`${m[1][0]}-${m[1][1]}-ي`);add(`${m[1][0]}-${m[1][1]}-و`);}
+  if(m=w.match(/^است(..)ى$/)) {add(`${m[1][0]}-${m[1][1]}-ي`);add(`${m[1][0]}-${m[1][1]}-و`);}
+  if(m=w.match(/^[يتنأ]ست(..)ي$/)) add(`${m[1][0]}-${m[1][1]}-ي`);
+  if(m=w.match(/^ان(..)ى$/)) {add(`${m[1][0]}-${m[1][1]}-ي`);add(`${m[1][0]}-${m[1][1]}-و`);}
+  if((m=w.match(/^[يتنأ]ن(..)ي$/))&&w.length===5) add(`${m[1][0]}-${m[1][1]}-ي`);
+  if(m=w.match(/^ت(..)ية$/)) add(`${m[1][0]}-${m[1][1]}-ي`);
+  if(m=w.match(/^است(..)اء$/)) {add(`${m[1][0]}-${m[1][1]}-ي`);add(`${m[1][0]}-${m[1][1]}-و`);}
+  // mithal IV/X: أوقف يوقف إيقاف استوقف يستوقف (C1 و retained)
+  if(m=w.match(/^أو(..)$/)) add(`و-${m[1][0]}-${m[1][1]}`);
+  if((m=w.match(/^[يتنأ]و(..)$/))&&w.length===4) add(`و-${m[1][0]}-${m[1][1]}`);
+  if(m=w.match(/^إو(.)ا(.)$/)) add(`و-${m[1]}-${m[2]}`);
+  if(m=w.match(/^إي(.)ا(.)$/)) add(`و-${m[1]}-${m[2]}`);
+  if(m=w.match(/^استي(.)ا(.)$/)) add(`و-${m[1]}-${m[2]}`);
+  if(m=w.match(/^استو(..)$/)) add(`و-${m[1][0]}-${m[1][1]}`);
+  if(m=w.match(/^[يتنأ]ستو(..)$/)) add(`و-${m[1][0]}-${m[1][1]}`);
   return out;
 }

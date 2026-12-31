@@ -44,7 +44,7 @@ export const ARABIC_RULES: ArabicRule[] = [
   R('SA-12','sarf','المهموز والمضعف','hamzated/doubled conjugation paradigms','partial','candidate generation shapes',2),
   R('SA-13','sarf','التصغير','فعيل diminutive','missing','no equation',1),
   R('SA-14','sarf','اسم المرة/الهيئة','فعلة/فعلة للمرة والهيئة','missing','no equation',1),
-  R('SA-15','sarf','الإعلال والإبدال','i lal laws: weak->alif/hamza, deletion jussive/imperative, Form VIII assimilation يتصل/ينتشر','partial','weakSarf Form I + VIII equations; derived-form weak paradigms (أقام/استقال) not yet',2),
+  R('SA-15','sarf','الإعلال والإبدال','i lal laws: weak->alif/hamza, deletion jussive/imperative, Form VIII assimilation يتصل/ينتشر','covered','weakSarf Form I + VIII + derived II-X paradigms أقام/يستقيل/أعطى/أوقف generation+inverse smoke',2),
   // ---- nahw / grammar ----
   R('NA-01','nahw','الجملة الفعلية VSO/SVO','V S O / S V O, case Nom/Acc propagation','covered','verifier+phraseParser; composite sealed 60-67%',3),
   R('NA-02','nahw','الجملة الاسمية','topic + predicate Nom, copula هو','covered','phraseParser; definition shapes',3),
@@ -53,7 +53,7 @@ export const ARABIC_RULES: ArabicRule[] = [
   R('NA-05','nahw','العطف','coordination و/ف proclitic, case carry','covered','attached و guards; والد not split',3),
   R('NA-06','nahw','الجار والمجرور','PP adjunct, prep governs Gen','covered','adjunct-PP boundary; governing verbs',3),
   R('NA-07','nahw','كان وأخواتها','kana Nom subject + Acc/PP predicate','covered','كان PP predicate typing',3),
-  R('NA-08','nahw','إن وأخواتها','inna Acc subject + Nom predicate','partial','إنّ/أنّ selection weak in stem axis',3),
+  R('NA-08','nahw','إن وأخواتها','إنّ initial emphasis / أنّ complement / لكنّ contrast / كأنّ simile / ليت wish / لعلّ hope: Acc subj + Nom pred','covered','grammarEquations inna sisters; wish/hope/simile mint no fact; stem vocalization still weak axis',3),
   R('NA-09','nahw','النفي','لا/لم/لن/ليس/ما + scope local to verb','covered','negation scope rounds; ولا يعني',3),
   R('NA-10','nahw','الاستفهام','هل/أ/كم/من question asserts no fact','covered','balagha istifham mints nothing',2),
   R('NA-11','nahw','الشرط','إن/إذا/من/مهما/كلما/لولا: implies(cond,result)','partial','إذا…فإن + كلما only; إن/من/مهما ∅ probe 2026-12-31',3),

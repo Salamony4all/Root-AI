@@ -19,6 +19,9 @@ const rootOf = (w: string) => { try { return extractRootFromBareStem(w.replace(/
  *  NA-23 ظن وأخواتها ظن NP NP-ا -> belief(is_a(NP, NP2))
  *  NA-24 البدل/التوكيد نفسه/نصفه apposition, never predicate
  *  NA-25 النداء  يا NP addressee stripped from arguments
+ *  NA-08 إن وأخواتها إنّ/أنّ/كأنّ/لكنّ/ليت/لعلّ Acc subject + Nom predicate;
+ *        إنّ sentence-initial emphasis, أنّ complement after verb/prep;
+ *        ليت wish / لعلّ hope mint no fact; كأنّ simile never is_a
  * Equations over closed classes + morphology only, no verb lists
  * beyond the closed grammatical classes themselves (kana/zanna/
  * shuru' sisters are finite closed classes by definition).
@@ -33,7 +36,7 @@ const VERB = (w: string) => /^س?[يتنأ][\u0621-\u064a]{2,}$/.test(w) && !DEF
 const KANA = /^(كان|كانت|أصبح|أصبحت|صار|صارت|ظل|ظلت|بات|أمسى|أضحى|ليس|ليست|مازال|يزال|تزال|يكون|تكون)$/;
 const PAST = (w: string) => /^[\u0621-\u064a]{3,}(ت|نا|وا)?$/.test(w) && !DEF(w) && !/^(في|على|من|إلى|عن|عند|بعد|قبل|بين|لدى|مع|حتى|إذا|إن|ما|لا|لم|لن|يا|إلا|غير|سوى|عدا|خلا|حاشا|نعم|بئس|لولا|لو|كلما|مهما|حيثما|أينما|متى|لكن|بل)$/.test(w);
 const ACC_ADJ = (w: string) => /^[\u0621-\u064a]{3,}ا$/.test(w) && !DEF(w) && !/(ها|نا|ما)$/.test(w);
-const GARBAGE_PRED = /^(إلا|حيثما|أينما|مهما|نفسه|نفسها|عينه|عينها|كله|كلها|نصفه|نصفها|يا|عدا|خلا|حاشا|غير|سوى|لولا|لو|نعم|بئس)$/;
+const GARBAGE_PRED = /^(إن|أن|بأن|كأن|لكن|ليت|لعل|إلا|حيثما|أينما|مهما|نفسه|نفسها|عينه|عينها|كله|كلها|نصفه|نصفها|يا|عدا|خلا|حاشا|غير|سوى|لولا|لو|نعم|بئس)$/;
 
 let n = 0;
 function mint(atoms: SoilAtom[], predicate: string, args: string[], claim: string, root: string, polarity: SoilAtom['polarity'] = 'POSITIVE'): SoilAtom {
@@ -62,6 +65,51 @@ function mintEquations(text: string, atoms: SoilAtom[]): SoilAtom[] {
     if (!s || /؟\s*$/.test(raw)) continue; // question asserts no fact
     const t = toks(s);
     if (t.length < 2) continue;
+
+    // NA-08 إن وأخواتها: closed class, Acc subject + Nom predicate.
+    // Selection equation: إنّ initial = emphasis (fact), أنّ after
+    // verb/prep (بأنّ) = complement (fact), لكنّ contrast (fact),
+    // كأنّ simile (balagha, no is_a here), ليت wish / لعلّ hope (NO fact).
+    {
+      const INNA = /^(إن|أن|بأن|كأن|لكن|ليت|لعل|فإن|وإن|فأن|وأن|ولكن|فلكن)$/;
+      let ii = t.findIndex((w) => INNA.test(w));
+      // enclitic subject: إنه/إنها/أنه/أنها/لكنها/لعلها + predicate, subject = topic
+      const enc = t.findIndex((w) => /^(إنه|إنها|أنه|أنها|بأنه|بأنها|لكنه|لكنها|لعله|لعلها|كأنه|كأنها)$/.test(w));
+      if (ii < 0 && enc >= 0 && topic && t[enc + 1]) {
+        const pred = t.slice(enc + 1);
+        if (/^(كأن|كأنه|كأنها)$/.test(t[enc])) out.push(mint(atoms, 'simile', [topic, key(pred.slice(0, 2))], s, 'ش-ب-ه'));
+        else if (/^(لعله|لعلها)$/.test(t[enc])) out.push(mint(atoms, 'hope', [topic, key(pred.slice(0, 2))], s, 'ع-ل-ل'));
+        else if (VERB(pred[0]) || PAST(pred[0])) out.push(mint(atoms, pred[0], [topic, ...(pred[1] && DEF(pred[1]) ? [pred[1]] : [])], s, rootOf(pred[0].replace(/^[يتنأ]/, ''))));
+        else if (/^(في|على|من|إلى|عن|عند|بين|لدى)$/.test(pred[0]) && pred[1]) out.push(mint(atoms, pred[0], [topic, key(pred.slice(1, 3))], s, 'ك-و-ن'));
+        else out.push(mint(atoms, 'is_a', [topic, key(pred.slice(0, 2))], s, rootOf(pred[0])));
+        continue;
+      }
+      if (ii >= 0 && t[ii + 1] && t[ii + 2] && !/^(ما)$/.test(t[ii + 1])) {
+        const particle = t[ii].replace(/^[وف]/, '');
+        const subjToks = DEF(t[ii + 1]) && t[ii + 2] && DEF(t[ii + 2]) && t[ii + 3] && !VERB(t[ii + 3]) && !/^(في|على|من|إلى|عن)$/.test(t[ii + 3])
+          ? t.slice(ii + 1, ii + 3) : t.slice(ii + 1, ii + 2);
+        const subj = key(subjToks); const pred = t.slice(ii + 1 + subjToks.length);
+        if (pred.length && subj && !VERB(subjToks[0])) {
+          if (pred[1] && VERB(pred[1]) && !DEF(pred[0]) && particle !== 'ليت' && particle !== 'لعل' && particle !== 'كأن') {
+            // أن خطوات عديدة تعتمد على الكائنات: NP+adj subject, verb predicate
+            const obj = pred.slice(2).find((w) => DEF(w));
+            out.push(mint(atoms, pred[1], [`${subj}_${pred[0]}`, ...(obj ? [obj] : [])], s, rootOf(pred[1].replace(/^[يتنأ]/, ''))));
+          }
+          else if (pred[1] && /^ل(ال|ل)[ء-ي]{2,}$/.test(pred[1]) && !DEF(pred[0]) && particle !== 'ليت' && particle !== 'لعل' && particle !== 'كأن')
+            // إن الماء ضروري للحياة: adjective predicate governing لNP
+            out.push(mint(atoms, pred[0], [subj, pred[1].startsWith('لل') ? 'ال' + pred[1].slice(2) : pred[1].slice(1)], s, rootOf(pred[0])));
+          else if (particle === 'كأن') out.push(mint(atoms, 'simile', [subj, key(pred.slice(0, 2))], s, 'ش-ب-ه'));
+          else if (particle === 'ليت') out.push(mint(atoms, 'wish', [subj, key(pred.slice(0, 2))], s, 'ل-ي-ت'));
+          else if (particle === 'لعل') out.push(mint(atoms, 'hope', [subj, key(pred.slice(0, 2))], s, 'ع-ل-ل'));
+          else if (VERB(pred[0]) || (PAST(pred[0]) && pred[1] && DEF(pred[1])))
+            out.push(mint(atoms, pred[0], [subj, ...(pred[1] && DEF(pred[1]) ? [pred[1]] : [])], s, rootOf(pred[0].replace(/^[يتنأ]/, ''))));
+          else if (/^(في|على|من|إلى|عن|عند|بين|لدى)$/.test(pred[0]) && pred[1])
+            out.push(mint(atoms, pred[0], [subj, key(pred.slice(1, 3))], s, 'ك-و-ن'));
+          else out.push(mint(atoms, 'is_a', [subj, key(pred.slice(0, 2))], s, rootOf(pred[0])));
+          continue;
+        }
+      }
+    }
     // NA-11 الشرط: إن/إذا/من/ما/مهما/متى/أينما/حيثما COND RESULT
     if (/^(إن|إذا|من|مهما|متى|أينما|حيثما)$/.test(t[0]) && t.length >= 3 && !(t[0] === 'إن' && DEF(t[1]))) {
       // result = last verb clause; cond = between particle and result verb
@@ -187,9 +235,12 @@ export function applyGrammarEquations(atoms: SoilAtom[], text = ''): SoilAtom[] 
     if (!mintedClaims.has(normClaim(a.provenance.claim))) return true;
     const predRoot = rootOf(a.predicate.replace(/ا$/, ''));
     const mintedArgs = minted.filter((m) => normClaim(m.provenance.claim) === normClaim(a.provenance.claim)).flatMap((m) => m.args);
+    const nonFact = minted.some((m) => normClaim(m.provenance.claim) === normClaim(a.provenance.claim)
+      && /^(wish|hope|simile)$/.test(m.predicate) && m.args[0] === a.args[0]);
+    if (nonFact && /^(is_a|contains|part_of)$/.test(a.predicate)) return false;
     const garbageShape = ACC_ADJ(a.predicate) || /^ل[ء-ي]{3,}$/.test(a.predicate) && mintedArgs.some((x) => x.startsWith(a.predicate.slice(1)))
       || /^(كاد|كادت|عسى|أخذ|بدأ|بدأت|شرع|نعم|بئس|لولا|حيثما|أينما|مهما)$/.test(a.predicate)
-      || mintedArgs.includes(a.predicate) || mintedArgs.some((x) => x.split('_').includes(a.predicate))
+      || /^(بأن|إن|أن|كأن|لكن|ليت|لعل)_/.test(a.args[0] ?? '') || a.args.some((x) => /^(بأن|إن|أن|كأن|لكن|ليت|لعل)_/.test(x)) || mintedArgs.includes(a.predicate) || mintedArgs.some((x) => x.split('_').includes(a.predicate))
       || a.args.some((x) => /^(كاد|كادت|عسى|أخذ|بدأ|بدأت|شرع|لولا|يا|عدا|خلا|حاشا|غير|سوى)_/.test(x) || /_(عدا|خلا|غير|سوى|إلا)_/.test(x) || ACC_ADJ(x));
     return !garbageShape;
   });
