@@ -2,6 +2,7 @@ import type { IRAtom, IRFactNode, IRRuleNode } from './canonicalIR';
 import { solveDefeasibleGoal, type AbductiveGap } from './defeasibleSolver';
 import { extractRootFromBareStem } from './unzipper';
 import { parseDocumentClaims, arRelationOf, arVerbRoot } from './clauseParser';
+import { composeReasoning } from './proofCompose';
 import { DEFAULT_LEXICON, type LexiconCorpus } from './lexicon';
 
 /**
@@ -41,6 +42,15 @@ export function normalizeSoilKey(s: string): string {
     .split('_').filter((w) => w && !STOP.has(w)).join('_');
 }
 function displayKey(s: string): string { return normalizeSoilKey(s).replace(/_/g, ' '); }
+/** Comparative adjective -> attribute noun by derivational algebra
+ *  (dense->density, heavy->heaviness) so comparative goals match
+ *  numeric-attr derivations (less_density_than). */
+export function comparativeAttr(adj: string): string {
+  const a = adj.toLowerCase();
+  if (/se$/.test(a)) return a.replace(/se$/, 'sity');
+  if (/[^aeiou]y$/.test(a)) return a.replace(/y$/, 'iness');
+  return a;
+}
 
 /** Root of a term: Arabic terms via pattern-template extraction;
  *  other terms by consonant-skeleton algebra (finite, no lookup map). */
@@ -83,7 +93,7 @@ export function compileSoilClaims(
     if (false && (m = claim.match(/^(.+?)\s+is\s+(less|more)\s+([a-z]+)\s+than\s+(.+)$/i))) {
       const [, subj, dir, adj, obj] = m;
       out.push(atom({ root: soilRootOf(adj, corpus), wazn: 'COMPARATIVE',
-        predicate: `${dir.toLowerCase()}_${normalizeSoilKey(adj)}_than`,
+        predicate: `${dir.toLowerCase()}_${comparativeAttr(adj)}_than`,
         args: [normalizeSoilKey(subj), normalizeSoilKey(obj)], polarity: 'POSITIVE', provenance: prov(raw) }));
       continue;
     }
@@ -94,7 +104,7 @@ export function compileSoilClaims(
       const part = rawPart.replace(/^it\s+is\b/i, `${headSubject} is`);
       if ((m = part.match(/^(.+?)\s+is\s+(less|more)\s+([a-z]+)\s+than\s+(.+)$/i))) {
         out.push(atom({ root: soilRootOf(m[3], corpus), wazn: 'COMPARATIVE',
-          predicate: `${m[2].toLowerCase()}_${normalizeSoilKey(m[3])}_than`,
+          predicate: `${m[2].toLowerCase()}_${comparativeAttr(m[3])}_than`,
           args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[4])], polarity: 'POSITIVE', provenance: prov(raw) }));
       } else if ((m = part.match(/^(.+?)\s+(?:is|are|was|were)\s+(not\s+)?(?:a\s+|an\s+|the\s+)?(?:part|member|component|element)\s+of\s+(.+)$/i))) {
         out.push(atom({ root: 'ج-ز-ء', wazn: 'IS_A', predicate: 'part_of',
@@ -284,7 +294,7 @@ export function parseSoilGoal(input: string): SoilAtom | null {
   }
   if ((m = s.match(/^is\s+(.+?)\s+(less|more)\s+([a-z]+)\s+than\s+(.+)$/i))) {
     return atom({ root: soilRootOf(m[3]), wazn: 'COMPARATIVE',
-      predicate: `${m[2].toLowerCase()}_${normalizeSoilKey(m[3])}_than`,
+      predicate: `${m[2].toLowerCase()}_${comparativeAttr(m[3])}_than`,
       args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[4])], polarity: 'POSITIVE',
       provenance: { tier: 'USER', source: 'query', claim: input } });
   }
@@ -361,7 +371,7 @@ export function solveSoilGoal(goal: SoilAtom, atoms: readonly SoilAtom[]): SoilS
   // atoms, at their inherited weakest tier: a USER-tier chain defeats
   // a WEB_PROSE direct negation, and a USER direct negation defeats a
   // WEB_PROSE chain. Equal-tier conflict keeps the direct atom.
-  const resolved = resolveSoilAtoms([...baseKept, ...transitiveClosure(baseKept)]);
+  const resolved = resolveSoilAtoms([...baseKept, ...transitiveClosure(baseKept), ...composeReasoning(baseKept)]);
   const kept = resolved.kept;
   const defeated = [...baseDefeated, ...resolved.defeated];
   const facts: IRFactNode[] = kept.filter((a) => !a.attr).map((a) => ({
@@ -369,6 +379,8 @@ export function solveSoilGoal(goal: SoilAtom, atoms: readonly SoilAtom[]): SoilS
     provenance: `${a.provenance.tier}:${a.provenance.source}`, rawText: a.provenance.claim,
     language: 'en', anaphora: [],
   }));
+  if(/^(less|more)_.+_than$/.test(goal.predicate)&&goal.args.length===2&&goal.args[0]===goal.args[1])
+    return{status:'PROVED_FALSE',explanation:`comparative is irreflexive: ${goal.predicate}(${goal.args[0]}, ${goal.args[1]})`,provenance:[],defeated,abduction:null,inheritedTier:'AXIOM',verified:false};
   const direct=kept.find((a)=>a.predicate===goal.predicate&&a.args.length===goal.args.length&&a.args.every((x,i)=>headMatch(x,goal.args[i])));
   if(direct)return{status:direct.polarity===goal.polarity?'PROVED_TRUE':'PROVED_FALSE',explanation:`${direct.predicate}(${direct.args.join(', ')})`,provenance:[direct,...kept.filter((a)=>a.attr&&a.args.some((x)=>goal.args.some((g)=>headMatch(x,g))))].slice(0,24).map((a)=>`${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}] \u2190 ${a.provenance.tier} ${a.provenance.source}: ${a.provenance.claim}`),defeated,abduction:null,inheritedTier:direct.provenance.tier,verified:false};
   const res = solveDefeasibleGoal({

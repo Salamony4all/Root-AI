@@ -217,7 +217,7 @@ function arObjects(toks:string[],i:number):string[]{
   let np=arNPAt(toks,j); if(!np) return out;
   out.push(np.text); j=np.end;
   const idafaHead=!/^ال/.test(toks[j-(np.end-(j)) ]??'')&&np.text.includes('_')&&!/^ال/.test(np.text);
-  while(j<toks.length&&/^و[\u0621-\u064a]{2,}$/.test(toks[j])){
+  while(j<toks.length&&/^و[\u0621-\u064a]{2,}$/.test(toks[j])&&!/^(وحدة|وحدتها|وحدات|وجود|وفق|وزن|وجه)$/.test(toks[j])){
     const conj=toks[j].slice(1);
     if(/^(كله|كلها|جميعها|جميعا|بعضها)$/.test(conj)) break;
     if(AR_PREP.has(conj)||/^[يتنأ][\u0621-\u064a]{2,}$/.test(conj)||/^(ذلك|هذا|هذه|كذلك)$/.test(conj)) break;
