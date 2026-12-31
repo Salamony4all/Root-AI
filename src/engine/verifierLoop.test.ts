@@ -1,0 +1,46 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DEFAULT_LEXICON } from './lexicon';
+import { buildDictionaryEnrichedCorpus } from './dictionary';
+import { buildVerifierPacket, applyVerifierChoice } from './verifierLoop';
+
+// Authored SMOKE tests (labelled): verifier-loop transfer, not sealed.
+const corpus = buildDictionaryEnrichedCorpus(DEFAULT_LEXICON);
+const fixtureFetcher = async () => ({
+  ok: true as const, lang: 'en' as const, sourceHost: 'en.wikipedia.org',
+  sourceUrl: 'https://en.wikipedia.org/wiki/Ice', apiUrl: '', title: 'Ice',
+  description: '', httpStatus: 200, fetchedAt: '2026-12-30T00:00:00Z', sourceSha256: '',
+  extract: 'Ice floats on water because it is less dense than liquid water. The density of ice is about 0.92 g/cm3.',
+});
+
+test('root seed packet: family growth, choices, never verified', async () => {
+  const p = await buildVerifierPacket('Generate words from root ك-ت-ب', corpus);
+  assert.ok(p.family.length >= 10);
+  assert.equal(p.verified, false);
+  assert.ok(p.choices.length >= 1);
+  assert.match(p.growth, /unverified/);
+});
+
+test('sentence packet: partial proof + named unresolved', async () => {
+  const p = await buildVerifierPacket('كتب الطالب الدرس في المدرسة الكبيرة', corpus);
+  assert.ok(p.partialProof);
+  assert.equal(p.partialProof!.wholeSentenceVerified, false);
+  assert.ok(p.growth.length > 0);
+});
+
+test('web soil packet: source named, never verified, choice seeds next', async () => {
+  const p = await buildVerifierPacket('Why does ice float on water?', corpus, fixtureFetcher);
+  assert.equal(p.verified, false);
+  assert.ok(p.sources.some((s) => s.includes('wikipedia')));
+  assert.match(p.growth, /less dense/);
+  const next = applyVerifierChoice(p, p.choices[0].id);
+  assert.ok(next && next.length > 0);
+  assert.equal(applyVerifierChoice(p, 'nope'), null);
+});
+
+test('never nothing: unknown seed returns growth + unresolved + choice', async () => {
+  const p = await buildVerifierPacket('zzzqqq', corpus);
+  assert.ok(p.growth.length > 0);
+  assert.ok(p.unresolved.length >= 1);
+  assert.ok(p.choices.length >= 1);
+});

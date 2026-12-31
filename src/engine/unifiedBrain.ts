@@ -789,6 +789,25 @@ const CLASSIC_UXBRIDGE_VERBS = new Set([
   'go', 'goes', 'went', 'buy', 'buys', 'bought', 'sell', 'sells', 'sold',
 ]);
 
+/**
+ * True when a bare Arabic token is a past-tense verb surface whose root is
+ * attested in the corpus: Form I فَعَلَ (token = the three radicals, e.g.
+ * كتب -> ك-ت-ب) or Form X اِسْتَفْعَلَ (استخرج -> خ-ر-ج). This distinguishes
+ * SVO verbal clauses (الطالب كتب الدرس = the student wrote the lesson) from
+ * idafa role clauses (الماء مصدر الحياة = water is the source of life),
+ * whose middle token is a noun pattern, not a bare root.
+ */
+export function isAttestedPastVerbSurface(token: string, corpus: LexiconCorpus): boolean {
+  const bare = stripDiacritics(token);
+  const rootOf = (radicals: string) =>
+    radicals.length === 3 ? radicals.split('').join('-') : null;
+  const candidates = [
+    rootOf(bare),
+    bare.startsWith('است') ? rootOf(bare.slice(3)) : null,
+  ].filter(Boolean) as string[];
+  return candidates.some((root) => corpus.roots.some((r) => r.root === root));
+}
+
 export function parseUnifiedConceptualAssertion(
   rawInput: string,
   corpus: LexiconCorpus = DEFAULT_LEXICON,
@@ -1144,7 +1163,10 @@ export function parseUnifiedConceptualAssertion(
     const rel = stripArabicTanwinAlif(arRoleMatch[3]);
     const obj = arRoleMatch[4];
     const isImperfectVerb = /^[يت]/.test(rel) && !arRoleMatch[2];
-    if (!rel.startsWith('ال') && !SITUATION_STATE_ADJS.has(rel) && !isImperfectVerb) {
+    // A bare attested past verb in the middle slot is an SVO verbal clause
+    // (الطالب كتب الدرس), not an idafa role noun (الماء مصدر الحياة).
+    const isPastVerb = !arRoleMatch[2] && isAttestedPastVerbSurface(rel, corpus);
+    if (!rel.startsWith('ال') && !SITUATION_STATE_ADJS.has(rel) && !isImperfectVerb && !isPastVerb) {
       const pron = resolveUnifiedPronoun(rawSubj, salience, state);
       const subjRes = resolveCanonicalConcept(pron.resolvedSurface, corpus, ontology, state);
       const objRes = resolveCanonicalConcept(obj, corpus, ontology, state);
@@ -1168,10 +1190,15 @@ export function parseUnifiedConceptualAssertion(
 
   // 1B. AR VERBAL ACTION (transitive or intransitive):
   //     "النحاس يوصل الكهرباء" / "النحاس لا يوصل الكهرباء" / "التيار يتوقف" / "الثعبان لا يطير"
+  //     Past-tense SVO: "الطالب كتب الدرس" / "المعلم استخرج الدرس"
   const arActionMatch = bareAr.match(
-    /^((?:ال)?[\u0621-\u064A]{2,})\s+(?:(لا)\s+)?([يت][\u0621-\u064A]{2,})(?:\s+((?:ال)?[\u0621-\u064A]{2,}))?$/
+    /^((?:ال)?[\u0621-\u064A]{2,})\s+(?:(لا)\s+)?([يت][\u0621-\u064A]{2,}|[\u0621-\u064A]{3,})(?:\s+((?:ال)?[\u0621-\u064A]{2,}))?$/
   );
-  if (arActionMatch && (hasUniversalRules || options?.allowConditionalClause || arActionMatch[1].startsWith('ال'))) {
+  const arActionVerbOk =
+    arActionMatch &&
+    (/^[يت]/.test(arActionMatch[3]) ||
+      (!arActionMatch[2] && isAttestedPastVerbSurface(arActionMatch[3], corpus)));
+  if (arActionMatch && arActionVerbOk && (hasUniversalRules || options?.allowConditionalClause || arActionMatch[1].startsWith('ال'))) {
     const rawSubj = arActionMatch[1];
     const polarity: 'POSITIVE' | 'NEGATIVE' = arActionMatch[2] ? 'NEGATIVE' : 'POSITIVE';
     const verb = arActionMatch[3];

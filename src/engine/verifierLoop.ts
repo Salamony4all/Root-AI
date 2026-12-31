@@ -1,0 +1,187 @@
+import type { LexiconCorpus } from './lexicon';
+import { composeClauseProof, type ClauseCompositionResult } from './clauseProof';
+import { generateRootFamily, parseRootSeed, type RootFamilyEntry } from './rootFamily';
+import { growOpenWorldAnswer, type GroundedGrowth, type SoilFetcher } from './groundedGrowth';
+import { compileSoilClaims, parseSoilGoal, solveSoilGoal, type SoilAtom, type SoilSolveResult } from './soilIr';
+import { parseDocumentClaims } from './clauseParser';
+import { compressSchema, instantiateSchema, planToGoal, reviseBeliefs, type RevisionReport, type Schema, type Transition } from './awzanAlgebra';
+
+/**
+ * Verifier loop — bigger-picture transfer of the crossed algebra.
+ *
+ * Finite rules/algebra live in the engine; knowledge grows through web
+ * soil. Soil proposes, algebra checks structure, Mohamed verifies.
+ * A packet is never a truth claim: growth + partial proof + named
+ * unresolved + one choice. The verifier's choice becomes the next
+ * seed; it does not retroactively verify the growth it came from.
+ */
+export interface VerifierChoice {
+  id: string;
+  label: string;
+  /** Seed text fed to the next growth round if chosen. */
+  nextSeed: string;
+}
+
+export interface VerifierPacket {
+  seed: string;
+  /**
+   * Clean standard-AI-style prose answer shown first in chat.
+   * Mechanism (chunks, coverage, sources, unresolved, verified:false)
+   * lives in the collapsed card, not in this text. Still unverified
+   * growth — the card and a small marker carry that honesty.
+   */
+  prose: string;
+  /** Unverified growth material for the verifier. Never empty. */
+  growth: string;
+  partialProof: ClauseCompositionResult | null;
+  family: RootFamilyEntry[];
+  soil: GroundedGrowth | null;
+  soilAtoms: SoilAtom[];
+  reasoning: SoilSolveResult | null;
+  schema: Schema | null;
+  revision: RevisionReport | null;
+  plan: { path: Transition[]; reached: boolean; missing: string[]; verified: false } | null;
+  schemaInstance: SoilAtom[];
+  unresolved: string[];
+  choices: VerifierChoice[];
+  /** Soil/growth never marks anything verified. */
+  verified: false;
+  sources: string[];
+}
+
+export async function buildVerifierPacket(
+  seed: string,
+  corpus: LexiconCorpus,
+  soilFetcher?: SoilFetcher,
+  priorSoilAtoms: readonly SoilAtom[] = [],
+): Promise<VerifierPacket> {
+  const root = parseRootSeed(seed) ?? seed.match(/^([\u0621-\u064A])[-ـ]([\u0621-\u064A])[-ـ]([\u0621-\u064A])$/)
+    ? (parseRootSeed(seed) ?? seed.replace(/ـ/g, '-'))
+    : null;
+  const family = root ? generateRootFamily(root, corpus) : [];
+  const wordCount = seed.trim().split(/\s+/).filter(Boolean).length;
+  const isDocument = wordCount >= 60 && !/^---\s*\n[\s\S]*?\n---/.test(seed.trim()) && !seed.trim().endsWith('?') && !seed.trim().endsWith('؟');
+  const isArabicSentence = !isDocument && /[\u0621-\u064A]/.test(seed) && wordCount >= 3 && !root;
+  const partialProof = isArabicSentence ? composeClauseProof(seed, corpus) : null;
+  const soil = soilFetcher ? await growOpenWorldAnswer(seed, soilFetcher) : null;
+  const documentAtoms = isDocument ? parseDocumentClaims(seed, 'pasted document', 'STRUCTURED') : [];
+  const soilAtoms = documentAtoms.length ? documentAtoms : soil?.claims.length
+    ? compileSoilClaims(soil.claims, soil.sources[0] ?? 'web soil', 'WEB_PROSE', corpus) : [];
+  const goal = parseSoilGoal(seed);
+  const reasoning = goal && priorSoilAtoms.length ? solveSoilGoal(goal, priorSoilAtoms) : null;
+  // Live wiring: revision of prior beliefs by new soil, planning to the
+  // goal's resultant state, schema transfer to seed-named entities.
+  const revision = priorSoilAtoms.length && soilAtoms.length ? reviseBeliefs(priorSoilAtoms, soilAtoms) : null;
+  const plan = goal && priorSoilAtoms.length
+    ? planToGoal(priorSoilAtoms, `resultant(${goal.args[goal.args.length - 1]})`) : null;
+  const schema0 = soilAtoms.length ? compressSchema(soilAtoms) : (priorSoilAtoms.length ? compressSchema(priorSoilAtoms) : null);
+  const transfer = seed.match(/apply (?:the )?schema to ([a-z]+)(?: and ([a-z]+))?/i);
+  const schemaInstance = schema0 && transfer
+    ? instantiateSchema(schema0, { '?x1': transfer[1].toLowerCase(), '?x2': (transfer[2] ?? transfer[1]).toLowerCase() }) : [];
+
+  const unresolved = [
+    ...(partialProof?.unresolvedClauses ?? []),
+    ...(partialProof?.clauses.flatMap((c) => c.unresolved) ?? []),
+    ...(soil?.unresolved ?? []),
+  ].filter((v, i, a) => a.indexOf(v) === i);
+
+  const growthParts: string[] = [];
+  if (family.length) {
+    growthParts.push(
+      `Family of ${root} (unverified growth): ` +
+        family.slice(0, 15).map((f) => `${f.word}${f.attested ? ' ✓attested' : ''}`).join('، '),
+    );
+  }
+  if (partialProof) growthParts.push(`Partial proof: ${partialProof.composedReading}`);
+  if (soil) growthParts.push(soil.text);
+  if (documentAtoms.length) growthParts.push(`Document atoms (unverified): ${documentAtoms.slice(0, 40).map((a) => `${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}]`).join('; ')}`);
+  else if (soilAtoms.length) growthParts.push(`Soil atoms (unverified): ${soilAtoms.map((a) => `${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}]`).join('; ')}`);
+  if (reasoning) growthParts.push(`Reasoning over soil atoms (unverified): ${reasoning.status} ${reasoning.explanation || reasoning.abduction?.question || ''}`);
+  if (!growthParts.length) {
+    // Never give nothing: name the seed and what is unresolved.
+    growthParts.push(`Growth (unverified): seed "${seed}" received; no derivation yet.`);
+    if (!unresolved.length) unresolved.push(seed);
+  }
+
+  const choices: VerifierChoice[] = [];
+  if (reasoning?.abduction) choices.push({ id: 'abduct:lookup', label: `Fetch missing premise: ${reasoning.abduction.lookupQuery}`, nextSeed: `Why does ${reasoning.abduction.lookupQuery} happen?` });
+  for (const u of unresolved.slice(0, 3)) {
+    choices.push({ id: `seed:${u}`, label: `Grow from unresolved: ${u}`, nextSeed: u });
+  }
+  for (const f of family.filter((x) => x.attested).slice(0, 2)) {
+    choices.push({ id: `family:${f.word}`, label: `Seed sentence from ${f.word}`, nextSeed: f.word });
+  }
+  if (!choices.length) {
+    choices.push({ id: 'reseed', label: 'Seed a root (e.g. ك-ت-ب) or a why-question for web soil', nextSeed: seed });
+  }
+
+  // Clean prose answer, standard AI chat style. No mechanism jargon:
+  // no verified:false, no chunk/coverage/status vocabulary. The
+  // collapsed card carries all of that, plus the unverified marker.
+  const proseParts: string[] = [];
+  if (family.length) {
+    const attested = family.filter((f) => f.attested).length;
+    proseParts.push(
+      `From the root ${root}, the pattern family grows ${family.length} forms: ` +
+        `${family.slice(0, 15).map((f) => f.word).join('، ')}.\n\n` +
+        `${attested} of these are attested in the lexicon; the rest are regular ` +
+        `derivations from the same root-and-pattern rules.`,
+    );
+  }
+  if (partialProof) {
+    const proven = partialProof.clauses.filter((c) => c.status === 'DISAMBIGUATED').length;
+    proseParts.push(
+      `Here's my reading:\n\n${partialProof.composedReading}\n\n` +
+        (proven === partialProof.clauses.length
+          ? `Each piece of the sentence checks out on its own; the whole is yours to verify.`
+          : `I could fully check ${proven} of ${partialProof.clauses.length} pieces of this ` +
+            `sentence; the bracketed parts are my best reading, for you to verify.`),
+    );
+  }
+  if (documentAtoms.length) {
+    const topics = [...new Set(documentAtoms.flatMap((a) => a.args))].slice(0, 5).map((t) => t.replace(/_/g, ' '));
+    proseParts.push(`I've absorbed your document — ${documentAtoms.length} statements about ${topics.join(', ')}. Ask me about any of them and I'll reason from what you pasted; the details are in the card below, for you to verify.`);
+  }
+  if (reasoning) {
+    proseParts.push(reasoning.status === 'UNPROVED'
+      ? reasoning.abduction!.question
+      : `Yes — that follows from what we gathered earlier. Still yours to verify.`);
+  } else if (soil?.claims.length) {
+    proseParts.push(soil.claims.join(' '));
+  } else if (soil) {
+    proseParts.push(
+      `I couldn't find grounded material for that yet — the seed terms are ` +
+        `${unresolved.join(', ') || seed}. Try seeding a root or a narrower question.`,
+    );
+  }
+  if (!proseParts.length) {
+    proseParts.push(
+      `I don't have a derivation for "${seed}" yet. Seed a root like ك-ت-ب, ` +
+        `or ask a why-question and I'll grow an answer from web soil.`,
+    );
+  }
+
+  return {
+    seed,
+    prose: proseParts.join('\n\n'),
+    growth: growthParts.join('\n'),
+    partialProof,
+    family,
+    soil,
+    soilAtoms,
+    reasoning,
+    schema: schema0,
+    revision,
+    plan,
+    schemaInstance,
+    unresolved,
+    choices,
+    verified: false,
+    sources: soil?.sources ?? [],
+  };
+}
+
+/** Verifier choice -> next seed. Choice seeds growth; it verifies nothing. */
+export function applyVerifierChoice(packet: VerifierPacket, choiceId: string): string | null {
+  return packet.choices.find((c) => c.id === choiceId)?.nextSeed ?? null;
+}

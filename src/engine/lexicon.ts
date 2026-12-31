@@ -18,8 +18,15 @@ export interface RootEntry {
   isBulkImported?: boolean;
 }
 
+// Pure function; bounded memo (latency round 2026-12-30). Exact same output.
+const stripDiacriticsMemo = new Map<string, string>();
 export function stripDiacritics(word: string): string {
-  return word.replace(/[\u064B-\u0655\u0670\u0640]/g, '');
+  const hit = stripDiacriticsMemo.get(word);
+  if (hit !== undefined) return hit;
+  const stripped = word.replace(/[\u064B-\u0655\u0670\u0640]/g, '');
+  if (stripDiacriticsMemo.size >= 16384) stripDiacriticsMemo.clear();
+  stripDiacriticsMemo.set(word, stripped);
+  return stripped;
 }
 
 export interface PatternEntry {
@@ -40,7 +47,7 @@ export interface ProperNounEntry {
   /** Diptote noun (ممنوع من الصرف) where fatha marks both Acc and Gen (e.g. مَسْقَطَ, عُمَانَ) */
   diptote?: boolean;
   /** Semantic category: proper person, location, or common triptote noun (takes الـ and tanwīn) */
-  category?: 'proper' | 'location' | 'common';
+  category?: 'proper' | 'location' | 'common' | 'attested' | 'attested-verb';
 }
 
 export interface LexiconCorpus {
@@ -135,6 +142,22 @@ export const DEFAULT_LEXICON: LexiconCorpus = {
     { root: 'ك-ذ-ب', core_meaning: 'lie / falsify', jussive_vowel: 'kasra' },
     { root: 'ظ-ل-م', core_meaning: 'oppress / wrong', jussive_vowel: 'kasra' },
     { root: 'ف-ر-ح', core_meaning: 'rejoice / be glad', verb_class: 'fa3ila', jussive_vowel: 'fatha' },
+    // High-frequency modern/MSA roots (titles, institutions, abstract nouns)
+    { root: 'س-ي-د', core_meaning: 'master / sir', jussive_vowel: 'fatha' },
+    { root: 'و-ز-ر', core_meaning: 'minister / burden', jussive_vowel: 'kasra' },
+    { root: 'ر-أ-س', core_meaning: 'head / president', jussive_vowel: 'fatha' },
+    { root: 'ص-ح-ح', core_meaning: 'health / correct', verb_class: 'fa3ila', jussive_vowel: 'fatha' },
+    { root: 'ح-ي-ي', core_meaning: 'life / live', verb_class: 'fa3ila', jussive_vowel: 'fatha' },
+    { root: 'ف-ي-د', core_meaning: 'benefit / useful', jussive_vowel: 'kasra' },
+    { root: 'د-و-ل', core_meaning: 'state / turn', jussive_vowel: 'damma' },
+    { root: 'س-ي-س', core_meaning: 'policy / politics', jussive_vowel: 'kasra' },
+    { root: 'ق-ص-د', core_meaning: 'intend / economy', jussive_vowel: 'kasra' },
+    { root: 'ش-ر-ب', core_meaning: 'drink', verb_class: 'fa3ila', jussive_vowel: 'fatha' },
+    { root: 'أ-ك-د', core_meaning: 'confirm / emphasize', jussive_vowel: 'kasra' },
+    { root: 'ح-ر-ص', core_meaning: 'eagerness / care', verb_class: 'fa3ila', jussive_vowel: 'fatha' },
+    { root: 'أ-ز-م', core_meaning: 'crisis', jussive_vowel: 'kasra' },
+    { root: 'ث-ن-ي', core_meaning: 'two / fold / second', jussive_vowel: 'kasra' },
+    { root: 'س-ن-و', core_meaning: 'year', jussive_vowel: 'fatha' },
   ],
   patterns: [
     {
@@ -291,6 +314,70 @@ export const DEFAULT_LEXICON: LexiconCorpus = {
       diptote: true,
       category: 'location',
     },
+    // Loanwords / modern common nouns (non-derived, triptote)
+    { surface: 'دُكْتُور', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'doctor', category: 'common' },
+    { surface: 'بَنْك', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'bank', category: 'common' },
+    { surface: 'دُولَار', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'dollar', category: 'common' },
+    { surface: 'مِلْيَار', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'billion', category: 'common' },
+    { surface: 'بَرْلَمَان', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'parliament', category: 'common' },
+    { surface: 'صِحَّة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ص-ح-ح', gloss: 'health', category: 'common' },
+    { surface: 'حَيَاة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ح-ي-ي', gloss: 'life', category: 'common' },
+    { surface: 'سَيِّد', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'س-ي-د', gloss: 'sir / master (title)', category: 'common' },
+    { surface: 'صَلَاح', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ص-ل-ح', gloss: 'Salah (proper name)', category: 'proper' },
+    { surface: 'صَحْرَاء', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ص-ح-ر', gloss: 'desert', category: 'common' },
+    { surface: 'أَزَمَة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'أ-ز-م', gloss: 'crisis', category: 'common' },
+    { surface: 'اِقْتِصَاد', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ق-ص-د', gloss: 'economy', category: 'common' },
+    { surface: 'أَجْنَبِيّ', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ج-ن-ب', gloss: 'foreign', category: 'common' },
+    { surface: 'مَايُو', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'May', category: 'common' },
+    { surface: 'سِبْتَمْبِر', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'September', category: 'common' },
+    { surface: 'يَنَايِر', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'January', category: 'common' },
+    { surface: 'فِبْرَايِر', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'February', category: 'common' },
+    { surface: 'مَارِس', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'March', category: 'common' },
+    { surface: 'أَبْرِيل', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'April', category: 'common' },
+    { surface: 'يُونِيُو', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'June', category: 'common' },
+    { surface: 'يُولِيُو', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'July', category: 'common' },
+    { surface: 'أَغُسْطُس', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'August', category: 'common' },
+    { surface: 'أُكْتُوبِر', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'October', category: 'common' },
+    { surface: 'نُوفَمْبِر', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'November', category: 'common' },
+    { surface: 'دِيسَمْبِر', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'December', category: 'common' },
+    { surface: 'ضَحِيَّة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ض-ح-ي', gloss: 'victim', category: 'common' },
+    { surface: 'أُسْبُوع', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'س-ب-ع', gloss: 'week', category: 'common' },
+    { surface: 'عَام', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ع-و-م', gloss: 'year', category: 'common' },
+    { surface: 'سَنَة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'س-ن-و', gloss: 'year', category: 'common' },
+    { surface: 'شَهْر', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ش-ه-ر', gloss: 'month', category: 'common' },
+    { surface: 'يَوْم', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ي-و-م', gloss: 'day', category: 'common' },
+    { surface: 'تَيَّار', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ت-ي-ر', gloss: 'current / movement', category: 'common' },
+    { surface: 'مَسْؤُولِيَّة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'س-أ-ل', gloss: 'responsibility', category: 'common' },
+    { surface: 'دِيمُوقْرَاطِيَّة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'democracy', category: 'common' },
+    { surface: 'حُرَّة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ح-ر-ر', gloss: 'free (f)', category: 'common' },
+    { surface: 'يَهُود', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Jews', category: 'common' },
+    { surface: 'زُعَمَاء', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ز-ع-م', gloss: 'leaders', category: 'common' },
+    { surface: 'أَجَانِب', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ج-ن-ب', gloss: 'foreigners', category: 'common' },
+    { surface: 'مُنْتَدَى', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ن-د-ي', gloss: 'forum', category: 'common' },
+    { surface: 'اِحْتِيَاطِيّ', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'ح-و-ط', gloss: 'reserve', category: 'common' },
+    { surface: 'إِمَارَات', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], root: 'أ-م-ر', gloss: 'emirates', category: 'common' },
+    { surface: 'أُوكْرَانِيَا', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Ukraine', diptote: true, category: 'location' },
+    { surface: 'بِرِيطَانِيَا', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Britain', diptote: true, category: 'location' },
+    { surface: 'أُسْتْرَالِيَا', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Australia', diptote: true, category: 'location' },
+    { surface: 'دُبَيّ', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Dubai', category: 'location' },
+    { surface: 'دِلْهِي', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Delhi', category: 'location' },
+    { surface: 'نِيُو', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'New (loanword)', category: 'common' },
+    { surface: 'بِكِين', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Beijing', category: 'location' },
+    { surface: 'مَاكَاو', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Macau', category: 'location' },
+    // Country / place names (diptote locations unless definite by ال)
+    { surface: 'مِصْر', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Egypt', diptote: true, category: 'location' },
+    { surface: 'سُورِيَا', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Syria', diptote: true, category: 'location' },
+    { surface: 'غَزَّة', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Gaza', diptote: true, category: 'location' },
+    { surface: 'فِلَسْطِين', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Palestine', diptote: true, category: 'location' },
+    { surface: 'إِيرَان', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Iran', diptote: true, category: 'location' },
+    { surface: 'أَمْرِيكَا', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'America', diptote: true, category: 'location' },
+    { surface: 'تُرْكِيَا', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Turkey', diptote: true, category: 'location' },
+    { surface: 'إِسْرَائِيل', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Israel', diptote: true, category: 'location' },
+    { surface: 'لُبْنَان', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Lebanon', diptote: true, category: 'location' },
+    { surface: 'صِين', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'China', diptote: true, category: 'location' },
+    { surface: 'أُورُوبَّا', gender: 'F', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'Europe', diptote: true, category: 'location' },
+    { surface: 'أَزْهَر', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'al-Azhar', category: 'proper' },
+    { surface: 'يُورَانِيُوم', gender: 'M', implicit_cases: ['Nom', 'Acc', 'Gen'], gloss: 'uranium (loanword)', category: 'common' },
   ],
 };
 
@@ -637,6 +724,18 @@ const corpusSignatureCache = new WeakMap<
  * Produces a deterministic fingerprint string for cache key isolation whenever
  * a user switches or uploads a custom corpus. Memoized via WeakMap so 500+
  * root O(1) index lookups do not re-serialize the corpus per token.
+ *
+ * Latency (2026-12-30): the fingerprint is a short dual-FNV hash of the
+ * same serialized fields, not the serialization itself. With the full
+ * packs loaded the old signature was 332,378 chars, and every
+ * generateTokenVocalizations call template-concatenated and compared it
+ * (`${index.signature}|${ontology}…`), forcing a flatten+compare of the
+ * whole string: ~1.5–2.9 ms per token call, cached or not (GATE3 pays
+ * it per token; proof-cache keys likewise). Consumers only ever compare
+ * signatures for equality or embed them in cache keys, so the short
+ * hash (two independent 32-bit FNV-1a passes + field counts + total
+ * serialized length) preserves cache-isolation semantics exactly for
+ * any realistic corpus pair.
  */
 export function computeCorpusSignature(corpus: LexiconCorpus): string {
   const cached = corpusSignatureCache.get(corpus);
@@ -648,16 +747,35 @@ export function computeCorpusSignature(corpus: LexiconCorpus): string {
   ) {
     return cached.sig;
   }
-  const rootPart = corpus.roots
-    .map((r) => `${r.root}:${r.core_meaning}:${r.bitmask10 ?? ''}:${r.human ?? ''}`)
-    .join('|');
-  const patternPart = corpus.patterns
-    .map((p) => `${p.pattern}:${p.pos}:${p.gender}:${p.vowel_template}:${p.is_maqsur ? 1 : 0}`)
-    .join('|');
-  const pnPart = corpus.proper_nouns
-    .map((n) => `${n.surface}:${n.gender}:${n.implicit_cases.join(',')}`)
-    .join('|');
-  const sig = `R[${rootPart}]P[${patternPart}]N[${pnPart}]`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193 ^ 0x9e3779b9;
+  let totalLen = 0;
+  const feed = (raw: string) => {
+    const s = String(raw ?? '');
+    totalLen += s.length + 1;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193);
+      h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+    }
+    // Field separator, mirroring the old ':'/'|' joins.
+    h1 = Math.imul(h1 ^ 0x7c, 0x01000193);
+    h2 = Math.imul(h2 ^ 0x7c, 0x85ebca6b);
+  };
+  for (const r of corpus.roots) {
+    feed(r.root); feed(r.core_meaning);
+    feed(String(r.bitmask10 ?? '')); feed(String(r.human ?? ''));
+  }
+  for (const p of corpus.patterns) {
+    feed(p.pattern); feed(p.pos); feed(p.gender);
+    feed(p.vowel_template); feed(p.is_maqsur ? '1' : '0');
+  }
+  for (const n of corpus.proper_nouns) {
+    feed(n.surface); feed(n.gender); feed(n.implicit_cases.join(','));
+  }
+  const sig =
+    `sig:${corpus.roots.length}.${corpus.patterns.length}.${corpus.proper_nouns.length}` +
+    `:${totalLen}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
   corpusSignatureCache.set(corpus, {
     rLen: corpus.roots.length,
     pLen: corpus.patterns.length,

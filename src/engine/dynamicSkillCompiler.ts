@@ -130,8 +130,12 @@ function splitProhibitionClause(text: string): {
 
 /**
  * Normalizes a CSS/Tailwind utility class list to structural shape tokens,
- * generalizing arbitrary color/size suffixes (e.g., `bg-emerald-500` -> `bg-`,
- * `w-2` -> ignored size noise) so structural bans generalize across themes.
+ * generalizing arbitrary color suffixes (e.g., `bg-emerald-500` -> `bg-`)
+ * so structural bans generalize across themes. Small fixed dimensions
+ * (`w-2`, `h-2`) are kept exact: they are what distinguishes a decorative
+ * dot from a normal rounded button, and dropping them collapses a dot ban
+ * into "rounded-full + any bg-", which false-positives on icon buttons
+ * with `hover:bg-…`.
  */
 function generalizeUtilityClasses(classSpec: string): string[] {
   const rawClasses = classSpec
@@ -151,6 +155,9 @@ function generalizeUtilityClasses(classSpec: string): string[] {
       structural.push('border');
     } else if (/^px-\d+/.test(cls)) {
       structural.push('px-');
+    } else if (/^[wh]-(?:0\.5|1|1\.5|2|2\.5|3)$/.test(cls)) {
+      // Small fixed size: structural for dot/badge bans, keep exact.
+      structural.push(cls);
     } else if (!/^(?:w|h|p|m|py|my|mx|text|gap|flex|items|justify)-[a-z0-9/.]+$/.test(cls)) {
       structural.push(cls);
     }
@@ -208,9 +215,19 @@ function compileProhibitedTokenGuard(params: {
   if (cleanTok.includes(' ') && /^[a-z0-9_.:/!\-[\]\s]+$/i.test(cleanTok) && /-/.test(cleanTok)) {
     const genTokens = generalizeUtilityClasses(cleanTok);
     if (genTokens.length >= 2) {
-      // Prioritize non-generic structural markers (rounded-full, animate-pulse, etc.)
+      // Prioritize non-generic structural markers (rounded-full, animate-pulse, etc.),
+      // but keep `bg-` when the bundle is a colored-dot shape (animation or
+      // small fixed size): color is part of what makes it a status dot.
       const focused = genTokens.filter((t) => t !== 'bg-' && t !== 'border' && t !== 'px-');
-      const finalTokens = focused.length >= 2 ? focused : genTokens.slice(0, 3);
+      const isColoredDotShape =
+        genTokens.includes('bg-') &&
+        genTokens.some((t) => t.startsWith('animate-') || /^[wh]-/.test(t));
+      const finalTokens =
+        focused.length >= 2
+          ? isColoredDotShape
+            ? [...focused, 'bg-']
+            : focused
+          : genTokens.slice(0, 3);
       return {
         id: `${ruleId}-G${guardSeq}`,
         skillSlug,
@@ -836,19 +853,17 @@ export function evaluateDynamicSkillGuards(
         }
         const matchCount = g.coOccurTokens.filter((tok) => {
           if (tok.endsWith('-')) {
-            return new RegExp(`\\b${escapeRegExp(tok)}[a-z0-9]`, 'i').test(line);
+            // Exclude variant-prefixed utilities (`hover:bg-…`, `dark:bg-…`):
+            // an interactive state color is not a static decorative fill.
+            return new RegExp(`(?<![\\w:-])${escapeRegExp(tok)}[a-z0-9]`, 'i').test(line);
           }
           return new RegExp(`\\b${escapeRegExp(tok)}\\b`, 'i').test(line);
         }).length;
-        // Require all tokens when 2 markers; for 3+ antipattern markers require primary marker + >=2 total
-        const primaryTok = g.coOccurTokens[0];
-        const primaryHit = primaryTok.endsWith('-')
-          ? new RegExp(`\\b${escapeRegExp(primaryTok)}[a-z0-9]`, 'i').test(line)
-          : new RegExp(`\\b${escapeRegExp(primaryTok)}\\b`, 'i').test(line);
-        const triggered =
-          g.coOccurTokens.length === 2
-            ? matchCount === 2
-            : primaryHit && matchCount >= 2;
+        // Require every token in the bundle. Partial matching (primary + any
+        // one other) collapses e.g. [rounded-full + animate-pulse + bg-]
+        // into "rounded-full + bg-", false-positiving on ordinary rounded
+        // buttons that merely have a background color.
+        const triggered = matchCount === g.coOccurTokens.length;
         if (triggered) {
           hitLine = i + 1;
           detail = `Line ${hitLine} matched forbidden structural pattern [${g.coOccurTokens.join(' + ')}] from "${g.ruleText.slice(0, 88)}".`;

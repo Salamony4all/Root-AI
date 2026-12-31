@@ -48,6 +48,9 @@ export interface CorpusInvertedIndex {
   morphIndex: CorpusMorphIndex;
   /** O(1) bare nominal stem -> vocalized attested surfaces in corpus.proper_nouns */
   attestedVocalizedByBare: Map<string, string[]>;
+  /** Vocalized stems from category 'attested' pack: tie-breaking evidence only, never candidate generation or search cost. */
+  attestationByBare: Map<string, string[]>;
+  attestedVerbByBare: Map<string, string[]>;
   /** O(1) set of roots imported via bulk packs (used for subtle lexical-tier tie-breaking) */
   bulkRoots: Set<string>;
   indexedRootCount: number;
@@ -141,20 +144,26 @@ export function getOrBuildLexiconIndex(corpus: LexiconCorpus): CorpusInvertedInd
   }
 
   const attestedVocalizedByBare = new Map<string, string[]>();
+  const attestationByBare = new Map<string, string[]>();
+  const attestedVerbByBare = new Map<string, string[]>();
   const SHORT_VOWEL_RE = /[\u064E-\u0650\u0652]/;
   for (const pn of corpus.proper_nouns) {
-    const skel = normalizeSkeleton(pn.surface);
-    const list = properBySkeleton.get(skel) ?? [];
-    list.push(pn);
-    properBySkeleton.set(skel, list);
+    if (pn.category !== 'attested' && pn.category !== 'attested-verb') {
+      const skel = normalizeSkeleton(pn.surface);
+      const list = properBySkeleton.get(skel) ?? [];
+      list.push(pn);
+      properBySkeleton.set(skel, list);
+    }
 
     if (SHORT_VOWEL_RE.test(pn.surface)) {
       const bareKey = normalizeBareNominal(pn.surface);
       if (bareKey) {
-        const attested = attestedVocalizedByBare.get(bareKey) ?? [];
+        const target = pn.category === 'attested-verb' ? attestedVerbByBare : pn.category === 'attested' ? attestationByBare : attestedVocalizedByBare;
+        if (pn.category === 'attested-verb') { const ev = attestationByBare.get(bareKey) ?? []; if (!ev.includes(pn.surface)) { ev.push(pn.surface); attestationByBare.set(bareKey, ev); } }
+        const attested = target.get(bareKey) ?? [];
         if (!attested.includes(pn.surface)) {
           attested.push(pn.surface);
-          attestedVocalizedByBare.set(bareKey, attested);
+          target.set(bareKey, attested);
         }
       }
     }
@@ -172,6 +181,8 @@ export function getOrBuildLexiconIndex(corpus: LexiconCorpus): CorpusInvertedInd
     humanByRoot,
     morphIndex,
     attestedVocalizedByBare,
+    attestationByBare,
+    attestedVerbByBare,
     bulkRoots,
     indexedRootCount: corpus.roots.length,
     indexedVerbSkeletons: morphIndex.verbMap.size,
@@ -190,19 +201,21 @@ export function getOrBuildLexiconIndex(corpus: LexiconCorpus): CorpusInvertedInd
  */
 export function isSurfaceVocalizedAttested(
   surface: string,
-  index: CorpusInvertedIndex
+  index: CorpusInvertedIndex,
+  evidenceOnly = false
 ): boolean {
+  const attestedMap = evidenceOnly ? index.attestationByBare : index.attestedVocalizedByBare;
   const checkSingle = (s: string): boolean => {
     const bareKey = normalizeBareNominal(s);
     if (!bareKey) return false;
-    const list = index.attestedVocalizedByBare.get(bareKey);
+    const list = attestedMap.get(bareKey);
     if (list && list.length > 0 && list.some((attested) => isVocalizedStemCompatible(s, attested))) {
       return true;
     }
     // Productive feminine derivation (ـة): if masculine stem (e.g. مُهَنْدِس / مُعَلِّم) is attested,
     // its productively derived feminine counterpart (مُهَنْدِسَة / مُعَلِّمَة) is attested as well.
     if (bareKey.endsWith('ة') && bareKey.length >= 4) {
-      const mascList = index.attestedVocalizedByBare.get(bareKey.slice(0, -1));
+      const mascList = attestedMap.get(bareKey.slice(0, -1));
       if (mascList && mascList.length > 0) {
         return mascList.some((attested) => {
           const cleanBase = attested.replace(/[\u064B-\u0650\u0652]+$/, '');
@@ -217,7 +230,7 @@ export function isSurfaceVocalizedAttested(
   // Peel attached vocalized proclitics (بِالـ / كَالـ / لِلـ / بِـ / لِـ / كَـ / وَـ / فَـ)
   const trimmed = surface.trim();
   if (/^(?:وَ|فَ)/.test(trimmed) && stripDiacritics(trimmed).length >= 4) {
-    if (isSurfaceVocalizedAttested(trimmed.slice(2), index)) return true;
+    if (isSurfaceVocalizedAttested(trimmed.slice(2), index, evidenceOnly)) return true;
   }
   if (/^لِل/.test(trimmed) && stripDiacritics(trimmed).length >= 5) {
     if (checkSingle(`ال${trimmed.slice(2)}`)) return true;
@@ -423,7 +436,8 @@ export function exportBulkRootPackJson(
 export function validateAndImportBulkRootPack(
   rawJson: string,
   baseCorpus: LexiconCorpus,
-  baseOntology: ArabicOntologyPack = DEFAULT_ARABIC_ONTOLOGY
+  baseOntology: ArabicOntologyPack = DEFAULT_ARABIC_ONTOLOGY,
+  options?: { deferIndex?: boolean }
 ): BulkPackImportResult {
   let parsed: unknown;
   try {
@@ -637,7 +651,7 @@ export function validateAndImportBulkRootPack(
         implicit_cases: cases,
         ...(typeof o.root === 'string' ? { root: o.root } : {}),
         ...(typeof o.gloss === 'string' ? { gloss: o.gloss } : {}),
-        ...(o.category === 'common' || o.category === 'proper' || o.category === 'location'
+        ...(o.category === 'common' || o.category === 'proper' || o.category === 'location' || o.category === 'attested' || o.category === 'attested-verb'
           ? { category: o.category }
           : {}),
         ...(o.diptote === true ? { diptote: true } : {}),
@@ -650,6 +664,18 @@ export function validateAndImportBulkRootPack(
       proper_nouns: mergedProperNouns,
     };
 
+  // deferIndex: batch loaders import several packs in canonical order
+  // and build the (seconds-long) index once on first use, instead of
+  // rebuilding morph+classic indexes after every pack. Corpus entries
+  // and order are identical; only index timing changes.
+  if (options?.deferIndex) {
+    return {
+      valid: true, addedRoots, skippedRoots, addedOntologyLinks,
+      corpus: nextCorpus, ontology: candidateOntology,
+      indexStats: { indexedRootCount: nextCorpus.roots.length, totalIndexedSkeletons: 0, buildMs: 0 },
+      errors: [],
+    };
+  }
   const idx = getOrBuildLexiconIndex(nextCorpus);
 
   return {

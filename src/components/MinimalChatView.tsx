@@ -23,6 +23,7 @@ import {
   resolveTextDirection,
 } from './AbductiveHypothesesCard';
 import { UnmappedSpansDisclosure } from './UnmappedSpansDisclosure';
+import { VerifierPacketCard } from './VerifierPacketCard';
 import {
   LivePendingTurnState,
   ProgressiveThinkingThrobber,
@@ -73,6 +74,22 @@ interface EmptySuggestion {
 }
 
 const EMPTY_SUGGESTIONS: readonly EmptySuggestion[] = [
+  {
+    id: 'sug-root-seed',
+    label: 'Seed root ك-ت-ب',
+    prompt: 'Generate words from root ك-ت-ب',
+  },
+  {
+    id: 'sug-why-soil',
+    label: 'Why does ice float on water?',
+    prompt: 'Why does ice float on water?',
+  },
+  {
+    id: 'sug-long-arabic',
+    label: 'Long Arabic → partial proof',
+    prompt:
+      'أعلنت الشركة اليوم عن أرباح قياسية في السوق المحلية وقال المدير إن النمو سيستمر خلال العام المقبل رغم التحديات الاقتصادية الكبيرة',
+  },
   {
     id: 'sug-water',
     label: 'What is water?',
@@ -374,7 +391,8 @@ export function MinimalChatView({
                       <JsonAgentCard envelope={msg.jsonAgentEnvelope} />
                     )}
 
-                    {!showImmediateJsonCard &&
+                    {!msg.verifierPacket &&
+                      !showImmediateJsonCard &&
                       !suppressFragmentArHeader &&
                       allowArabicSurfaceHeader &&
                       msg.arabicText &&
@@ -503,6 +521,14 @@ export function MinimalChatView({
                           );
                         })()
                       ))}
+
+                    {msg.verifierPacket && (
+                      <VerifierPacketCard
+                        packet={msg.verifierPacket}
+                        disabled={sending}
+                        onChoose={(nextSeed) => void submitPrompt(nextSeed)}
+                      />
+                    )}
 
                     {msg.abductiveHypotheses && msg.abductiveHypotheses.length > 0 && (
                       <AbductiveHypothesesCard

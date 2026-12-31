@@ -124,6 +124,21 @@ function evaluateVerbalGuards(
     );
   }
 
+  // Bare construct heads (خمسةُ، أبو) cannot stand as subject/object
+  // without their muḍāf ilayh (حَضَرَ خَمْسُ طَالِبَاتٍ is not VSO).
+  for (const [roleName, cand] of [['Subject', subject], ['Object', object]] as const) {
+    if (cand.role === 'number_construct' || cand.role === 'kinship_construct'
+        || (roleName === 'Subject' && /^(ثلاث|أربع|خمس|ست|سبع|ثماني|تسع|عشر)$/.test(stripDiacritics(cand.surface)))
+        || (roleName === 'Subject' && (cand.root === 'MA_REL' || cand.pattern === 'REL' || cand.pattern === 'COMP'))) {
+      violations.push(
+        `${roleName} bare-construct violation: "${cand.surface}" requires a following Genitive muḍāf ilayh.`
+      );
+    }
+  }
+
+  if (/ت[َُ]$/.test(verb.surface.replace(/(هُ|هَا|هُمْ|نِي)$/, ''))) {
+    violations.push(`Person-marked verb "${verb.surface}" cannot take an overt subject "${subject.surface}".`);
+  }
   const verbTarget = resolveVerbAgreementGender(subject);
   if (verb.gender !== verbTarget.expectedGender) {
     violations.push(
@@ -675,7 +690,7 @@ export function verifySentence(sentence: string, corpus: LexiconCorpus): Verific
     (t, idx) =>
       idx >= 2 &&
       idx < tokens.length - 1 &&
-      t.candidates.some((c) => c.pos === 'OP' && c.operatorFamily === 'CONJ')
+      t.candidates.some((c) => c.pos === 'OP' && c.operatorFamily === 'CONJ' && c.root !== 'EXCEPT')
   );
   if (conjIdx !== -1) {
     const leftSurface = tokens
@@ -803,8 +818,15 @@ export function verifySentence(sentence: string, corpus: LexiconCorpus): Verific
     )
   );
 
+  const startsWithInterrogativeOrImperative = tokens[0].candidates.some(
+    (c) =>
+      c.pattern === 'INTERROG' ||
+      c.mood === 'imperative' ||
+      ['WHO_Q','WHAT_Q','WHAT','WHEN_Q','WHERE_Q','HOW_Q','WHY_Q','HOW_MANY_Q'].includes(c.root)
+  );
   if (
     startsWithOperator ||
+    startsWithInterrogativeOrImperative ||
     hasRelativePronoun ||
     hasDemonstrative ||
     hasCliticObjectOrPrep ||
@@ -895,7 +917,10 @@ export function verifySentence(sentence: string, corpus: LexiconCorpus): Verific
         }
       }
     }
-    return rankAndFinalize(normalized, tokens, parses, 'IN', 'POSITIVE');
+    const prepRes = rankAndFinalize(normalized, tokens, parses, 'IN', 'POSITIVE');
+    if (prepRes.status === 'VERIFIED' || prepRes.ambiguityTie) return prepRes;
+    const phraseFallback = finalizePhraseGrammar();
+    return phraseFallback.status === 'VERIFIED' ? phraseFallback : prepRes;
   }
 
   // Check if token 0 has NO verb candidate at all -> nominal/phrase 3-token clause (e.g. كِتَابُ الطَّالِبِ جَدِيدٌ / الطَّالِبُ الْمُجْتَهِدُ نَاجِحٌ)

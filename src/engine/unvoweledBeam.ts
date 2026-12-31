@@ -21,6 +21,7 @@ import { peelCliticHypotheses } from './clitics';
 import { getOrBuildLexiconIndex, isSurfaceVocalizedAttested } from './lexiconIndex';
 import { GrammaticalNumber, normalizeSkeleton } from './morphology';
 import { HaltCategory, VerificationResult, verifySentence } from './verifier';
+import { rerankCandidatesByContext, unzipWord } from './unzipper';
 
 export interface BeamTokenCandidate {
   surface: string;
@@ -37,9 +38,10 @@ export interface BeamTokenCandidate {
   isConstructBare?: boolean;
   hasPrepProclitic?: boolean;
   operatorFamily?: 'KANA' | 'INNA' | 'REL' | 'DEM' | 'CONJ';
-  mood?: 'past' | 'indicative' | 'jussive' | 'subjunctive';
+  mood?: 'past' | 'indicative' | 'jussive' | 'subjunctive' | 'imperative';
   isPassive?: boolean;
   verbForm?: string;
+  person?: 1 | 2 | 3;
 }
 
 export interface TiedReading {
@@ -64,6 +66,11 @@ export interface UnvoweledBeamResult {
   prunedAmbiguityCount: number;
   latencyMs: number;
   haltReason: string | null;
+  /** Never-give-nothing growth: closest per-token derivation (attested
+   * stem preferred) assembled for user verification when no reading
+   * verifies. Not a claim; unresolved tokens are named. */
+  growthVocalization?: string | null;
+  growthUnresolved?: string[];
 }
 
 const DIACRITIC_RE = /[\u064B-\u0652\u0670]/g;
@@ -158,7 +165,12 @@ export function isCompatibleWithUserDiacritics(
   }
 
   for (let i = 0; i < userSlots.length; i++) {
-    if (candSlots[i].letter !== userSlots[i].letter) return false;
+    // Final ى/ي orthographic variation (فى = في) is compatible.
+    const finalYaVariant =
+      i === userSlots.length - 1 &&
+      ((candSlots[i].letter === 'ي' && userSlots[i].letter === 'ى') ||
+        (candSlots[i].letter === 'ى' && userSlots[i].letter === 'ي'));
+    if (candSlots[i].letter !== userSlots[i].letter && !finalYaVariant) return false;
     // Asymmetric hamza preservation: if user explicitly wrote أ / إ / آ (e.g. قرأ, إلى),
     // reject bare-alif homographs and mismatched explicit hamza seats (e.g. إ vs أ).
     if (/[أإآ]/.test(userSlots[i].rawLetter)) {
@@ -247,12 +259,22 @@ const CLOSED_CLASS_VOCALIZATIONS: Record<string, BeamTokenCandidate[]> = {
   في: [{ surface: 'فِي', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'IN', pattern: 'PREP', morphCost: 0 }],
   على: [{ surface: 'عَلَى', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ON', pattern: 'PREP', morphCost: 0 }],
   الى: [{ surface: 'إِلَى', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'TO', pattern: 'PREP', morphCost: 0 }],
-  من: [{ surface: 'مِنْ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'FROM', pattern: 'PREP', morphCost: 0 }],
+  من: [
+    { surface: 'مِنْ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'FROM', pattern: 'PREP', morphCost: 0 },
+    // من الاستفهامية (مَنْ كتب الدرس؟): subject/object interrogative.
+    { surface: 'مَنْ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: true, root: 'WHO_Q', pattern: 'INTERROG', morphCost: 0.02 },
+  ],
   عن: [{ surface: 'عَنْ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ABOUT', pattern: 'PREP', morphCost: 0 }],
   لم: [{ surface: 'لَمْ', pos: 'NEG', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'NOT', pattern: 'NEG', morphCost: 0 }],
   لن: [{ surface: 'لَنْ', pos: 'NEG', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'NOT_FUTURE', pattern: 'NEG', morphCost: 0 }],
   لا: [{ surface: 'لَا', pos: 'NEG', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'NOT', pattern: 'NEG', morphCost: 0 }],
-  ما: [{ surface: 'مَا', pos: 'NEG', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'NOT_PAST', pattern: 'NEG', morphCost: 0 }],
+  ما: [
+    { surface: 'مَا', pos: 'NEG', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'NOT_PAST', pattern: 'NEG', morphCost: 0 },
+    // ما الموصولة/المصدرية: ما كتبه الطالب مفيد، سرّني ما كتب الطالب
+    { surface: 'مَا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: true, root: 'MA_REL', pattern: 'MA_REL', morphCost: 0.05 },
+    // ما الاستفهامية (ما اسم الطالب؟ / ما هذا؟)
+    { surface: 'مَا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: true, root: 'WHAT_Q', pattern: 'INTERROG', morphCost: 0.05 },
+  ],
   كان: [{ surface: 'كَانَ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ك-و-ن', pattern: 'KANA_OP', morphCost: 0 }],
   كانت: [{ surface: 'كَانَتْ', pos: 'OP', case: 'None', gender: 'F', number: 'SG', definite: false, root: 'ك-و-ن', pattern: 'KANA_OP', morphCost: 0 }],
   اصبح: [{ surface: 'أَصْبَحَ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ص-ب-ح', pattern: 'KANA_OP', morphCost: 0 }],
@@ -261,7 +283,25 @@ const CLOSED_CLASS_VOCALIZATIONS: Record<string, BeamTokenCandidate[]> = {
   ليست: [{ surface: 'لَيْسَتْ', pos: 'OP', case: 'None', gender: 'F', number: 'SG', definite: false, root: 'ل-ي-س', pattern: 'KANA_OP', morphCost: 0 }],
   صار: [{ surface: 'صَارَ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ص-ي-ر', pattern: 'KANA_OP', morphCost: 0 }],
   صارت: [{ surface: 'صَارَتْ', pos: 'OP', case: 'None', gender: 'F', number: 'SG', definite: false, root: 'ص-ي-ر', pattern: 'KANA_OP', morphCost: 0 }],
-  ان: [{ surface: 'إِنَّ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'INNA', pattern: 'INNA_OP', morphCost: 0 }],
+  ظل: [{ surface: 'ظَلَّ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ظ-ل-ل', pattern: 'KANA_OP', morphCost: 0 }],
+  ظلت: [{ surface: 'ظَلَّتْ', pos: 'OP', case: 'None', gender: 'F', number: 'SG', definite: false, root: 'ظ-ل-ل', pattern: 'KANA_OP', morphCost: 0 }],
+  بات: [{ surface: 'بَاتَ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ب-ي-ت', pattern: 'KANA_OP', morphCost: 0 }],
+  باتت: [{ surface: 'بَاتَتْ', pos: 'OP', case: 'None', gender: 'F', number: 'SG', definite: false, root: 'ب-ي-ت', pattern: 'KANA_OP', morphCost: 0 }],
+  امسى: [{ surface: 'أَمْسَى', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'م-س-ي', pattern: 'KANA_OP', morphCost: 0 }],
+  امست: [{ surface: 'أَمْسَتْ', pos: 'OP', case: 'None', gender: 'F', number: 'SG', definite: false, root: 'م-س-ي', pattern: 'KANA_OP', morphCost: 0 }],
+  اضحى: [{ surface: 'أَضْحَى', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ض-ح-و', pattern: 'KANA_OP', morphCost: 0 }],
+  كاد: [{ surface: 'كَادَ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ك-و-د', pattern: 'KANA_OP', morphCost: 0 }],
+  كادت: [{ surface: 'كَادَتْ', pos: 'OP', case: 'None', gender: 'F', number: 'SG', definite: false, root: 'ك-و-د', pattern: 'KANA_OP', morphCost: 0 }],
+  يكاد: [{ surface: 'يَكَادُ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ك-و-د', pattern: 'KANA_OP', morphCost: 0 }],
+  تكاد: [{ surface: 'تَكَادُ', pos: 'OP', case: 'None', gender: 'F', number: 'SG', definite: false, root: 'ك-و-د', pattern: 'KANA_OP', morphCost: 0 }],
+  اضحت: [{ surface: 'أَضْحَتْ', pos: 'OP', case: 'None', gender: 'F', number: 'SG', definite: false, root: 'ض-ح-و', pattern: 'KANA_OP', morphCost: 0 }],
+  ان: [
+    { surface: 'إِنَّ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'INNA', pattern: 'INNA_OP', operatorFamily: 'INNA', morphCost: 0 },
+    // أنّ complementizer (علمت أنّ الطالب مجتهد) vs أنْ المصدرية
+    // الناصبة (يريد أن يكتب الدرس): distinct surfaces, distinct grammar.
+    { surface: 'أَنَّ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ANNA', pattern: 'INNA_OP', operatorFamily: 'INNA', morphCost: 0 },
+    { surface: 'أَنْ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'AN_MASDARIYYA', pattern: 'AN_OP', morphCost: 0 },
+  ],
   لكن: [{ surface: 'لَكِنَّ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'LAKINNA', pattern: 'INNA_OP', morphCost: 0 }],
   لعل: [{ surface: 'لَعَلَّ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'LAALLA', pattern: 'INNA_OP', morphCost: 0 }],
   ليت: [{ surface: 'لَيْتَ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'LAYTA', pattern: 'INNA_OP', morphCost: 0 }],
@@ -285,8 +325,240 @@ const CLOSED_CLASS_VOCALIZATIONS: Record<string, BeamTokenCandidate[]> = {
   ذلك: [{ surface: 'ذَلِكَ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: true, root: 'DEM', pattern: 'DEM_PRON', operatorFamily: 'DEM', morphCost: 0 }],
   تلك: [{ surface: 'تِلْكَ', pos: 'OP', case: 'None', gender: 'F', number: 'SG', definite: true, root: 'DEM', pattern: 'DEM_PRON', operatorFamily: 'DEM', morphCost: 0 }],
   هؤلاء: [{ surface: 'هَؤُلَاءِ', pos: 'OP', case: 'None', gender: 'M', number: 'PL', definite: true, root: 'DEM', pattern: 'DEM_PRON', operatorFamily: 'DEM', morphCost: 0 }],
+  اولئك: [{ surface: 'أُولَئِكَ', pos: 'OP', case: 'None', gender: 'M', number: 'PL', definite: true, root: 'DEM', pattern: 'DEM_PRON', operatorFamily: 'DEM', morphCost: 0 }],
+  هذان: [{ surface: 'هَذَانِ', pos: 'OP', case: 'Nom', gender: 'M', number: 'DU', definite: true, root: 'DEM', pattern: 'DEM_PRON', operatorFamily: 'DEM', morphCost: 0 }],
+  هذين: [{ surface: 'هَذَيْنِ', pos: 'OP', case: 'Acc', gender: 'M', number: 'DU', definite: true, root: 'DEM', pattern: 'DEM_PRON', operatorFamily: 'DEM', morphCost: 0 }, { surface: 'هَذَيْنِ', pos: 'OP', case: 'Gen', gender: 'M', number: 'DU', definite: true, root: 'DEM', pattern: 'DEM_PRON', operatorFamily: 'DEM', morphCost: 0 }],
+  هاتان: [{ surface: 'هَاتَانِ', pos: 'OP', case: 'Nom', gender: 'F', number: 'DU', definite: true, root: 'DEM', pattern: 'DEM_PRON', operatorFamily: 'DEM', morphCost: 0 }],
+  هاتين: [{ surface: 'هَاتَيْنِ', pos: 'OP', case: 'Acc', gender: 'F', number: 'DU', definite: true, root: 'DEM', pattern: 'DEM_PRON', operatorFamily: 'DEM', morphCost: 0 }, { surface: 'هَاتَيْنِ', pos: 'OP', case: 'Gen', gender: 'F', number: 'DU', definite: true, root: 'DEM', pattern: 'DEM_PRON', operatorFamily: 'DEM', morphCost: 0 }],
   ثم: [{ surface: 'ثُمَّ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'THEN', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  // Time adverbs (ظرف زمان): أمس indeclinable kasra, function Acc;
+  // الآن/غدًا Acc. Without these أمس had zero candidates in seed.
+  امس: [{ surface: 'أَمْسِ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: true, root: 'أ-م-س', pattern: 'TIME_ADV', morphCost: 0 }],
+  أمس: [{ surface: 'أَمْسِ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: true, root: 'أ-م-س', pattern: 'TIME_ADV', morphCost: 0 }],
+  الان: [{ surface: 'الْآنَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: true, root: 'أ-ي-ن', pattern: 'TIME_ADV', morphCost: 0 }],
+  الآن: [{ surface: 'الْآنَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: true, root: 'أ-ي-ن', pattern: 'TIME_ADV', morphCost: 0 }],
+  غدا: [{ surface: 'غَدًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'غ-د-و', pattern: 'TIME_ADV', morphCost: 0 }],
+  // Closed-class Acc adverbs (جدًّا، كثيرًا، دائمًا): no nominal
+  // candidate existed, so predicate+جدًّا clauses OOV/HALTed.
+  جدا: [{ surface: 'جِدًّا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ج-د-د', pattern: 'ADVERB', morphCost: 0 }],
+  كثيرا: [{ surface: 'كَثِيرًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ك-ث-ر', pattern: 'ADVERB', morphCost: 0 }],
+  قليلا: [{ surface: 'قَلِيلًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ق-ل-ل', pattern: 'ADVERB', morphCost: 0 }],
+  دائما: [{ surface: 'دَائِمًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'د-و-م', pattern: 'ADVERB', morphCost: 0 }],
+  غالبا: [{ surface: 'غَالِبًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'غ-ل-ب', pattern: 'ADVERB', morphCost: 0 }],
+  احيانا: [{ surface: 'أَحْيَانًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ح-ي-ي', pattern: 'ADVERB', morphCost: 0 }],
+  أحيانا: [{ surface: 'أَحْيَانًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ح-ي-ي', pattern: 'ADVERB', morphCost: 0 }],
+  فورا: [{ surface: 'فَوْرًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ف-و-ر', pattern: 'ADVERB', morphCost: 0 }],
+  ايضا: [{ surface: 'أَيْضًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'أ-ي-ض', pattern: 'ADVERB', morphCost: 0 }],
+  أيضا: [{ surface: 'أَيْضًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'أ-ي-ض', pattern: 'ADVERB', morphCost: 0 }],
+  تماما: [{ surface: 'تَمَامًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ت-م-م', pattern: 'ADVERB', morphCost: 0 }],
+  تقريبا: [{ surface: 'تَقْرِيبًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ق-ر-ب', pattern: 'ADVERB', morphCost: 0 }],
+  خصوصا: [{ surface: 'خُصُوصًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'خ-ص-ص', pattern: 'ADVERB', morphCost: 0 }],
+  عموما: [{ surface: 'عُمُومًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ع-م-م', pattern: 'ADVERB', morphCost: 0 }],
+  حاليا: [{ surface: 'حَالِيًّا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ح-و-ل', pattern: 'ADVERB', morphCost: 0 }],
+  سابقا: [{ surface: 'سَابِقًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'س-ب-ق', pattern: 'ADVERB', morphCost: 0 }],
+  لاحقا: [{ surface: 'لَاحِقًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ل-ح-ق', pattern: 'ADVERB', morphCost: 0 }],
+  مباشرة: [{ surface: 'مُبَاشَرَةً', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ب-ش-ر', pattern: 'ADVERB', morphCost: 0 }],
+  تدريجيا: [{ surface: 'تَدْرِيجِيًّا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'د-ر-ج', pattern: 'ADVERB', morphCost: 0 }],
+  نهائيا: [{ surface: 'نِهَائِيًّا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ن-ه-ي', pattern: 'ADVERB', morphCost: 0 }],
+  فعلا: [{ surface: 'فِعْلًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ف-ع-ل', pattern: 'ADVERB', morphCost: 0 }],
+  حقا: [{ surface: 'حَقًّا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ح-ق-ق', pattern: 'ADVERB', morphCost: 0 }],
+  طبعا: [{ surface: 'طَبْعًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ط-ب-ع', pattern: 'ADVERB', morphCost: 0 }],
+  ابدا: [{ surface: 'أَبَدًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'أ-ب-د', pattern: 'ADVERB', morphCost: 0 }],
+  أبدا: [{ surface: 'أَبَدًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'أ-ب-د', pattern: 'ADVERB', morphCost: 0 }],
   و: [{ surface: 'وَ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'AND', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  ف: [{ surface: 'فَ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'THEN', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  // Egyptian/Levantine orthography: فى for في
+  فى: [{ surface: 'فِي', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'IN', pattern: 'PREP', morphCost: 0.05 }],
+  // Prepositions / adverbial heads governing Genitive
+  بين: [{ surface: 'بَيْنَ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'BETWEEN', pattern: 'PREP', morphCost: 0 }],
+  لدى: [{ surface: 'لَدَى', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'AT', pattern: 'PREP', morphCost: 0 }],
+  دون: [{ surface: 'دُونَ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'WITHOUT', pattern: 'PREP', morphCost: 0 }],
+  نحو: [{ surface: 'نَحْوَ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'TOWARD', pattern: 'PREP', morphCost: 0 }],
+  حول: [{ surface: 'حَوْلَ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'AROUND', pattern: 'PREP', morphCost: 0 }],
+  امام: [{ surface: 'أَمَامَ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'FRONT', pattern: 'PREP', morphCost: 0 }],
+  خلف: [{ surface: 'خَلْفَ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'BEHIND', pattern: 'PREP', morphCost: 0 }],
+  فوق: [{ surface: 'فَوْقَ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ABOVE', pattern: 'PREP', morphCost: 0 }],
+  تحت: [{ surface: 'تَحْتَ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'UNDER', pattern: 'PREP', morphCost: 0 }],
+  عند: [{ surface: 'عِنْدَ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'AT', pattern: 'PREP', morphCost: 0 }],
+  مع: [{ surface: 'مَعَ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'WITH', pattern: 'PREP', morphCost: 0 }],
+  بعد: [{ surface: 'بَعْدَ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'AFTER', pattern: 'PREP', morphCost: 0 }, { surface: 'بَعْدُ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'AFTER', pattern: 'ADVERB', morphCost: 0.02 }],
+  منذ: [{ surface: 'مُنْذُ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'SINCE', pattern: 'PREP', morphCost: 0 }],
+  حتى: [{ surface: 'حَتَّى', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'UNTIL', pattern: 'PREP', morphCost: 0 }],
+  غير: [{ surface: 'غَيْرَ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'OTHER', pattern: 'PREP', morphCost: 0 }],
+  ضد: [{ surface: 'ضِدَّ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'AGAINST', pattern: 'PREP', morphCost: 0 }],
+  خلال: [{ surface: 'خِلَالَ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'DURING', pattern: 'PREP', morphCost: 0 }],
+  قبل: [{ surface: 'قَبْلَ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'BEFORE', pattern: 'PREP', morphCost: 0 }, { surface: 'قَبْلُ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'BEFORE', pattern: 'ADVERB', morphCost: 0.02 }],
+  سوى: [{ surface: 'سِوَى', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'EXCEPT', pattern: 'PREP', morphCost: 0 }],
+  // Clause connectors / particles
+  او: [{ surface: 'أَوْ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'OR', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  بل: [{ surface: 'بَلْ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'RATHER', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  الا: [{ surface: 'إِلَّا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'EXCEPT', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  لان: [{ surface: 'لِأَنَّ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'BECAUSE', pattern: 'INNA_OP', operatorFamily: 'INNA', morphCost: 0 }],
+  لانن: [{ surface: 'لِأَنَّ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'BECAUSE', pattern: 'INNA_OP', operatorFamily: 'INNA', morphCost: 0 }],
+  بعدما: [{ surface: 'بَعْدَمَا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'AFTER_WHAT', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  حينما: [{ surface: 'حِينَمَا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'WHEN2', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  رغم: [{ surface: 'رَغْمَ', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'DESPITE', pattern: 'PREP', morphCost: 0 }],
+  اجل: [{ surface: 'أَجْلِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'أ-ج-ل', pattern: 'COMMON_NOUN', morphCost: 0, isConstructBare: true }],
+  لكي: [{ surface: 'لِكَيْ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'PURPOSE', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  كي: [{ surface: 'كَيْ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'PURPOSE', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  اذا: [{ surface: 'إِذَا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'IF', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  حيث: [{ surface: 'حَيْثُ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'WHERE', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  عندما: [{ surface: 'عِنْدَمَا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'WHEN', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  لو: [{ surface: 'لَوْ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'IF_COUNTERFACTUAL', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  كلما: [{ surface: 'كُلَّمَا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'WHENEVER', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  بينما: [{ surface: 'بَيْنَمَا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'WHILE', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  قد: [{ surface: 'قَدْ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ALREADY', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  سوف: [{ surface: 'سَوْفَ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'FUTURE', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  هل: [{ surface: 'هَلْ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'QUESTION', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  مما: [{ surface: 'مِمَّا', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'FROM_WHAT', pattern: 'PREP', morphCost: 0 }],
+  فيما: [{ surface: 'فِيمَا', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'IN_WHAT', pattern: 'PREP', morphCost: 0 }],
+  وفيما: [{ surface: 'وَفِيمَا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'AND_IN_WHAT', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  لقد: [{ surface: 'لَقَدْ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ALREADY', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  بما: [{ surface: 'بِمَا', pos: 'P', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'WITH_WHAT', pattern: 'PREP', morphCost: 0 }],
+  فقد: [{ surface: 'فَقَدْ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ALREADY', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0.02 }],
+  // Fronted adjunct heads (news prose): كما + clause, وفقا/طبقا/نظرا/
+  // فضلا/استنادا + ل/عن PP, إضافة/بالإضافة + إلى NP. Acc adverb
+  // surfaces; the adjunct phrase composition in phraseParser governs
+  // the following PP/NP, these candidates only fix the stem reading
+  // (كما was كَمَّا, وفقا had no adverb candidate).
+  كما: [{ surface: 'كَمَا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'AS_ALSO', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  وفقا: [{ surface: 'وَفْقًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'و-ف-ق', pattern: 'ADVERB', morphCost: -0.02, hasTanwin: true }],
+  طبقا: [{ surface: 'طِبْقًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ط-ب-ق', pattern: 'ADVERB', morphCost: -0.02, hasTanwin: true }],
+  نظرا: [{ surface: 'نَظَرًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ن-ظ-ر', pattern: 'ADVERB', morphCost: -0.02, hasTanwin: true }],
+  فضلا: [{ surface: 'فَضْلًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ف-ض-ل', pattern: 'ADVERB', morphCost: -0.02, hasTanwin: true }],
+  استنادا: [{ surface: 'اِسْتِنَادًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'س-ن-د', pattern: 'ADVERB', morphCost: -0.02, hasTanwin: true }],
+  اضافة: [{ surface: 'إِضَافَةً', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'ض-ي-ف', pattern: 'ADVERB', morphCost: -0.02, hasTanwin: true }],
+  بالاضافة: [{ surface: 'بِالْإِضَافَةِ', pos: 'P', case: 'None', gender: 'F', number: 'SG', definite: true, root: 'ADDITION', pattern: 'PREP', morphCost: 0 }],
+  ينبغي: [{ surface: 'يَنْبَغِي', pos: 'V', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ب-غ-ي', pattern: 'يَنْفَعِلُ', morphCost: 0 }],
+  تم: [{ surface: 'تَمَّ', pos: 'V', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ت-م-م', pattern: 'فَعَلَ', morphCost: 0 }],
+  تمت: [{ surface: 'تَمَّتْ', pos: 'V', case: 'None', gender: 'F', number: 'SG', definite: false, root: 'ت-م-م', pattern: 'فَعَلَتْ', morphCost: 0 }],
+  جرى: [{ surface: 'جَرَى', pos: 'V', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'ج-ر-ي', pattern: 'فَعَلَ', morphCost: 0 }],
+  جرت: [{ surface: 'جَرَتْ', pos: 'V', case: 'None', gender: 'F', number: 'SG', definite: false, root: 'ج-ر-ي', pattern: 'فَعَلَتْ', morphCost: 0 }],
+  يمكن: [{ surface: 'يُمْكِنُ', pos: 'V', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'م-ك-ن', pattern: 'يُفْعِلُ', morphCost: 0 }],
+  حين: [
+    { surface: 'حِينُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'ح-ي-ن', pattern: 'COMMON_NOUN', morphCost: 0 },
+    { surface: 'حِينَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ح-ي-ن', pattern: 'COMMON_NOUN', morphCost: 0 },
+    { surface: 'حِينِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'ح-ي-ن', pattern: 'COMMON_NOUN', morphCost: 0 },
+  ],
+  ثلاثة: [{ surface: 'ثَلَاثَةُ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'ثَلَاثَةَ', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'ثَلَاثَةِ', pos: 'N', case: 'Gen', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  ثلاث: [{ surface: 'ثَلَاثُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'ثَلَاثَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'ثَلَاثِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  اربعة: [{ surface: 'أَرْبَعَةُ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'أَرْبَعَةَ', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'أَرْبَعَةِ', pos: 'N', case: 'Gen', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  اربع: [{ surface: 'أَرْبَعُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'أَرْبَعَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'أَرْبَعِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  خمسة: [{ surface: 'خَمْسَةُ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'خَمْسَةَ', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'خَمْسَةِ', pos: 'N', case: 'Gen', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  خمس: [{ surface: 'خَمْسُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'خَمْسَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'خَمْسِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  ستة: [{ surface: 'سِتَّةُ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'سِتَّةَ', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'سِتَّةِ', pos: 'N', case: 'Gen', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  ست: [{ surface: 'سِتُّ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'سِتَّ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'سِتِّ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  سبعة: [{ surface: 'سَبْعَةُ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'سَبْعَةَ', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'سَبْعَةِ', pos: 'N', case: 'Gen', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  سبع: [{ surface: 'سَبْعُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'سَبْعَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'سَبْعِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  ثمانية: [{ surface: 'ثَمَانِيَةُ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'ثَمَانِيَةَ', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'ثَمَانِيَةِ', pos: 'N', case: 'Gen', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  ثماني: [{ surface: 'ثَمَانِيُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'ثَمَانِيَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'ثَمَانِيِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  تسعة: [{ surface: 'تِسْعَةُ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'تِسْعَةَ', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'تِسْعَةِ', pos: 'N', case: 'Gen', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  تسع: [{ surface: 'تِسْعُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'تِسْعَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'تِسْعِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  عشرة: [{ surface: 'عَشَرَةُ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'عَشَرَةَ', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'عَشَرَةِ', pos: 'N', case: 'Gen', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  عشر: [{ surface: 'عَشْرُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'عَشْرَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'عَشْرِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  مائة: [{ surface: 'مِائَةُ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِائَةَ', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِائَةِ', pos: 'N', case: 'Gen', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  مئة: [{ surface: 'مِئَةُ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِئَةَ', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِئَةِ', pos: 'N', case: 'Gen', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  الف: [{ surface: 'أَلْفُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'أَلْفَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'أَلْفِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  مليون: [{ surface: 'مِلْيُونُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِلْيُونَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِلْيُونِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  مليار: [{ surface: 'مِلْيَارُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِلْيَارَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِلْيَارِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+  // Independent pronouns + interrogatives (closed class)
+  هو: [{ surface: 'هُوَ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: true, root: 'PRON', pattern: 'PRON', morphCost: 0 }],
+  هي: [{ surface: 'هِيَ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: true, root: 'PRON', pattern: 'PRON', morphCost: 0 }],
+  هم: [{ surface: 'هُمْ', pos: 'N', case: 'Nom', gender: 'M', number: 'PL', definite: true, root: 'PRON', pattern: 'PRON', morphCost: 0 }],
+  هن: [{ surface: 'هُنَّ', pos: 'N', case: 'Nom', gender: 'F', number: 'PL', definite: true, root: 'PRON', pattern: 'PRON', morphCost: 0 }],
+  نحن: [{ surface: 'نَحْنُ', pos: 'N', case: 'Nom', gender: 'M', number: 'PL', definite: true, root: 'PRON', pattern: 'PRON', morphCost: 0 }],
+  انا: [{ surface: 'أَنَا', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: true, root: 'PRON', pattern: 'PRON', morphCost: 0 }],
+  انت: [{ surface: 'أَنْتَ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: true, root: 'PRON', pattern: 'PRON', morphCost: 0 }],
+  ماذا: [{ surface: 'مَاذَا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: true, root: 'WHAT', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  متى: [{ surface: 'مَتَى', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: true, root: 'WHEN_Q', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  اين: [{ surface: 'أَيْنَ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: true, root: 'WHERE_Q', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  كيف: [{ surface: 'كَيْفَ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: true, root: 'HOW_Q', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  لماذا: [{ surface: 'لِمَاذَا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: true, root: 'WHY_Q', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  كم: [{ surface: 'كَمْ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: true, root: 'HOW_MANY_Q', pattern: 'INTERROG', morphCost: 0 }],
+  اي: [
+    { surface: 'أَيُّ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'AYY_Q', pattern: 'INTERROG', morphCost: 0, isConstructBare: true },
+    { surface: 'أَيَّ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'AYY_Q', pattern: 'INTERROG', morphCost: 0, isConstructBare: true },
+    { surface: 'أَيِّ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'AYY_Q', pattern: 'INTERROG', morphCost: 0, isConstructBare: true },
+  ],
+  انتم: [{ surface: 'أَنْتُمْ', pos: 'N', case: 'Nom', gender: 'M', number: 'PL', definite: true, root: 'PRON', pattern: 'PRON', morphCost: 0 }],
+  انتن: [{ surface: 'أَنْتُنَّ', pos: 'N', case: 'Nom', gender: 'F', number: 'PL', definite: true, root: 'PRON', pattern: 'PRON', morphCost: 0 }],
+  انتما: [{ surface: 'أَنْتُمَا', pos: 'N', case: 'Nom', gender: 'M', number: 'DU', definite: true, root: 'PRON', pattern: 'PRON', morphCost: 0 }],
+  // Kinship construct heads (بن/ابن + proper Genitive: الرئيس بن علي).
+  // Always construct-state: no tanwin, definiteness from the mudaf ilayh.
+  بن: [
+    { surface: 'بْنُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'ب-ن-ي', pattern: 'IBN', morphCost: 0, isHuman: true, isConstructBare: true },
+    { surface: 'بْنَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ب-ن-ي', pattern: 'IBN', morphCost: 0, isHuman: true, isConstructBare: true },
+    { surface: 'بْنِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'ب-ن-ي', pattern: 'IBN', morphCost: 0, isHuman: true, isConstructBare: true },
+  ],
+  ابن: [
+    { surface: 'اِبْنُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'ب-ن-ي', pattern: 'IBN', morphCost: 0, isHuman: true, isConstructBare: true },
+    { surface: 'اِبْنَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ب-ن-ي', pattern: 'IBN', morphCost: 0, isHuman: true, isConstructBare: true },
+    { surface: 'اِبْنِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'ب-ن-ي', pattern: 'IBN', morphCost: 0, isHuman: true, isConstructBare: true },
+  ],
+  // Ordinal elative أول/أولى (أول مايو): construct head before a Genitive.
+  اول: [
+    { surface: 'أَوَّلُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'أ-و-ل', pattern: 'ELATIVE', morphCost: 0, isConstructBare: true },
+    { surface: 'أَوَّلَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'أ-و-ل', pattern: 'ELATIVE', morphCost: 0, isConstructBare: true },
+    { surface: 'أَوَّلِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'أ-و-ل', pattern: 'ELATIVE', morphCost: 0, isConstructBare: true },
+  ],
+  اولى: [
+    { surface: 'أُولَى', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: false, root: 'أ-و-ل', pattern: 'ELATIVE', morphCost: 0, isConstructBare: true },
+    { surface: 'أُولَى', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'أ-و-ل', pattern: 'ELATIVE', morphCost: 0, isConstructBare: true },
+    { surface: 'أُولَى', pos: 'N', case: 'Gen', gender: 'F', number: 'SG', definite: false, root: 'أ-و-ل', pattern: 'ELATIVE', morphCost: 0, isConstructBare: true },
+  ],
+  // Kunya / name construct heads (أبو محمد، أم محمد، عبد الله، آل محمد):
+  // always construct-state, case by position, definiteness from the
+  // mudaf ilayh. أبو/أبا/أبي are case-distinct spellings.
+  ابو: [{ surface: 'أَبُو', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'أ-ب-و', pattern: 'KUNYA', morphCost: 0, isHuman: true, isConstructBare: true }],
+  ابا: [{ surface: 'أَبَا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'أ-ب-و', pattern: 'KUNYA', morphCost: 0, isHuman: true, isConstructBare: true }],
+  ابي: [{ surface: 'أَبِي', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'أ-ب-و', pattern: 'KUNYA', morphCost: 0, isHuman: true, isConstructBare: true }],
+  ام: [
+    { surface: 'أُمُّ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: false, root: 'أ-م-م', pattern: 'KUNYA', morphCost: 0, isHuman: true, isConstructBare: true },
+    { surface: 'أُمَّ', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'أ-م-م', pattern: 'KUNYA', morphCost: 0, isHuman: true, isConstructBare: true },
+    { surface: 'أُمِّ', pos: 'N', case: 'Gen', gender: 'F', number: 'SG', definite: false, root: 'أ-م-م', pattern: 'KUNYA', morphCost: 0, isHuman: true, isConstructBare: true },
+  ],
+  بنت: [
+    { surface: 'بِنْتُ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: false, root: 'ب-ن-ي', pattern: 'KUNYA', morphCost: 0, isHuman: true, isConstructBare: true },
+    { surface: 'بِنْتَ', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'ب-ن-ي', pattern: 'KUNYA', morphCost: 0, isHuman: true, isConstructBare: true },
+    { surface: 'بِنْتِ', pos: 'N', case: 'Gen', gender: 'F', number: 'SG', definite: false, root: 'ب-ن-ي', pattern: 'KUNYA', morphCost: 0, isHuman: true, isConstructBare: true },
+  ],
+  عبد: [
+    { surface: 'عَبْدُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'ع-ب-د', pattern: 'KUNYA', morphCost: 0, isHuman: true, isConstructBare: true },
+    { surface: 'عَبْدَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ع-ب-د', pattern: 'KUNYA', morphCost: 0, isHuman: true, isConstructBare: true },
+    { surface: 'عَبْدِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'ع-ب-د', pattern: 'KUNYA', morphCost: 0, isHuman: true, isConstructBare: true },
+  ],
+  آل: [
+    { surface: 'آلُ', pos: 'N', case: 'Nom', gender: 'M', number: 'PL', definite: false, root: 'أ-ه-ل', pattern: 'KUNYA', morphCost: 0, isHuman: true, isConstructBare: true },
+    { surface: 'آلَ', pos: 'N', case: 'Acc', gender: 'M', number: 'PL', definite: false, root: 'أ-ه-ل', pattern: 'KUNYA', morphCost: 0, isHuman: true, isConstructBare: true },
+    { surface: 'آلِ', pos: 'N', case: 'Gen', gender: 'M', number: 'PL', definite: false, root: 'أ-ه-ل', pattern: 'KUNYA', morphCost: 0, isHuman: true, isConstructBare: true },
+  ],
+  الله: [
+    { surface: 'اللَّهُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: true, root: 'الله', pattern: 'PROPER_NOUN', morphCost: 0, isHuman: false },
+    { surface: 'اللَّهَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: true, root: 'الله', pattern: 'PROPER_NOUN', morphCost: 0, isHuman: false },
+    { surface: 'اللَّهِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: true, root: 'الله', pattern: 'PROPER_NOUN', morphCost: 0, isHuman: false },
+  ],
+  // Quantity nouns (مليون/مليار دولار): loanword scale nouns whose
+  // construct forms the root-pattern FST cannot derive.
+  مليون: [
+    { surface: 'مِلْيُونٌ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NON-DERIVED', pattern: 'QUANTITY', morphCost: 0 },
+    { surface: 'مِلْيُونًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NON-DERIVED', pattern: 'QUANTITY', morphCost: 0 },
+    { surface: 'مِلْيُونٍ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NON-DERIVED', pattern: 'QUANTITY', morphCost: 0 },
+    { surface: 'مِلْيُونُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NON-DERIVED', pattern: 'QUANTITY', morphCost: 0.05, isConstructBare: true },
+    { surface: 'مِلْيُونَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NON-DERIVED', pattern: 'QUANTITY', morphCost: 0.05, isConstructBare: true },
+    { surface: 'مِلْيُونِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NON-DERIVED', pattern: 'QUANTITY', morphCost: 0.05, isConstructBare: true },
+  ],
+  مليار: [
+    { surface: 'مِلْيَارُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NON-DERIVED', pattern: 'QUANTITY', morphCost: 0.05, isConstructBare: true },
+    { surface: 'مِلْيَارَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NON-DERIVED', pattern: 'QUANTITY', morphCost: 0.05, isConstructBare: true },
+    { surface: 'مِلْيَارِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NON-DERIVED', pattern: 'QUANTITY', morphCost: 0.05, isConstructBare: true },
+  ],
+  // Vocative (يا + منادى) and لولا (امتناع لوجود): Classical/prose heads.
+  يا: [{ surface: 'يَا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'VOCATIVE', pattern: 'VOCATIVE', morphCost: 0 }],
+  ايها: [{ surface: 'أَيُّهَا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: true, root: 'AYYUHA', pattern: 'VOCATIVE', morphCost: 0 }],
+  ايتها: [{ surface: 'أَيَّتُهَا', pos: 'OP', case: 'None', gender: 'F', number: 'SG', definite: true, root: 'AYYUHA', pattern: 'VOCATIVE', morphCost: 0 }],
+  لولا: [{ surface: 'لَوْلَا', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'LAWLA', pattern: 'CONJ', operatorFamily: 'CONJ', morphCost: 0 }],
+  أيضا: [{ surface: 'أَيْضًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'أ-ي-ض', pattern: 'فَعْل', morphCost: 0 }],
+  ايضا: [{ surface: 'أَيْضًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'أ-ي-ض', pattern: 'فَعْل', morphCost: 0 }],
 };
 
 const VALID_PROCLITICS = new Set<FstProcliticCode>(['وَ', 'فَ', 'بِ', 'لِ', 'كَ', 'ال']);
@@ -385,12 +657,33 @@ export function generateTokenVocalizations(
     const canonicalSurface = c.surface.replace(/\u0651([\u064B-\u0650\u0652])/g, '$1\u0651');
     const normalizedCand =
       canonicalSurface === c.surface ? c : { ...c, surface: canonicalSurface };
-    const exactSkeleton = normalizeSkeleton(normalizedCand.surface) === rawSkeleton;
+    // Final ى/ي orthographic variation (فى = في, لدى = لدي) is not a
+    // morphological distinction.
+    const foldFinalYa = (s: string) => s.replace(/ى$/, 'ي');
+    const exactSkeleton =
+      foldFinalYa(normalizeSkeleton(normalizedCand.surface)) === foldFinalYa(rawSkeleton);
     const accAlifExt =
       !exactSkeleton && isIndefiniteAccusativeAlifExtension(normalizedCand, rawSkeleton, clean);
     if (!exactSkeleton && !accAlifExt) return;
+    // Liaison (التقاء الساكنين): past 3fs ـتْ surfaces ـتِ before a
+    // following al- (أَكَّدَتِ الْحُكُومَةُ). When the user wrote the
+    // liaison kasra, the sukun candidate is diacritic-incompatible;
+    // emit the liaison variant instead of losing the 3fs reading to
+    // the 2fs homograph (أَكَدْتِ).
+    if (
+      normalizedCand.pos === 'V' && normalizedCand.gender === 'F' &&
+      normalizedCand.surface.endsWith('ت\u0652') && /ت\u0650$/.test(clean)
+    ) {
+      pushCand({
+        ...normalizedCand,
+        surface: normalizedCand.surface.replace(/ت\u0652$/, 'ت\u0650'),
+        morphCost: Number((normalizedCand.morphCost + 0.02).toFixed(2)),
+        person: 3,
+      });
+      return;
+    }
     if (!isCompatibleWithUserDiacritics(normalizedCand.surface, clean, accAlifExt)) return;
-    const seenKey = `${normalizedCand.surface}|${normalizedCand.mood ?? ''}`;
+    const seenKey = `${normalizedCand.surface}|${normalizedCand.pos}|${normalizedCand.case}|${normalizedCand.pattern}|${normalizedCand.mood ?? ''}`;
     const prev = seenSurface.get(seenKey);
     if (!prev || normalizedCand.morphCost < prev.morphCost) {
       seenSurface.set(seenKey, normalizedCand);
@@ -403,6 +696,7 @@ export function generateTokenVocalizations(
       pushCand(cc);
     }
     if (
+      rawSkeleton === 'ان' ||
       CLOSED_CLASS_VOCALIZATIONS[rawSkeleton].some(
         (cc) =>
           cc.pattern === 'REL_PRON' ||
@@ -413,6 +707,53 @@ export function generateTokenVocalizations(
       )
     ) {
       return [...seenSurface.values()];
+    }
+  }
+
+  // Preposition + pronoun enclitic (بها، لها، فيها، عليها): closed-class
+  // PP token, Genitive by the preposition.
+  {
+    const m = rawSkeleton.match(/^(ب|ل|في|على|الى|من|عن)(ها|هم|هن|هما|نا|كم|كن|ه|ك|ي)$/);
+    if (m && rawSkeleton.length >= 3) {
+      const prepVoc: Record<string, string> = {
+        'ب': 'بِ', 'ل': 'لَ', 'في': 'فِي', 'على': 'عَلَى',
+        'الى': 'إِلَى', 'من': 'مِنْ', 'عن': 'عَنْ',
+      };
+      const pronVoc: Record<string, string> = {
+        'ها': 'هَا', 'هم': 'هُمْ', 'هن': 'هُنَّ', 'هما': 'هُمَا', 'نا': 'نَا',
+        'كم': 'كُمْ', 'كن': 'كُنَّ', 'ه': 'هِ', 'ك': 'كَ', 'ي': 'ي',
+      };
+      // ل + pronoun takes fatha (لَهَا) except لِي; ب + ه takes kasra (بِهِ).
+      const surface =
+        m[1] === 'ل' && m[2] === 'ي' ? 'لِي' : `${prepVoc[m[1]]}${pronVoc[m[2]]}`;
+      pushCand({
+        surface,
+        pos: 'N',
+        case: 'Gen',
+        gender: m[2] === 'ها' || m[2] === 'هن' ? 'F' : 'M',
+        number: m[2] === 'هم' || m[2] === 'هن' || m[2] === 'كم' || m[2] === 'كن' ? 'PL' : 'SG',
+        definite: true,
+        root: 'PREP_PRON',
+        pattern: 'PREP_PRON',
+        morphCost: 0,
+        hasPrepProclitic: true,
+      });
+    }
+  }
+
+  // آل construct head: skeleton folds to ال (article), so key on the
+  // madda spelling instead of the closed-class table.
+  if (clean.startsWith('آل')) {
+    for (const f of [
+      { surf: 'آلُ', c: 'Nom' as GrammaticalCase },
+      { surf: 'آلَ', c: 'Acc' as GrammaticalCase },
+      { surf: 'آلِ', c: 'Gen' as GrammaticalCase },
+    ]) {
+      pushCand({
+        surface: f.surf, pos: 'N', case: f.c, gender: 'M', number: 'PL',
+        definite: false, root: 'أ-ه-ل', pattern: 'KUNYA', morphCost: 0,
+        isHuman: true, isConstructBare: true,
+      });
     }
   }
 
@@ -454,6 +795,7 @@ export function generateTokenVocalizations(
     });
   }
   for (const pn of pnHits) {
+    if (pn.category === 'attested') continue;
     const pnBare = stripDiacritics(pn.surface);
     if (pnBare.endsWith('ى')) {
       const commonMorphCost = /[\u064E-\u0650\u0652]/.test(pn.surface) ? 0 : 0.45;
@@ -472,8 +814,11 @@ export function generateTokenVocalizations(
         isHuman: isHumanMaqsur,
       });
     } else if (pn.diptote && !hasAl) {
+      // ا-final foreign proper nouns (بريطانيا، أمريكا): case is taqdiri
+      // on the alif; appending ُ/َ (بِرِيطَانِيَاُ) is not a real surface.
+      const alifFinal = stripDiacritics(pn.surface).endsWith('ا');
       pushCand({
-        surface: `${pn.surface}ُ`,
+        surface: alifFinal ? pn.surface : `${pn.surface}ُ`,
         pos: 'N',
         case: 'Nom',
         gender: pn.gender,
@@ -484,7 +829,7 @@ export function generateTokenVocalizations(
         morphCost: 0,
       });
       pushCand({
-        surface: `${pn.surface}َ`,
+        surface: alifFinal ? pn.surface : `${pn.surface}َ`,
         pos: 'N',
         case: 'Gen',
         gender: pn.gender,
@@ -543,6 +888,29 @@ export function generateTokenVocalizations(
             morphCost: commonMorphCost,
             isHuman: isHumanProper,
           });
+        }
+        if (pn.category === 'proper') {
+          // Definite bare name form before na't/badal apposition
+          // (محمدُ المصريُّ، محمدُ صلاحٌ): proper names are definite
+          // by reference and drop tanwin before a modifier.
+          for (const f of [
+            { v: 'ُ', c: 'Nom' as GrammaticalCase },
+            { v: 'َ', c: 'Acc' as GrammaticalCase },
+            { v: 'ِ', c: 'Gen' as GrammaticalCase },
+          ]) {
+            pushCand({
+              surface: `${pn.surface}${f.v}`,
+              pos: 'N',
+              case: f.c,
+              gender: pn.gender,
+              number: 'SG',
+              definite: true,
+              root: pn.root ?? 'NON-DERIVED',
+              pattern: patTag,
+              morphCost: Number((commonMorphCost + 0.02).toFixed(2)),
+              isHuman: isHumanProper,
+            });
+          }
         }
       }
     }
@@ -687,7 +1055,12 @@ export function generateTokenVocalizations(
         form: a.form,
         slot: a.slot,
         pattern:
-          a.slot === 'broken_plural' || a.slot === 'noun_template'
+          a.slot === 'broken_plural' || a.slot === 'noun_template' ||
+          // Present stem-vowel variants (doubled يَتِمُّ vs يَتُمُّ) live
+          // in the indexed pattern; regeneration must not flatten them
+          // to the default يَفْعُلُ template.
+          (a.slot === 'present_active_3ms' && a.pattern.startsWith('ي') &&
+            a.root.split('-')[1] === a.root.split('-')[2])
             ? a.pattern
             : undefined,
         features: {
@@ -757,6 +1130,7 @@ export function generateTokenVocalizations(
             pattern: a.pattern,
             morphCost: Number((baseMorphCost + 0.05).toFixed(2)),
             isConstructBare: true,
+            ...(a.clitics.hasPrepositionProclitic ? { hasPrepProclitic: true } : {}),
             ...(a.features.isBrokenPlural ? { isBrokenPlural: true } : {}),
             ...(typeof a.features.isHuman === 'boolean' ? { isHuman: a.features.isHuman } : {}),
           });
@@ -764,6 +1138,976 @@ export function generateTokenVocalizations(
       }
     } catch {
       // Skip any non-synthesizable edge hypothesis
+    }
+  }
+
+  // لِ + definite article contraction: للصحة = لِ + الصحة, للأوقاف = لِ + الأوقاف.
+  // The surface keeps both لامs; the noun is Genitive under the preposition.
+  if (rawSkeleton.startsWith('لل') && rawSkeleton.length >= 5) {
+    const definiteStem = `ال${stripDiacritics(clean).slice(2)}`;
+    for (const base of generateTokenVocalizations(definiteStem, corpus, ontology)) {
+      if (base.pos !== 'N' || base.case !== 'Gen' || !base.definite) continue;
+      pushCand({
+        ...base,
+        // لِ + ال -> لِلْ (alif of the article drops): للصحة = لِلصِّحَّةِ
+        surface: `لِ${base.surface.replace(/^ا/, '')}`,
+        hasPrepProclitic: true,
+        morphCost: Number((base.morphCost + 0.05).toFixed(2)),
+      });
+    }
+  }
+
+  // Productive nisba adjective: دولة -> دولي/دولية, سياسة -> سياسي/سياسية.
+  // Derived algebraically from the base noun candidate, not lexically listed.
+  const nisbaMatch = rawSkeleton.match(/^(ال)?(.{3,}?)(ية|ي|ى)$/);
+  if (nisbaMatch) {
+    const [, al, stem, suffix] = nisbaMatch;
+    const gender: Gender = suffix === 'ية' ? 'F' : 'M';
+    const baseTokens = [
+      `${al ?? ''}${stem}ة`,
+      `${al ?? ''}${stem}`,
+      // Final alif drops in nisba: أمريكا -> أمريكي, سوريا -> سوري
+      `${al ?? ''}${stem}ا`,
+      `${al ?? ''}${stem}يا`,
+    ];
+    const seenBaseRoots = new Set<string>();
+    for (const baseToken of baseTokens) {
+      for (const base of generateTokenVocalizations(baseToken, corpus, ontology)) {
+        if (base.pos !== 'N' || base.case !== 'Nom') continue;
+        if (seenBaseRoots.has(base.root)) continue;
+        seenBaseRoots.add(base.root);
+        const stemSurface = base.surface
+          .replace(/[\u064B-\u0650\u0652]+$/, '')
+          .replace(/يَا$/, '')
+          .replace(/[ةاى]$/, '');
+        // Nisba feminine stem vowel: يَّة (فَاعِلِيَّة), not يّة — the
+        // nisba ي carries fatha before ة; masculine يّ takes case vowel.
+        const nisbaBase = stemSurface.replace(/[\u064B-\u0650\u0652]+$/, '').replace(/[\u064E\u064F\u0650](\u0651)$/, '$1');
+        const nisbaStem = `${nisbaBase}ِيّ${gender === 'F' ? 'َة' : ''}`;
+        const forms: Array<{ v: string; c: GrammaticalCase }> = base.definite
+          ? [
+              { v: 'ُ', c: 'Nom' },
+              { v: 'َ', c: 'Acc' },
+              { v: 'ِ', c: 'Gen' },
+            ]
+          : [
+              { v: 'ٌ', c: 'Nom' },
+              { v: gender === 'F' ? 'ً' : 'ًا', c: 'Acc' },
+              { v: 'ٍ', c: 'Gen' },
+            ];
+        for (const f of forms) {
+          pushCand({
+            surface: `${nisbaStem}${f.v}`,
+            pos: 'N',
+            case: f.c,
+            gender,
+            number: 'SG',
+            definite: base.definite,
+            root: base.root,
+            pattern: 'NISBA',
+            morphCost: Number((base.morphCost + 0.02).toFixed(2)),
+          });
+        }
+        // Construct-state nisba head (إجماليُّ أذونِ الخزانةِ): bare case
+        // vowel, no tanwin, before a Genitive mudaf ilayh.
+        if (!base.definite) {
+          for (const f of [
+            { v: 'ُ', c: 'Nom' as GrammaticalCase },
+            { v: 'َ', c: 'Acc' as GrammaticalCase },
+            { v: 'ِ', c: 'Gen' as GrammaticalCase },
+          ]) {
+            pushCand({
+              surface: `${nisbaStem}${f.v}`,
+              pos: 'N',
+              case: f.c,
+              gender,
+              number: 'SG',
+              definite: false,
+              root: base.root,
+              pattern: 'NISBA',
+              morphCost: Number((base.morphCost + 0.07).toFixed(2)),
+              isConstructBare: true,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // Form II past verb فَعَّلَ: أكد -> أَكَّدَ, علم -> عَلَّمَ (attested root).
+  // Match on the hamza-preserving letters, not the folded skeleton:
+  // normalizeSkeleton maps أ->ا, so a skeleton match looks up ا-ك-د and
+  // misses hamza-initial roots (أ-ك-د) entirely.
+  const formIIMatch = stripDiacritics(clean).match(/^([وف])?(.)(.)(.)$/);
+  if (formIIMatch) {
+    const [, proclitic, c1, c2, c3] = formIIMatch;
+    const rootKey = `${c1}-${c2}-${c3}`;
+    if (corpus.roots.some((r) => r.root === rootKey)) {
+      pushCand({
+        surface: `${proclitic ? `${proclitic}َ` : ''}${c1}َ${c2}ّ${c3}َ`,
+        pos: 'V',
+        case: 'None',
+        gender: 'M',
+        number: 'SG',
+        definite: false,
+        root: rootKey,
+        pattern: 'فَعَّلَ',
+        morphCost: 0.08,
+        mood: 'past',
+        verbForm: 'II',
+      });
+    }
+  }
+
+  // Written tanwin-alif: قراراً / مقرراً / تقدماً = indefinite Accusative
+  // with the alif written. Derive from the base noun's Acc tanwin form.
+  if (/اً$/.test(clean) || /ًا$/.test(clean)) {
+    const baseToken = rawSkeleton.replace(/ا$/, '');
+    for (const base of generateTokenVocalizations(baseToken, corpus, ontology)) {
+      if (base.pos !== 'N' || base.case !== 'Acc' || base.definite) continue;
+      pushCand({
+        ...base,
+        // Match the written orthography: tanwin on the alif (قراراً).
+        surface: base.surface.replace(/ًا$/, 'اً'),
+        morphCost: Number((base.morphCost + 0.02).toFixed(2)),
+      });
+    }
+  }
+
+  // Masdar فِعَال of weak-final roots: شراء (ش-ر-ي), بناء (ب-ن-ي), لقاء.
+  const fiaalMatch = rawSkeleton.match(/^(ال)?(.)(.)اء$/);
+  if (fiaalMatch) {
+    const [, al, c1, c2] = fiaalMatch;
+    for (const weak of ['ي', 'و']) {
+      const rootKey = `${c1}-${c2}-${weak}`;
+      if (!corpus.roots.some((r) => r.root === rootKey)) continue;
+      const bareStem = `${c1}ِ${c2}َاء`;
+      const stem = al ? applyDefiniteArticle(bareStem) : bareStem;
+      const forms: Array<{ v: string; c: GrammaticalCase }> = al
+        ? [
+            { v: 'ُ', c: 'Nom' },
+            { v: 'َ', c: 'Acc' },
+            { v: 'ِ', c: 'Gen' },
+          ]
+        : [
+            { v: 'ٌ', c: 'Nom' },
+            { v: 'ً', c: 'Acc' },
+            { v: 'ٍ', c: 'Gen' },
+          ];
+      for (const f of forms) {
+        pushCand({
+          surface: `${stem}${f.v}`,
+          pos: 'N',
+          case: f.c,
+          gender: 'M',
+          number: 'SG',
+          definite: Boolean(al),
+          root: rootKey,
+          pattern: 'فِعَال',
+          morphCost: 0.05,
+        });
+        // Construct-state (idafa head) form without tanwin: شراء الغاز.
+        if (!al) {
+          const constructVowel = f.c === 'Nom' ? 'ُ' : f.c === 'Acc' ? 'َ' : 'ِ';
+          pushCand({
+            surface: `${stem}${constructVowel}`,
+            pos: 'N',
+            case: f.c,
+            gender: 'M',
+            number: 'SG',
+            definite: false,
+            root: rootKey,
+            pattern: 'فِعَال',
+            morphCost: 0.1,
+            isConstructBare: true,
+          });
+        }
+      }
+    }
+  }
+
+  // Hollow فَعَل noun: medial weak radical vocalizes to alif after fatha
+  // (بَوَب -> بَاب, دَوَر -> دَار, غَوَز -> غَاز, حَوَل -> حَال). The FST
+  // noun templates generate the uncontracted stem (الْغَوَزِ), whose
+  // skeleton never matches the written token, so only lexically attested
+  // instances (باب) were reachable. Derive from any attested hollow root.
+  const hollowMatch = rawSkeleton.match(/^(ال)?(.)ا(.)(ها|هم|هن|نا|ه|ك)?$/);
+  if (hollowMatch) {
+    const [, al, c1, c3, enclitic] = hollowMatch;
+    for (const weak of ['و', 'ي']) {
+      const rootKey = `${c1}-${weak}-${c3}`;
+      if (!corpus.roots.some((r) => r.root === rootKey)) continue;
+      const bareStem = `${c1}َا${c3}`;
+      const stem = al ? applyDefiniteArticle(bareStem) : bareStem;
+      const encSurface =
+        enclitic === 'ه' ? 'هُ' : enclitic === 'ها' ? 'هَا' : enclitic === 'هم' ? 'هُمْ'
+        : enclitic === 'هن' ? 'هُنَّ' : enclitic === 'نا' ? 'نَا' : enclitic === 'ك' ? 'كَ' : '';
+      const forms: Array<{ v: string; c: GrammaticalCase }> =
+        al || enclitic
+          ? [
+              { v: 'ُ', c: 'Nom' },
+              { v: 'َ', c: 'Acc' },
+              { v: 'ِ', c: 'Gen' },
+            ]
+          : [
+              { v: 'ٌ', c: 'Nom' },
+              { v: 'ًا', c: 'Acc' },
+              { v: 'ٍ', c: 'Gen' },
+            ];
+      for (const f of forms) {
+        const enc =
+          enclitic === 'ه' && f.c === 'Gen' ? 'هِ'
+          : enclitic === 'هم' && f.c === 'Gen' ? 'هِمْ'
+          : encSurface;
+        pushCand({
+          surface: `${stem}${f.v}${enc}`,
+          pos: 'N',
+          case: f.c,
+          gender: 'M',
+          number: 'SG',
+          definite: Boolean(al) || Boolean(enclitic),
+          root: rootKey,
+          pattern: 'فَعَل',
+          morphCost: 0.05,
+        });
+        // Construct-state (idafa head) form: غاز المدينة, حال الطالب.
+        if (!al && !enclitic) {
+          const constructVowel = f.c === 'Nom' ? 'ُ' : f.c === 'Acc' ? 'َ' : 'ِ';
+          pushCand({
+            surface: `${stem}${constructVowel}`,
+            pos: 'N',
+            case: f.c,
+            gender: 'M',
+            number: 'SG',
+            definite: false,
+            root: rootKey,
+            pattern: 'فَعَل',
+            morphCost: 0.1,
+            isConstructBare: true,
+          });
+        }
+      }
+    }
+  }
+
+  // Derived masdars: إِفْعَال (إلغاء، إقناع، إعداد), تَفَعُّل (تدهور،
+  // تعمق), أَفْعَال broken plural (أسماء، أعمال). Root-attested only.
+  const masdarForms = (al: string | undefined) =>
+    al
+      ? [{ v: 'ُ', c: 'Nom' as GrammaticalCase }, { v: 'َ', c: 'Acc' as GrammaticalCase }, { v: 'ِ', c: 'Gen' as GrammaticalCase }]
+      : [{ v: 'ٌ', c: 'Nom' as GrammaticalCase }, { v: 'ً', c: 'Acc' as GrammaticalCase }, { v: 'ٍ', c: 'Gen' as GrammaticalCase }];
+  const ifaalMatch = stripDiacritics(clean).match(/^(ال)?إ(.)(.)ا(.)$/);
+  if (ifaalMatch) {
+    const [, al, c1, c2, c3] = ifaalMatch;
+    for (const weak of [c3, 'ي', 'و']) {
+      const rootKey = `${c1}-${c2}-${weak}`;
+      if (!corpus.roots.some((r) => r.root === rootKey)) continue;
+      const bareStem = `إِ${c1}ْ${c2}َا${c3 === 'ء' ? 'ء' : c3}`;
+      const stem = al ? applyDefiniteArticle(bareStem) : bareStem;
+      for (const f of masdarForms(al)) {
+        pushCand({ surface: `${stem}${f.v}`, pos: 'N', case: f.c, gender: 'M', number: 'SG', definite: Boolean(al), root: rootKey, pattern: 'إِفْعَال', morphCost: 0.05 });
+        if (!al) pushCand({ surface: `${stem}${f.c === 'Nom' ? 'ُ' : f.c === 'Acc' ? 'َ' : 'ِ'}`, pos: 'N', case: f.c, gender: 'M', number: 'SG', definite: false, root: rootKey, pattern: 'إِفْعَال', morphCost: 0.1, isConstructBare: true });
+      }
+      break;
+    }
+  }
+  const tafaulMatch = rawSkeleton.match(/^(ال)?ت(.)(.)و(.)$/) ?? rawSkeleton.match(/^(ال)?ت(.)(.)(.)$/);
+  if (tafaulMatch) {
+    const [, al, c1, c2, c3] = tafaulMatch;
+    const rootKey = `${c1}-${c2}-${c3}`;
+    // Shape-generated: تفعّل surface shape is distinctive even when the
+    // root is not in the active corpus (تدهور).
+    if (true) {
+      const bareStem = rawSkeleton.includes('و') && rawSkeleton.length >= 5 ? `تَ${c1}َ${c2}ْوُ${c3}` : `تَ${c1}َ${c2}ُّ${c3}`;
+      const stem = al ? applyDefiniteArticle(bareStem) : bareStem;
+      for (const f of masdarForms(al)) {
+        pushCand({ surface: `${stem}${f.v}`, pos: 'N', case: f.c, gender: 'M', number: 'SG', definite: Boolean(al), root: rootKey, pattern: 'تَفَعُّل', morphCost: 0.06 });
+        if (!al) pushCand({ surface: `${stem}${f.c === 'Nom' ? 'ُ' : f.c === 'Acc' ? 'َ' : 'ِ'}`, pos: 'N', case: f.c, gender: 'M', number: 'SG', definite: false, root: rootKey, pattern: 'تَفَعُّل', morphCost: 0.11, isConstructBare: true });
+      }
+    }
+  }
+  const afaalMatch = stripDiacritics(clean).match(/^(ال)?[أا](.)(.)ا(.)$/);
+  if (afaalMatch) {
+    const [, al, c1, c2, c3] = afaalMatch;
+    for (const weak of [c3, 'ي', 'و']) {
+      const rootKey = `${c1}-${c2}-${weak}`;
+      if (!corpus.roots.some((r) => r.root === rootKey)) continue;
+      const bareStem = `أَ${c1}ْ${c2}َا${c3}`;
+      const stem = al ? applyDefiniteArticle(bareStem) : bareStem;
+      for (const f of masdarForms(al)) {
+        pushCand({ surface: `${stem}${f.v}`, pos: 'N', case: f.c, gender: 'M', number: 'PL', definite: Boolean(al), root: rootKey, pattern: 'أَفْعَال', morphCost: 0.06, isBrokenPlural: true });
+      }
+      break;
+    }
+  }
+
+  // اِفْتِعَال / اِنْفِعَال masdars (امتحان، اجتماع، اقتصاد، انكسار):
+  // shape ا C1 ت C2 ا C3 / ا ن C1 C2 ا C3. Without this امتحان only
+  // parsed as DUAL Nom, so في الامتحان had no Gen candidate.
+  const iftiMatch = stripDiacritics(clean).match(/^(ال)?ا(.)ت(.)ا(.)$/) ??
+    stripDiacritics(clean).match(/^(ال)?ان(.)(.)ا(.)$/);
+  if (iftiMatch) {
+    const [, al, c1, c2, c3] = iftiMatch;
+    const isInfi = /^ان/.test(stripDiacritics(clean).replace(/^ال/, ''));
+    let rootKey = `${c1}-${c2}-${c3}`;
+    for (const weak of [c3, 'ي', 'و']) {
+      if (corpus.roots.some((r) => r.root === `${c1}-${c2}-${weak}`)) { rootKey = `${c1}-${c2}-${weak}`; break; }
+    }
+    const attested = corpus.roots.some((r) => r.root === rootKey);
+    const bareStem = isInfi ? `اِنْ${c1}ِ${c2}َا${c3}` : `اِ${c1}ْتِ${c2}َا${c3}`;
+    const stem = al ? applyDefiniteArticle(bareStem) : bareStem;
+    for (const f of masdarForms(al)) {
+      pushCand({ surface: `${stem}${f.v}`, pos: 'N', case: f.c, gender: 'M', number: 'SG', definite: Boolean(al), root: rootKey, pattern: isInfi ? 'اِنْفِعَال' : 'اِفْتِعَال', morphCost: attested ? 0.05 : 0.12 });
+      if (!al) pushCand({ surface: `${stem}${f.c === 'Nom' ? 'ُ' : f.c === 'Acc' ? 'َ' : 'ِ'}`, pos: 'N', case: f.c, gender: 'M', number: 'SG', definite: false, root: rootKey, pattern: isInfi ? 'اِنْفِعَال' : 'اِفْتِعَال', morphCost: attested ? 0.1 : 0.17, isConstructBare: true });
+    }
+  }
+
+  // Proclitic peeling over derived/proper/nisba stems: بتدهور، بإلغاء،
+  // لإيران، وأوروبا، وأسترالي. ب/ل force Gen; و/ف keep stem case.
+  const procliticMatch = stripDiacritics(clean).match(/^([بلوف])(.{3,})$/);
+  if (procliticMatch && !rawSkeleton.startsWith('ال')) {
+    const [, proc, stemToken] = procliticMatch;
+    for (const base of generateTokenVocalizations(stemToken, corpus, ontology)) {
+      if (base.pos !== 'N') continue;
+      if ((proc === 'ب' || proc === 'ل') && base.case !== 'Gen') continue;
+      const procSurface = proc === 'ب' ? 'بِ' : proc === 'ل' ? 'لِ' : `${proc}َ`;
+      pushCand({
+        ...base,
+        surface: `${procSurface}${base.surface}`,
+        hasPrepProclitic: proc === 'ب' || proc === 'ل' ? true : base.hasPrepProclitic,
+        morphCost: Number((base.morphCost + 0.04).toFixed(2)),
+      });
+    }
+  }
+
+  // Lam of purpose: ل + subjunctive imperfect (لِيَنْجَحَ, لِيَقْرَأَهُ).
+  // Governed candidate; phrase grammar licenses it only as adjunct.
+  const lamMatch = stripDiacritics(clean).match(/^ل([يتنأ].{3,})$/);
+  if (lamMatch) {
+    for (const base of generateTokenVocalizations(lamMatch[1], corpus, ontology)) {
+      if (base.pos !== 'V' || base.mood !== 'subjunctive') continue;
+      pushCand({ ...base, surface: `لِ${base.surface}`, pattern: 'PURPOSE_LAM', morphCost: Number((base.morphCost + 0.03).toFixed(2)) });
+    }
+  }
+
+  // Lam of apodosis (لام جواب لولا/لو): لَ + past verb (لَضَاعَ).
+  // Governed candidate; phrase grammar licenses only in لولا/لو apodosis.
+  const lawlaLamMatch = stripDiacritics(clean).match(/^ل(.{3,})$/);
+  if (lawlaLamMatch) { // past-mood + fatha-final guard below; ن-initial past verbs (نجح) are licit
+    for (const base of generateTokenVocalizations(lawlaLamMatch[1], corpus, ontology)) {
+      if (base.pos !== 'V' || base.mood === 'subjunctive' || base.mood === 'jussive') continue;
+      if (!/[\u064E\u0652]$/.test(base.surface)) continue;
+      pushCand({ ...base, pos: 'OP', surface: `لَ${base.surface}`, pattern: 'LAWLA_LAM', morphCost: Number((base.morphCost + 0.05).toFixed(2)) });
+    }
+  }
+
+  // Dual noun: ضحيتان (Nom), اسبوعين (Acc/Gen) from singular base.
+  const dualMatch = rawSkeleton.match(/^(ال)?(.{3,}?)(تان|تين|ان|ين)$/);
+  if (dualMatch && !rawSkeleton.endsWith('انِ')) {
+    const [, al, stem, suffix] = dualMatch;
+    const isNom = suffix.endsWith('ان');
+    const baseTokens = suffix.startsWith('ت')
+      ? [`${al ?? ''}${stem}ة`]
+      : [`${al ?? ''}${stem}`, `${al ?? ''}${stem}ة`];
+    for (const baseToken of baseTokens) {
+      for (const base of generateTokenVocalizations(baseToken, corpus, ontology)) {
+        if (base.pos !== 'N' || base.case !== 'Nom') continue;
+        const stemSurface = base.surface
+          .replace(/[\u064B-\u0650\u0652]+$/, '')
+          .replace(/ة$/, suffix.startsWith('ت') ? 'ت' : '');
+        pushCand({
+          surface: `${stemSurface}${isNom ? 'َانِ' : 'َيْنِ'}`,
+          pos: 'N',
+          case: isNom ? 'Nom' : 'Gen',
+          gender: base.gender,
+          number: 'DU',
+          definite: base.definite,
+          root: base.root,
+          pattern: 'DUAL',
+          morphCost: Number((base.morphCost + 0.03).toFixed(2)),
+          isHuman: base.isHuman,
+        });
+        if (!isNom) {
+          pushCand({
+            surface: `${stemSurface}َيْنِ`,
+            pos: 'N',
+            case: 'Acc',
+            gender: base.gender,
+            number: 'DU',
+            definite: base.definite,
+            root: base.root,
+            pattern: 'DUAL',
+            morphCost: Number((base.morphCost + 0.03).toFixed(2)),
+            isHuman: base.isHuman,
+          });
+        }
+      }
+    }
+  }
+
+  // Sound masculine plural noun oblique/nominative: إسرائيليين / مسلمون,
+  // and construct plural مرشحو (ن dropped before idafa).
+  const smpMatch = rawSkeleton.match(/^(ال)?(.{3,}?)(ون|ين|و)$/);
+  if (smpMatch) {
+    const [, al, stem, suffix] = smpMatch;
+    for (const baseToken of [`${al ?? ''}${stem}`, `${al ?? ''}${stem}ي`]) {
+      for (const base of generateTokenVocalizations(baseToken, corpus, ontology)) {
+        if (base.pos !== 'N' || base.case !== 'Nom' || base.gender !== 'M') continue;
+        const stemSurface = base.surface.replace(/[\u064B-\u0650\u0652]+$/, '');
+        if (suffix === 'ون') {
+          pushCand({
+            surface: `${stemSurface}ُونَ`,
+            pos: 'N', case: 'Nom', gender: 'M', number: 'PL',
+            definite: base.definite, root: base.root, pattern: 'SOUND_MASC_PLURAL',
+            morphCost: Number((base.morphCost + 0.03).toFixed(2)), isHuman: base.isHuman,
+          });
+        } else if (suffix === 'ين') {
+          for (const c of ['Acc', 'Gen'] as GrammaticalCase[]) {
+            pushCand({
+              surface: `${stemSurface}ِينَ`,
+              pos: 'N', case: c, gender: 'M', number: 'PL',
+              definite: base.definite, root: base.root, pattern: 'SOUND_MASC_PLURAL',
+              morphCost: Number((base.morphCost + 0.03).toFixed(2)), isHuman: base.isHuman,
+            });
+          }
+        } else {
+          for (const f of [
+            { v: 'ُو', c: 'Nom' as GrammaticalCase },
+            { v: 'ِي', c: 'Gen' as GrammaticalCase },
+            { v: 'ِي', c: 'Acc' as GrammaticalCase },
+          ]) {
+            pushCand({
+              surface: `${stemSurface}${f.v}`,
+              pos: 'N', case: f.c, gender: 'M', number: 'PL',
+              definite: false, root: base.root, pattern: 'SOUND_MASC_PLURAL',
+              morphCost: Number((base.morphCost + 0.05).toFixed(2)),
+              isHuman: base.isHuman, isConstructBare: true,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // Plural/dual present verb: يدعمون (indicative ون), يعتقلوا (subjunctive وا),
+  // تبحثان (dual ان). Derive from singular present stem.
+  const verbPlMatch = rawSkeleton.match(/^([يتنأ])(.{3,}?)(ون|وا|ان)$/);
+  if (verbPlMatch) {
+    const [, prefix, stem, suffix] = verbPlMatch;
+    const singularToken = `${prefix}${stem}`;
+    for (const base of generateTokenVocalizations(singularToken, corpus, ontology)) {
+      if (base.pos !== 'V' || base.mood !== 'indicative') continue;
+      const stemSurface = base.surface.replace(/[\u064B-\u0650\u0652]+$/, '');
+      // وا plural is syncretic: subjunctive and jussive share the surface
+      // (لن يعتقلوا / لم يعتقلوا), so emit both mood readings.
+      for (const mood of suffix === 'وا'
+        ? (['subjunctive', 'jussive'] as const)
+        : (['indicative'] as const)) {
+        pushCand({
+          surface: `${stemSurface}${suffix === 'ون' ? 'ُونَ' : suffix === 'وا' ? 'ُوا' : 'َانِ'}`,
+          pos: 'V',
+          case: 'None',
+          gender: base.gender,
+          number: suffix === 'ان' ? 'DU' : 'PL',
+          definite: false,
+          root: base.root,
+          pattern: base.pattern,
+          morphCost: Number((base.morphCost + 0.03).toFixed(2)),
+          mood,
+          verbForm: base.verbForm,
+        });
+      }
+    }
+  }
+
+  // Past-tense person/number suffixes on a derived past stem:
+  // كتبوا (M PL وا), كتبا (M DU ا), كتبتا (F DU تا), كتبتُ/كتبتَ/كتبتِ
+  // (1/2 person تُ/تَ/تِ). The 3sg stem must itself derive as a verb.
+  {
+    const pastSuffix = rawSkeleton.match(/^(.{3,}?)(وا|تا|ت|ا)$/);
+    if (pastSuffix && !rawSkeleton.startsWith('ال') && !(pastSuffix[2] === 'ا' && /[يى]$/.test(pastSuffix[1]))) {
+      const [, stemTok, suffix] = pastSuffix;
+      for (const base of generateTokenVocalizations(stemTok, corpus, ontology)) {
+        if (base.pos !== 'V' || base.mood !== 'past' || base.number !== 'SG') continue;
+        // Hamza folding must not invent person forms (نامت is not نأمتُ).
+        if (stripDiacritics(base.surface) !== stemTok) continue;
+        const stemSurface = base.surface.replace(/[\u064B-\u0650\u0652]+$/, '');
+        const forms: Array<{ surf: string; gender: Gender; number: GrammaticalNumber; person?: 1 | 2 | 3 }> =
+          suffix === 'وا'
+            ? [{ surf: `${stemSurface}ُوا`, gender: 'M', number: 'PL' }]
+            : suffix === 'تا'
+              ? [{ surf: `${stemSurface}َتَا`, gender: 'F', number: 'DU' }]
+              : suffix === 'ا'
+                ? [{ surf: `${stemSurface}َا`, gender: 'M', number: 'DU' }]
+                : [
+                    { surf: `${stemSurface}ْتُ`, gender: 'M', number: 'SG', person: 1 as const },
+                    { surf: `${stemSurface}ْتَ`, gender: 'M', number: 'SG', person: 2 as const },
+                    { surf: `${stemSurface}ْتِ`, gender: 'F', number: 'SG', person: 2 as const },
+                  ];
+        for (const f of forms) {
+          if (suffix === 'وا' && base.gender !== 'M') continue;
+          // Hollow stem shortens before person suffixes (نِمْتُ, not *نَامْتُ).
+          if (suffix === 'ت' && (['و','ي'].includes(base.root.split('-')[1] ?? '') || /^.َا.$/.test(stemSurface.replace(/[\u064B-\u0652]/g, '')))) continue;
+          pushCand({
+            surface: f.surf,
+            pos: 'V',
+            case: 'None',
+            gender: f.gender,
+            number: f.number,
+            definite: false,
+            root: base.root,
+            pattern: base.pattern,
+            morphCost: Number((base.morphCost + 0.03).toFixed(2)),
+            mood: 'past',
+            verbForm: base.verbForm,
+            ...(f.person ? { person: f.person } : {}),
+          });
+        }
+      }
+    }
+  }
+
+  // Masdar pattern فَعَلَان (طيران، دوران، غليان): C1C2C3 + ان with attested root.
+  const faalanMatch = rawSkeleton.match(/^(ال)?(.)(.)(.)ان$/);
+  if (faalanMatch) {
+    const [, al, c1, c2, c3] = faalanMatch;
+    const rootKey = `${c1}-${c2}-${c3}`;
+    if (corpus.roots.some((r) => r.root === rootKey)) {
+      const bareStem = `${c1}َ${c2}َ${c3}َان`;
+      const stem = al ? applyDefiniteArticle(bareStem) : bareStem;
+      const forms: Array<{ v: string; c: GrammaticalCase }> = al
+        ? [
+            { v: 'ُ', c: 'Nom' },
+            { v: 'َ', c: 'Acc' },
+            { v: 'ِ', c: 'Gen' },
+          ]
+        : [
+            { v: 'ٌ', c: 'Nom' },
+            { v: 'ًا', c: 'Acc' },
+            { v: 'ٍ', c: 'Gen' },
+          ];
+      for (const f of forms) {
+        pushCand({
+          surface: `${stem}${f.v}`,
+          pos: 'N',
+          case: f.c,
+          gender: 'M',
+          number: 'SG',
+          definite: Boolean(al),
+          root: rootKey,
+          pattern: 'فَعَلَان',
+          morphCost: 0.05,
+        });
+        // Construct-state (idafa head) form without tanwin: طيران الطائرة.
+        if (!al) {
+          const constructVowel = f.c === 'Nom' ? 'ُ' : f.c === 'Acc' ? 'َ' : 'ِ';
+          pushCand({
+            surface: `${stem}${constructVowel}`,
+            pos: 'N',
+            case: f.c,
+            gender: 'M',
+            number: 'SG',
+            definite: false,
+            root: rootKey,
+            pattern: 'فَعَلَان',
+            morphCost: 0.1,
+            isConstructBare: true,
+          });
+        }
+      }
+    }
+  }
+
+  // Masdar فُعُولَة (حُكُومَة، سُهُولَة، صُعُوبَة) vs فَعُول+ة
+  // (حَكُومَة): skeleton-ambiguous, equal cost; attestation decides,
+  // otherwise honest tie instead of silent wrong stem.
+  {
+    const m = rawSkeleton.match(/^(ال)?(.)(.)و(.)ة$/);
+    if (m) {
+      const [, al, c1, c2, c3] = m;
+      const rootKey = `${c1}-${c2}-${c3}`;
+      if (corpus.roots.some((r) => r.root === rootKey)) {
+        const stem = `${al ? 'الْ' : ''}${c1}ُ${c2}ُو${c3}َة`;
+        const forms: Array<{ v: string; c: GrammaticalCase; cons?: boolean }> = al
+          ? [{ v: 'ُ', c: 'Nom' }, { v: 'َ', c: 'Acc' }, { v: 'ِ', c: 'Gen' }]
+          : [
+              { v: 'ٌ', c: 'Nom' }, { v: 'ً', c: 'Acc' }, { v: 'ٍ', c: 'Gen' },
+              { v: 'ُ', c: 'Nom', cons: true }, { v: 'َ', c: 'Acc', cons: true },
+              { v: 'ِ', c: 'Gen', cons: true },
+            ];
+        for (const f of forms) pushCand({
+          surface: `${stem}${f.v}`, pos: 'N', case: f.c, gender: 'F',
+          number: 'SG', definite: Boolean(al), root: rootKey,
+          pattern: 'فُعُولَة', morphCost: f.cons ? 0.05 : 0,
+          ...(f.cons ? { isConstructBare: true } : {}),
+        });
+      }
+    }
+  }
+
+  // Sound feminine plural: شركة -> شركات, حكومة -> حكومات, سيارة -> سيارات.
+  // Accusative of the sound feminine plural is kasra, not fatha.
+  const femPluralMatch = rawSkeleton.match(/^(ال)?(.{3,}?)ات$/);
+  if (femPluralMatch) {
+    const [, al, stem] = femPluralMatch;
+    for (const base of generateTokenVocalizations(`${al ?? ''}${stem}ة`, corpus, ontology)) {
+      if (base.pos !== 'N' || base.case !== 'Nom' || base.gender !== 'F' || base.root === 'UNKNOWN_PROPER') continue;
+      const stemSurface = base.surface
+        .replace(/[\u064B-\u0650\u0652]+$/, '')
+        .replace(/ة$/, '');
+      const pluralStem = `${stemSurface.replace(/[\u064B-\u0650\u0652]+$/, '')}َات`;
+      const forms: Array<{ v: string; c: GrammaticalCase }> = base.definite
+        ? [
+            { v: 'ُ', c: 'Nom' },
+            { v: 'ِ', c: 'Acc' },
+            { v: 'ِ', c: 'Gen' },
+          ]
+        : [
+            { v: 'ٌ', c: 'Nom' },
+            { v: 'ٍ', c: 'Acc' },
+            { v: 'ٍ', c: 'Gen' },
+          ];
+      for (const f of forms) {
+        pushCand({
+          surface: `${pluralStem}${f.v}`,
+          pos: 'N',
+          case: f.c,
+          gender: 'F',
+          number: 'PL',
+          definite: base.definite,
+          root: base.root,
+          pattern: 'SOUND_FEM_PLURAL',
+          morphCost: base.morphCost,
+          isHuman: base.isHuman,
+        });
+        // Construct-state (idafa head) form: شركات الطيران
+        if (!base.definite) {
+          const constructVowel = f.c === 'Nom' ? 'ُ' : 'ِ';
+          pushCand({
+            surface: `${pluralStem}${constructVowel}`,
+            pos: 'N',
+            case: f.c,
+            gender: 'F',
+            number: 'PL',
+            definite: false,
+            root: base.root,
+            pattern: 'SOUND_FEM_PLURAL',
+            morphCost: Number((base.morphCost + 0.05).toFixed(2)),
+            isHuman: base.isHuman,
+            isConstructBare: true,
+          });
+        }
+      }
+      break;
+    }
+  }
+
+  // Productive broken plurals with definite article: أَفَاعِل
+  // (الأجانب)، مَفَاعِل (الموانئ، المدارس)، فَعَائِل (الحقائب).
+  // Shape-generated at marked cost; attested readings stay cheaper.
+  {
+    const bpForms: Array<{ v: string; c: GrammaticalCase }> = [
+      { v: 'ُ', c: 'Nom' }, { v: 'َ', c: 'Acc' }, { v: 'ِ', c: 'Gen' },
+    ];
+    const afa3il = rawSkeleton.match(/^الا(.)ا(.)(.)$/);
+    if (afa3il) {
+      const [, c1, c3, c4] = afa3il;
+      for (const f of bpForms) pushCand({
+        surface: `الْأَ${c1}َا${c3}ِ${c4}${f.v}`, pos: 'N', case: f.c,
+        gender: 'M', number: 'PL', definite: true, root: `${c1}-${c3}-${c4}`,
+        pattern: 'أَفَاعِل', morphCost: 0.2, isBrokenPlural: true,
+      });
+    }
+    const mafa3il = rawSkeleton.match(/^الم(.)ا(.)(.)$/);
+    if (mafa3il) {
+      const [, c1, c3, c4] = mafa3il;
+      for (const f of bpForms) pushCand({
+        surface: `الْمَ${c1}َا${c3}ِ${c4}${f.v}`, pos: 'N', case: f.c,
+        gender: 'F', number: 'PL', definite: true, root: `${c1}-${c3}-${c4}`,
+        pattern: 'مَفَاعِل', morphCost: 0.2, isBrokenPlural: true, isHuman: false,
+      });
+    }
+    const fa3a2il = rawSkeleton.match(/^ال(.)(.)ا([ئؤ])(.)$/);
+    if (fa3a2il) {
+      const [, c1, c2, hamza, c3] = fa3a2il;
+      for (const f of bpForms) pushCand({
+        surface: `الْ${c1}َ${c2}َا${hamza}ِ${c3}${f.v}`, pos: 'N', case: f.c,
+        gender: 'F', number: 'PL', definite: true, root: `${c1}-${c2}-${c3}`,
+        pattern: 'فَعَائِل', morphCost: 0.2, isBrokenPlural: true, isHuman: false,
+      });
+    }
+    // Bare broken plurals (مدارس، حقائب، مآدب): construct + tanwin forms.
+    const bareMafa = rawSkeleton.match(/^م(.)ا(.)(.)$/) ?? clean.match(/^مآ(.)(.)$/);
+    if (bareMafa && !rawSkeleton.startsWith('ال')) {
+      const c1 = bareMafa.length===3 ? 'أ' : bareMafa[1];
+      const c3 = bareMafa.length===3 ? bareMafa[1] : bareMafa[2];
+      const c4 = bareMafa.length===3 ? bareMafa[2] : bareMafa[3];
+      const stem = c1==='أ' ? `مَآ${c3}ِ${c4}` : `مَ${c1}َا${c3}ِ${c4}`;
+      for (const f of [{v:'ُ',c:'Nom'},{v:'َ',c:'Acc'},{v:'ِ',c:'Gen'}] as const)
+        pushCand({surface:`${stem}${f.v}`,pos:'N',case:f.c,gender:'F',number:'PL',definite:false,root:`${c1}-${c3}-${c4}`,pattern:'مَفَاعِل',morphCost:0.2,isBrokenPlural:true,isHuman:false,isConstructBare:true});
+    }
+    const bareFa = rawSkeleton.match(/^(.)(.)ا([ئؤ])(.)$/);
+    if (bareFa && !rawSkeleton.startsWith('ال')) {
+      const [,c1,c2,hamza,c3]=bareFa;
+      for (const f of bpForms) pushCand({surface:`${c1}َ${c2}َا${hamza}ِ${c3}${f.v}`,pos:'N',case:f.c,gender:'F',number:'PL',definite:false,root:`${c1}-${c2}-${c3}`,pattern:'فَعَائِل',morphCost:0.2,isBrokenPlural:true,isHuman:false,isConstructBare:true});
+    }
+    // فَاعُول noun (قانون، حاسوب، صاروخ): SG, tanwin + construct forms.
+    const fa3ul = rawSkeleton.match(/^(ال)?(.)ا(.)و(.)$/);
+    if (fa3ul) {
+      const [, al, c1, c2, c3] = fa3ul;
+      const stem = `${al ? 'الْ' : ''}${c1}َا${c2}ُو${c3}`;
+      const forms: Array<{ v: string; c: GrammaticalCase; cons?: boolean }> = al
+        ? [{ v: 'ُ', c: 'Nom' }, { v: 'َ', c: 'Acc' }, { v: 'ِ', c: 'Gen' }]
+        : [
+            { v: 'ٌ', c: 'Nom' }, { v: 'ًا', c: 'Acc' }, { v: 'ٍ', c: 'Gen' },
+            { v: 'ُ', c: 'Nom', cons: true }, { v: 'َ', c: 'Acc', cons: true },
+            { v: 'ِ', c: 'Gen', cons: true },
+          ];
+      for (const f of forms) pushCand({
+        surface: `${stem}${f.v}`, pos: 'N', case: f.c, gender: 'M',
+        number: 'SG', definite: Boolean(al), root: `${c1}-${c2}-${c3}`,
+        pattern: 'فَاعُول', morphCost: f.cons ? 0.1 : 0.05,
+        ...(f.cons ? { isConstructBare: true } : {}),
+      });
+    }
+  }
+
+  // فَوَاعِل diptote broken plural (حوافز، قواعد): Gen/Acc marked with
+  // fatha and no tanwin when indefinite; root-attested only.
+  {
+    const fawaail = rawSkeleton.match(/^(.)وا(.)(.)$/);
+    if (fawaail) {
+      const [, c1, c3, c4] = fawaail;
+      const c2 = 'و';
+      if (true) {
+        const stem = `${c1}َ${c2}َا${c3}ِ${c4}`;
+        for (const f of [
+          { v: 'ُ', c: 'Nom' as GrammaticalCase },
+          { v: 'َ', c: 'Acc' as GrammaticalCase },
+          { v: 'َ', c: 'Gen' as GrammaticalCase },
+        ]) {
+          pushCand({
+            surface: `${stem}${f.v}`, pos: 'N', case: f.c, gender: 'M',
+            number: 'PL', definite: false, root: `${c1}-${c3}-${c4}`,
+            pattern: 'فَوَاعِل', morphCost: 0.12, isBrokenPlural: true,
+            isHuman: false,
+          });
+        }
+      }
+    }
+  }
+
+
+  // كأنّ (Inna sister): hamza spelling distinguishes it from كانَ;
+  // skeleton folding would merge them, so key on the written hamza.
+  if (/^ك[أإ]ن/.test(stripDiacritics(clean))) {
+    pushCand({ surface: 'كَأَنَّ', pos: 'OP', case: 'None', gender: 'M', number: 'SG', definite: false, root: 'KAANNA', pattern: 'INNA_OP', operatorFamily: 'INNA', morphCost: 0 });
+  }
+
+  // اِسْم construct head (اسم الطالب): hamzat al-wasl noun, FST gives
+  // only tanwin forms; idafa needs bare case forms.
+  if (stripDiacritics(clean) === 'اسم') {
+    for (const f of [{ v: 'ُ', c: 'Nom' }, { v: 'َ', c: 'Acc' }, { v: 'ِ', c: 'Gen' }] as const)
+      pushCand({ surface: `اِسْم${f.v}`, pos: 'N', case: f.c, gender: 'M', number: 'SG', definite: false, root: 'س-م-و', pattern: 'فِعْل', morphCost: 0.02, isConstructBare: true });
+  }
+
+  // Imperative (الأمر): اُكْتُبْ / اِجْلِسْ / اِفْتَحْ, fem اُكْتُبِي,
+  // plural اُكْتُبُوا; Form VIII اِجْتَهِدْ, Form X اِسْتَخْرِجْ.
+  // Stem vowel from the root's jussive_vowel when lexically known;
+  // otherwise all three stem vowels at marked cost (honest tie,
+  // verifier decides) rather than a guessed single reading.
+  {
+    const imp = stripDiacritics(clean).match(/^[اإ](.)(.)(.)(ي|وا)?$/) ;
+    if (imp && !rawSkeleton.startsWith('ال')) {
+      const [, c1, c2, c3, suffix] = imp;
+      const rootKey = `${c1}-${c2}-${c3}`;
+      const rootEntry = corpus.roots.find((r) => r.root === rootKey);
+      if (rootEntry) {
+        const vowels: Array<{ wasl: string; stem: string; cost: number }> =
+          rootEntry.jussive_vowel === 'damma' ? [{ wasl: 'اُ', stem: 'ُ', cost: 0.04 }]
+          : rootEntry.jussive_vowel === 'kasra' ? [{ wasl: 'اِ', stem: 'ِ', cost: 0.04 }]
+          : rootEntry.jussive_vowel === 'fatha' ? [{ wasl: 'اِ', stem: 'َ', cost: 0.04 }]
+          : [
+              { wasl: 'اُ', stem: 'ُ', cost: 0.1 },
+              { wasl: 'اِ', stem: 'ِ', cost: 0.1 },
+              { wasl: 'اِ', stem: 'َ', cost: 0.1 },
+            ];
+        for (const v of vowels) {
+          const base = `${v.wasl}${c1}ْ${c2}${v.stem}${c3}`;
+          pushCand({
+            surface: suffix === 'ي' ? `${base}ِي` : suffix === 'وا' ? `${base}ُوا` : `${base}ْ`,
+            pos: 'V', case: 'None', gender: suffix === 'ي' ? 'F' : 'M',
+            number: suffix === 'وا' ? 'PL' : 'SG', definite: false,
+            root: rootKey, pattern: 'IMPERATIVE', morphCost: v.cost,
+            mood: 'imperative', verbForm: 'I',
+          });
+        }
+      }
+    }
+    const imp8 = stripDiacritics(clean).match(/^[اإ](.)ت(.)(.)$/);
+    if (imp8) {
+      const [, c1, c2, c3] = imp8;
+      const rootKey = `${c1}-${c2}-${c3}`;
+      if (corpus.roots.some((r) => r.root === rootKey))
+        pushCand({ surface: `اِ${c1}ْتَ${c2}ِ${c3}ْ`, pos: 'V', case: 'None', gender: 'M', number: 'SG', definite: false, root: rootKey, pattern: 'IMPERATIVE', morphCost: 0.08, mood: 'imperative', verbForm: 'VIII' });
+    }
+    const imp10 = stripDiacritics(clean).match(/^[اإ]ست(.)(.)(.)$/);
+    if (imp10) {
+      const [, c1, c2, c3] = imp10;
+      const rootKey = `${c1}-${c2}-${c3}`;
+      if (corpus.roots.some((r) => r.root === rootKey))
+        pushCand({ surface: `اِسْتَ${c1}ْ${c2}ِ${c3}ْ`, pos: 'V', case: 'None', gender: 'M', number: 'SG', definite: false, root: rootKey, pattern: 'IMPERATIVE', morphCost: 0.04, mood: 'imperative', verbForm: 'X' });
+    }
+  }
+
+  // Passive past feminine (كُتِبَتِ الرسالةُ) + derived active fem:
+  // stem passive/active 3ms + تْ. Active كَتَبَتْ already derives;
+  // passive fem was missing, forcing a wrong active DIS.
+  {
+    const m = stripDiacritics(clean).match(/^(.{3,})ت$/);
+    if (m && !rawSkeleton.startsWith('ال')) {
+      for (const base of generateTokenVocalizations(m[1], corpus, ontology)) {
+        if (base.pos !== 'V' || base.mood !== 'past' || base.number !== 'SG' || base.gender !== 'M') continue;
+        if (stripDiacritics(base.surface) !== m[1]) continue;
+        const stemSurface = base.surface.replace(/[\u064B-\u0650\u0652]+$/, '');
+        pushCand({
+          surface: `${stemSurface}َتْ`, pos: 'V', case: 'None', gender: 'F',
+          number: 'SG', definite: false, root: base.root, pattern: base.pattern,
+          morphCost: Number((base.morphCost + 0.03).toFixed(2)), mood: 'past',
+          verbForm: base.verbForm, ...(base.isPassive ? { isPassive: true } : {}),
+        });
+        // 1/2-person past on hamza/weak-final stems (قرأتُ، رأيتُ):
+        // skeleton folding (أ->ا) hid these from the suffix block.
+        // Hollow verbs shorten before person suffixes (نامَ -> نِمْتُ,
+        // not *نَامْتُ; skeleton differs), so no person form here.
+        if (!base.isPassive && !['و','ي'].includes(base.root.split('-')[1] ?? '')) {
+          for (const f of [
+            { surf: `${stemSurface}ْتُ`, gender: 'M' as Gender, person: 1 as const },
+            { surf: `${stemSurface}ْتَ`, gender: 'M' as Gender, person: 2 as const },
+            { surf: `${stemSurface}ْتِ`, gender: 'F' as Gender, person: 2 as const },
+          ]) pushCand({
+            surface: f.surf, pos: 'V', case: 'None', gender: f.gender,
+            number: 'SG', definite: false, root: base.root, pattern: base.pattern,
+            morphCost: Number((base.morphCost + 0.03).toFixed(2)), mood: 'past',
+            verbForm: base.verbForm, person: f.person,
+          });
+        }
+      }
+    }
+  }
+
+  // Verb + نِي object enclitic (أعجبني، ساعدني، يساعدني): the FST
+  // enclitic table has possessive ي only, so ني was read as nisba.
+  {
+    const m = stripDiacritics(clean).match(/^(.{3,})ني$/);
+    if (m) {
+      for (const base of generateTokenVocalizations(m[1], corpus, ontology)) {
+        if (base.pos !== 'V' || base.number !== 'SG') continue;
+        if (base.mood !== 'past' && base.mood !== 'indicative') continue;
+        pushCand({
+          ...base, surface: `${base.surface}نِي`, definite: true,
+          morphCost: Number((base.morphCost + 0.05).toFixed(2)),
+        });
+      }
+    }
+  }
+
+  // Present 1sg (أكتبُ، أُحِبُّ): أ + imperfect stem, from يـ form.
+  // Skeleton collides with Form IV past أَكْتَبَ; both readings kept.
+  if (/^[أا]/.test(stripDiacritics(clean)) && rawSkeleton.length >= 3 && !rawSkeleton.startsWith('ال')) {
+    const yaToken = `ي${stripDiacritics(clean).slice(1)}`;
+    for (const base of generateTokenVocalizations(yaToken, corpus, ontology)) {
+      if (base.pos !== 'V' || base.mood !== 'indicative' || base.number !== 'SG') continue;
+      pushCand({
+        ...base, surface: `أ${base.surface.slice(1)}`,
+        morphCost: Number((base.morphCost + 0.04).toFixed(2)),
+      });
+    }
+  }
+
+
+
+  // Doubled-root past person (مررتُ، رددتَ): فكّ الإدغام before تُ/تَ/تِ.
+  {
+    const m = stripDiacritics(clean).match(/^(.)(.)\2ت$/);
+    if (m) {
+      const [, c1, c2] = m;
+      const rootKey = `${c1}-${c2}-${c2}`;
+      if (corpus.roots.some((r) => r.root === rootKey) || [...seenSurface.values()].some((c) => c.root === rootKey)) {
+        for (const f of [
+          { surf: `${c1}َ${c2}َ${c2}ْتُ`, gender: 'M' as Gender, person: 1 as const },
+          { surf: `${c1}َ${c2}َ${c2}ْتَ`, gender: 'M' as Gender, person: 2 as const },
+          { surf: `${c1}َ${c2}َ${c2}ْتِ`, gender: 'F' as Gender, person: 2 as const },
+        ]) pushCand({
+          surface: f.surf, pos: 'V', case: 'None', gender: f.gender, number: 'SG',
+          definite: false, root: rootKey, pattern: 'فَعَلَ', morphCost: 0.03, mood: 'past', verbForm: 'I', person: f.person,
+        });
+      }
+    }
+  }
+
+  // Weak-final past person (رأيتُ، دعيتُ، رميتَ): ى/ي-final stem + تُ/تَ/تِ.
+  {
+    const m = stripDiacritics(clean).match(/^(.{2,}[يى])ت$/);
+    if (m) {
+      const stemTok = `${m[1].slice(0, -1)}ى`;
+      for (const base of generateTokenVocalizations(stemTok, corpus, ontology)) {
+        if (base.pos !== 'V' || base.mood !== 'past' || base.number !== 'SG') continue;
+        const stemSurface = base.surface.replace(/[\u064B-\u0650\u0652]+$/, '').replace(/ى$/, 'يْ');
+        for (const f of [
+          { surf: `${stemSurface}تُ`, gender: 'M' as Gender, person: 1 as const },
+          { surf: `${stemSurface}تَ`, gender: 'M' as Gender, person: 2 as const },
+          { surf: `${stemSurface}تِ`, gender: 'F' as Gender, person: 2 as const },
+        ]) pushCand({
+          surface: f.surf, pos: 'V', case: 'None', gender: f.gender, number: 'SG',
+          definite: false, root: base.root, pattern: base.pattern,
+          morphCost: Number((base.morphCost + 0.03).toFixed(2)), mood: 'past', verbForm: base.verbForm, person: f.person,
+        });
+      }
+    }
+  }
+
+  // Verb + object enclitic on person-marked stems (أعطيتُهُ، رأيتُها):
+  // FST enclitic attaches to 3sg stems; 1/2-person + pronoun was missing.
+  {
+    const m = stripDiacritics(clean).match(/^(.{4,})(ها|هم|هن|نا|ه|ك)$/);
+    if (m && !rawSkeleton.startsWith('ال')) {
+      const encSurf = m[2] === 'ها' ? 'هَا' : m[2] === 'هم' ? 'هُمْ' : m[2] === 'هن' ? 'هُنَّ' : m[2] === 'نا' ? 'نَا' : m[2] === 'ك' ? 'كَ' : 'هُ';
+      for (const base of generateTokenVocalizations(m[1], corpus, ontology)) {
+        if (base.pos !== 'V' || base.number !== 'SG') continue;
+        if (base.mood !== 'past' && base.mood !== 'indicative') continue;
+        // Only person-marked (تُ/تَ/تِ-final) or ني stems need this;
+        // plain 3sg+enclitic already derives in the FST.
+        if (!/ت[َُِ]$/.test(base.surface)) continue;
+        pushCand({ ...base, surface: `${base.surface}${encSurf}`, definite: true, morphCost: Number((base.morphCost + 0.05).toFixed(2)) });
+      }
+      // Weak-final past + enclitic (اشتراه، دعاه، رماها): ى-final stem
+      // surfaces with ا before the pronoun; FST enclitic misses it.
+      if (m[1].endsWith('ا')) {
+        for (const base of generateTokenVocalizations(`${m[1].slice(0,-1)}ى`, corpus, ontology)) {
+          if (base.pos !== 'V' || base.number !== 'SG' || base.mood !== 'past') continue;
+          if (!base.surface.endsWith('ى')) continue;
+          pushCand({ ...base, surface: `${base.surface.slice(0,-1)}ا${encSurf}`, definite: true, morphCost: Number((base.morphCost + 0.05).toFixed(2)) });
+        }
+      }
+    }
+  }
+
+  // Doubled-final noun (الجوّ، الحقّ، الحدّ): root C1-C2-C2, written
+  // with one final letter; FST surface الْجوُ lacks the shadda stem.
+  {
+    const m = rawSkeleton.match(/^(ال)?(.)(.)$/);
+    if (m) {
+      const [, al, c1, c2] = m;
+      const rootKey = `${c1}-${c2}-${c2}`;
+      if (corpus.roots.some((r) => r.root === rootKey) || [...seenSurface.values()].some((c) => c.root === rootKey)) {
+        const stem = `${al ? 'الْ' : ''}${c1}َ${c2}ّ`;
+        const forms = al
+          ? [{ v: 'ُ', c: 'Nom' }, { v: 'َ', c: 'Acc' }, { v: 'ِ', c: 'Gen' }] as const
+          : [{ v: 'ٌ', c: 'Nom' }, { v: 'ًا', c: 'Acc' }, { v: 'ٍ', c: 'Gen' }] as const;
+        for (const f of forms)
+          pushCand({ surface: `${stem}${f.v}`, pos: 'N', case: f.c, gender: 'M', number: 'SG', definite: Boolean(al), root: rootKey, pattern: 'فَعْل', morphCost: 0.03 });
+      }
     }
   }
 
@@ -831,20 +2175,80 @@ export function generateTokenVocalizations(
     }
   }
 
+  // Future proclitic سـ + present verb (سيفتتح = سَ + يفتتح): productive
+  // clitic, only when the remainder is an attested indicative verb.
+  if (/^س[يتنأ]/.test(rawSkeleton) && rawSkeleton.length >= 5) {
+    const rest = stripDiacritics(clean).slice(1);
+    for (const rc of generateTokenVocalizations(rest, corpus, ontology)) {
+      if (rc.pos === 'V' && rc.mood === 'indicative') {
+        pushCand({ ...rc, surface: `سَ${rc.surface}`, morphCost: rc.morphCost + 0.05 });
+      }
+    }
+    for (const c of seenSurface.values()) {
+      if (!candidates.includes(c)) candidates.push(c);
+    }
+  }
+
+  // Attested verb stems as fallback candidates only when rules derive
+  // no verb for this token (unguarded generation hurt curriculum
+  // 35->30 DIS; soil must not compete with DNA).
+  if (!hasAl && ![...seenSurface.values()].some((c) => c.pos === 'V')) {
+    for (const stem of index.attestedVerbByBare.get(rawSkeleton) ?? []) {
+      pushCand({
+        surface: stem, pos: 'V', case: 'None', gender: 'M', number: 'SG',
+        definite: false, root: 'ATTESTED_VERB', pattern: 'ATTESTED_VERB', morphCost: 0.35,
+      });
+    }
+    for (const c of seenSurface.values()) if (!candidates.includes(c)) candidates.push(c);
+  }
+
+  // Proper-name fallback: a token with zero candidates is treated as an
+  // unknown proper name at high cost (0.9) — growth material, grammar
+  // still decides; known words never reach here.
+  if (candidates.length === 0 && seenSurface.size === 0 && rawSkeleton.length >= 3 && !/[\u064B-\u0652]/.test(clean) && !/(ات|ون|ين)$/.test(rawSkeleton)) {
+    for (const c of ['Nom','Acc','Gen'] as const) {
+      pushCand({
+        surface: clean, pos: 'N', case: c, gender: rawSkeleton.endsWith('ة') ? 'F' : 'M',
+        number: 'SG', definite: true, root: 'UNKNOWN_PROPER', pattern: 'PROPER_NOUN',
+        morphCost: 0.9, isHuman: true,
+      });
+    }
+    for (const c of seenSurface.values()) if (!candidates.includes(c)) candidates.push(c);
+  }
+
   // Sort by morphological markedness cost and cap per-token beam cleanly
   candidates.sort((a, b) => a.morphCost - b.morphCost || a.surface.localeCompare(b.surface));
 
-  // Keep best candidates per (pos, case, gender, number, definite, isConstructBare, mood) bucket, max 18 per token
+  // Keep best candidates per (pos, case, gender, number, definite,
+  // isConstructBare, mood) bucket. Retention is pattern-diverse: the
+  // first pass keeps the cheapest candidate of every distinct pattern
+  // in each bucket, because a plain cheapest-3-per-bucket cap drops
+  // whole stem patterns (فِعْل حِرْص, فِعَال بِلَاد, خِبْرَات) behind
+  // فَعَل/فَعْل/فُعْل homographs before the grammar ever sees them.
+  // The second pass fills remaining slots under the old bucket cap.
+  const MAX_TOKEN_CANDIDATES = 36;
   const bucketed: BeamTokenCandidate[] = [];
   const bucketCount = new Map<string, number>();
+  const seenBucketPattern = new Set<string>();
+  const bucketKeyOf = (c: BeamTokenCandidate) =>
+    `${c.pos}|${c.case}|${c.gender}|${c.number}|${c.definite ? 1 : 0}|${c.isConstructBare ? 1 : 0}|${c.mood ?? ''}|${c.isPassive ? 'P' : ''}`;
   for (const c of candidates) {
-    const bKey = `${c.pos}|${c.case}|${c.gender}|${c.number}|${c.definite ? 1 : 0}|${c.isConstructBare ? 1 : 0}|${c.mood ?? ''}`;
-    const cnt = bucketCount.get(bKey) ?? 0;
-    if (cnt >= 2) continue;
-    bucketCount.set(bKey, cnt + 1);
+    if (bucketed.length >= MAX_TOKEN_CANDIDATES) break;
+    const bpKey = `${bucketKeyOf(c)}|${c.pattern}`;
+    if (seenBucketPattern.has(bpKey)) continue;
+    seenBucketPattern.add(bpKey);
     bucketed.push(c);
-    if (bucketed.length >= 18) break;
+    bucketCount.set(bucketKeyOf(c), (bucketCount.get(bucketKeyOf(c)) ?? 0) + 1);
   }
+  for (const c of candidates) {
+    if (bucketed.length >= MAX_TOKEN_CANDIDATES) break;
+    if (bucketed.includes(c)) continue;
+    const cnt = bucketCount.get(bucketKeyOf(c)) ?? 0;
+    if (cnt >= 3) continue;
+    bucketCount.set(bucketKeyOf(c), cnt + 1);
+    bucketed.push(c);
+  }
+  bucketed.sort((a, b) => a.morphCost - b.morphCost || a.surface.localeCompare(b.surface));
 
   if (tokenVocMemoCache.size >= TOKEN_VOC_MEMO_MAX) {
     const oldestKey = tokenVocMemoCache.keys().next().value;
@@ -864,20 +2268,43 @@ function canTakeCase(c: BeamTokenCandidate, target: GrammaticalCase): boolean {
   return c.case === target || c.pattern === 'MAQSUR';
 }
 
+function hasLicensorBeforeIdx(current: BeamTokenCandidate[], end: number): boolean {
+  for (let i = 0; i < end; i++) {
+    const t = current[i];
+    if (t.pos === 'V' || (t.pos === 'OP' && (t.pattern === 'KANA_OP' || t.pattern === 'INNA_OP'))) return true;
+  }
+  return false;
+}
+
 function isPlausiblePrefix(current: BeamTokenCandidate[], totalLen: number): boolean {
   const idx = current.length - 1;
   const cur = current[idx];
 
   if (idx === 0) {
-    if (cur.pos === 'P') return false;
-    if (cur.pos === 'OP' && (cur.operatorFamily === 'REL' || cur.operatorFamily === 'CONJ')) {
+    // Headline PP fragments may start with a preposition (بعد استقالة...).
+    // Clause-initial particles (هل، قد، سوف، إذا، ثم) are licensed; bare
+    // conjunctions و/ف/أو/بل and relative pronouns are not.
+    if (
+      cur.pos === 'OP' &&
+      cur.operatorFamily !== 'REL' &&
+      ((cur.operatorFamily === 'CONJ' &&
+          !['QUESTION', 'ALREADY', 'FUTURE', 'IF', 'WHERE', 'WHEN', 'WHILE', 'IF_COUNTERFACTUAL', 'WHENEVER', 'THEN', 'AND', 'AND_IN_WHAT', 'LAWLA', 'AFTER_WHAT', 'WHEN2', 'WHAT', 'WHEN_Q', 'WHERE_Q', 'HOW_Q', 'WHY_Q', 'HOW_MANY_Q', 'WHO_Q', 'WHAT_Q', 'AS_ALSO'].includes(
+            cur.root
+          )))
+    ) {
       return false;
     }
     if (cur.pos === 'V' && (cur.mood === 'jussive' || cur.mood === 'subjunctive')) {
       return false;
     }
     if (cur.pos === 'N') {
-      if (cur.pattern !== 'MAQSUR' && (cur.case === 'Gen' || cur.case === 'Acc')) return false;
+      if (
+        cur.pattern !== 'MAQSUR' &&
+        cur.pattern !== 'ADVERB' &&
+        !cur.hasPrepProclitic &&
+        (cur.case === 'Gen' || cur.case === 'Acc')
+      )
+        return false;
       if (cur.isConstructBare && cur.definite) return false;
     }
   }
@@ -890,45 +2317,123 @@ function isPlausiblePrefix(current: BeamTokenCandidate[], totalLen: number): boo
   if (idx > 0) {
     const prev = current[idx - 1];
     if (prev.pos === 'NEG') {
-      if (cur.pos !== 'V') return false;
+      // ما الحجازية / لا النافية للجنس govern nominals, not only verbs.
+      const prevBareNeg = stripDiacritics(prev.surface);
+      if (cur.pos === 'N' && (prevBareNeg === 'ما' || prevBareNeg === 'لا')) {
+        // fall through to nominal checks below
+      } else if (cur.pos !== 'V') return false;
       const prevBare = stripDiacritics(prev.surface);
       if (prevBare === 'لم' && cur.mood && cur.mood !== 'jussive') return false;
       if (prevBare === 'لن' && cur.mood && cur.mood !== 'subjunctive') return false;
       if (prevBare === 'ما' && cur.mood && cur.mood !== 'past') return false;
-      if (prevBare === 'لا' && (cur.mood === 'jussive' || cur.mood === 'subjunctive')) {
-        return false;
+      if (prevBare === 'لا' && cur.mood === 'subjunctive') {
+        return false; // لا الناهية governs jussive, لا النافية indicative
       }
-    } else if (cur.pos === 'V' && (cur.mood === 'jussive' || cur.mood === 'subjunctive')) {
-      return false;
-    }
-
-    if (
-      prev.pos === 'P' &&
-      !((cur.pos === 'N' && canTakeCase(cur, 'Gen')) || (cur.pos === 'OP' && cur.operatorFamily === 'DEM'))
+    } else if (
+      cur.pos === 'V' &&
+      (cur.mood === 'jussive' || cur.mood === 'subjunctive') &&
+      !(
+        ((prev.pattern === 'AN_OP' || prev.root === 'PURPOSE' || prev.root === 'UNTIL') ||
+        cur.pattern === 'PURPOSE_LAM') &&
+        cur.mood === 'subjunctive'
+      )
     ) {
       return false;
     }
-    if (prev.isConstructBare && !(cur.pos === 'N' && canTakeCase(cur, 'Gen'))) return false;
+    if (prev.pattern === 'AN_OP' && !(cur.pos === 'V' || cur.pos === 'NEG')) return false;
+    // Purpose particle governs a subjunctive verb only (لكي ينجحَ).
+    if (prev.root === 'PURPOSE' && !(cur.pos === 'V' && cur.mood === 'subjunctive')) return false;
+    if (prev.root === 'MA_REL' && cur.pos !== 'V') return false;
+    if (
+      (cur.pattern === 'AN_OP' || cur.root === 'MA_REL') &&
+      !(
+        prev.pos === 'V' ||
+        prev.pos === 'N' ||
+        prev.pos === 'P' ||
+        prev.pos === 'NEG' ||
+        (prev.pos === 'OP' &&
+          (prev.pattern === 'INNA_OP' || prev.pattern === 'KANA_OP' || prev.operatorFamily === 'CONJ'))
+      )
+    )
+      return false;
+
+    if (
+      prev.pos === 'P' &&
+      prev.root !== 'FROM_WHAT' &&
+      prev.root !== 'IN_WHAT' &&
+      prev.root !== 'AND_IN_WHAT' &&
+      !(
+        (prev.root === 'UNTIL' && cur.pos === 'V' && cur.mood === 'subjunctive') ||
+        (prev.root === 'ADDITION' && cur.pos === 'P') ||
+        (cur.pos === 'N' && canTakeCase(cur, 'Gen')) ||
+        (cur.pos === 'OP' &&
+          (cur.operatorFamily === 'DEM' ||
+            cur.operatorFamily === 'REL' ||
+            cur.pattern === 'AN_OP' ||
+            cur.root === 'MA_REL' ||
+            cur.root === 'MA_MASDARIYYA' ||
+            // رغم/مع أنَّ concessive adjunct: أنّ clause is the
+            // preposition's complement (رغمَ أنّ الطالبَ...).
+            ((prev.root === 'DESPITE' || prev.root === 'WITH') && cur.pattern === 'INNA_OP')))
+      )
+    ) {
+      return false;
+    }
+    if (prev.isConstructBare && !(cur.pos === 'N' && canTakeCase(cur, 'Gen'))) {
+      // لا النافية للجنس: لا كتابَ على المكتبِ — Acc noun is مبني, not مضاف.
+      const beforePrev = current[idx - 2];
+      const laJins = beforePrev?.pos === 'NEG' && ['لا', 'ما'].includes(stripDiacritics(beforePrev.surface));
+      // من أجل أنْ: أجلِ is مضاف to the masdar muawwal (أنْ + subjunctive).
+      const ajlAn = stripDiacritics(prev.surface).replace(/[أإآ]/g,'ا') === 'اجل' && cur.pattern === 'AN_OP';
+      if (!laJins && !ajlAn) return false;
+    }
 
     if (prev.pos === 'OP') {
       if (
         prev.pattern === 'KANA_OP' &&
-        !((cur.pos === 'N' && canTakeCase(cur, 'Nom')) || (cur.pos === 'OP' && cur.operatorFamily === 'DEM'))
+        !(
+          (cur.pos === 'N' && canTakeCase(cur, 'Nom')) ||
+          cur.pos === 'P' ||
+          (cur.pos === 'OP' && (cur.operatorFamily === 'DEM' || cur.operatorFamily === 'REL'))
+        )
       ) {
         return false;
       }
       if (
         prev.pattern === 'INNA_OP' &&
-        !((cur.pos === 'N' && canTakeCase(cur, 'Acc')) || (cur.pos === 'OP' && cur.operatorFamily === 'DEM'))
+        !(
+          (cur.pos === 'N' && canTakeCase(cur, 'Acc')) ||
+          cur.pos === 'P' ||
+          (cur.pos === 'OP' && (cur.operatorFamily === 'DEM' || cur.operatorFamily === 'REL'))
+        )
       ) {
         return false;
       }
-      if (prev.operatorFamily === 'REL' && !(cur.pos === 'V' || cur.pos === 'P')) return false;
+      if (
+        prev.operatorFamily === 'REL' &&
+        !(
+          cur.pos === 'V' ||
+          cur.pos === 'P' ||
+          cur.pos === 'N' ||
+          cur.pos === 'NEG' ||
+          (cur.pos === 'OP' && cur.pattern === 'KANA_OP')
+        )
+      )
+        return false;
       if (prev.operatorFamily === 'DEM' && !(cur.pos === 'N' || cur.pos === 'P')) return false;
     }
 
     if (cur.pos === 'OP' && cur.operatorFamily === 'REL') {
-      if (prev.pos !== 'N' || prev.isConstructBare || !prev.definite) return false;
+      // Antecedent NP (definite, non-construct), or free relative as
+      // verbal argument (جاء/رأيت الذي...), genitive after a
+      // preposition (من الذي...), or إنّ/كان subject (إنّ الذي...).
+      const antecedent = prev.pos === 'N' && !prev.isConstructBare && prev.definite;
+      const argument =
+        prev.pos === 'V' ||
+        prev.pos === 'P' ||
+        (prev.pos === 'OP' &&
+          (prev.pattern === 'INNA_OP' || prev.pattern === 'KANA_OP' || prev.operatorFamily === 'CONJ'));
+      if (!antecedent && !argument) return false;
     }
 
     if (
@@ -941,6 +2446,36 @@ function isPlausiblePrefix(current: BeamTokenCandidate[], totalLen: number): boo
       return false;
     }
 
+    // Adjacent same-case nouns with no construct/conjunction between
+    // them are na't, badal, or nominal predicate: all require gender/
+    // number agreement, except non-human plural + F SG adjective and
+    // place-topic headlines (سوريا تعديلٌ..., ماكاو أولُ...), where the
+    // first NP is a dateline/topic and agreement does not apply.
+    // Without this, gender-mismatched homograph permutations crowd the
+    // correct prefix out of the beam frontier.
+    if (
+      prev.pos === 'N' &&
+      cur.pos === 'N' &&
+      !cur.hasPrepProclitic &&
+      !prev.isConstructBare &&
+      !cur.isConstructBare &&
+      prev.case !== 'None' &&
+      prev.case === cur.case &&
+      !/^[وف]َ/.test(cur.surface) &&
+      // A preceding verb/operator licenses same-case argument sequences
+      // that do not agree (ditransitive double Accusative objects).
+      !hasLicensorBeforeIdx(current, idx - 1)
+    ) {
+      const agree = prev.gender === cur.gender && prev.number === cur.number;
+      const nonHumanPlural =
+        prev.number === 'PL' && prev.isHuman !== true && cur.gender === 'F' && cur.number === 'SG';
+      const placeTopic =
+        prev.pattern === 'DIPTOTE' ||
+        prev.pattern === 'LOCATION_NOUN' ||
+        prev.pattern === 'PROPER_NOUN';
+      if (!agree && !nonHumanPlural && !placeTopic) return false;
+    }
+
     // Nominal clause prefix without preceding verb or Kāna/Inna operator:
     // prevent indefinite non-construct Mubtada + definite Khabar and unlicensed Acc/Gen
     if (
@@ -950,16 +2485,13 @@ function isPlausiblePrefix(current: BeamTokenCandidate[], totalLen: number): boo
       cur.pos === 'N' &&
       !cur.hasPrepProclitic
     ) {
-      const hasLicensorBefore = current
-        .slice(0, idx - 1)
-        .some(
-          (t) =>
-            t.pos === 'V' ||
-            (t.pos === 'OP' && (t.pattern === 'KANA_OP' || t.pattern === 'INNA_OP'))
-        );
+      const hasLicensorBefore = hasLicensorBeforeIdx(current, idx - 1);
       if (!hasLicensorBefore) {
-        if (!canTakeCase(cur, 'Nom')) return false;
-        if (!prev.definite && cur.definite) return false;
+        // Headline/list fragment: tanwīn Accusative role noun after a Nom
+        // NP (السيد محمد وزيرا للصحة) is licensed without a verb.
+        const headlineRoleAcc = cur.case === 'Acc' && /ًا$/.test(cur.surface);
+        if (!canTakeCase(cur, 'Nom') && !headlineRoleAcc) return false;
+        if (!prev.definite && cur.definite && !headlineRoleAcc) return false;
       }
     }
   }
@@ -973,10 +2505,52 @@ function isPlausiblePrefix(current: BeamTokenCandidate[], totalLen: number): boo
  */
 function isPlausibleSlotCombo(combo: BeamTokenCandidate[]): boolean {
   const n = combo.length;
+  // Relative/complement constructions have clause-internal structure
+  // the slot shapes below do not model; the verifier decides.
+  if (
+    combo.some(
+      (c) =>
+        c.operatorFamily === 'REL' ||
+        c.pattern === 'AN_OP' ||
+        c.root === 'MA_REL' ||
+        c.root === 'MA_MASDARIYYA' ||
+        c.root === 'VOCATIVE' ||
+        c.pattern === 'INTERROG' ||
+        c.mood === 'imperative' ||
+        ['WHO_Q','WHAT_Q','WHAT','WHEN_Q','WHERE_Q','HOW_Q','WHY_Q','HOW_MANY_Q'].includes(c.root) ||
+        c.root === 'AYYUHA' ||
+        c.root === 'LAWLA' ||
+        c.root === 'BECAUSE' ||
+        c.root === 'DESPITE' ||
+        c.root === 'AS_ALSO' ||
+        c.root === 'ADDITION' ||
+        c.pattern === 'ADVERB' ||
+        c.root === 'AFTER_WHAT' ||
+        c.root === 'WHEN2' ||
+        c.pattern === 'LAWLA_LAM' ||
+        c.pattern === 'PURPOSE_LAM'
+    )
+  )
+    return true;
+  // Fronted adjunct phrases (من جانب آخر، في إطار NP، على الرغم من
+  // NP، بسبب NP) and adverb insertion (لم يعلن الوزير بعد عن...):
+  // slot shapes do not model them; the verifier decides.
+  if (
+    (combo[0].pos === 'P' &&
+      ['ج-ن-ب', 'أ-ط-ر', 'ر-غ-م', 'ص-ع-د', 'ج-ه-ه'].includes(combo[1]?.root ?? '')) ||
+    (combo[0].hasPrepProclitic && combo[0].root === 'س-ب-ب') ||
+    combo.some((c, i) => c.root === 'AFTER' && combo[i + 1]?.pos === 'P')
+  )
+    return true;
   if (n === 2) {
     const [a, b] = combo;
     // Verbal intransitive: V + N(Nom)
     if (a.pos === 'V' && b.pos === 'N' && canTakeCase(b, 'Nom')) return true;
+    // Ditransitive clitic / pro-drop transitive: V(enclitic) + N(Acc);
+    // person-marked verb carries its subject (كَتَبْتُ الدَّرْسَ).
+    if (a.pos === 'V' && (a.definite || a.person === 1 || a.person === 2) && b.pos === 'N' && canTakeCase(b, 'Acc')) return true;
+    // ما/لا nominal negation fragment: NEG + N
+    if (a.pos === 'NEG' && b.pos === 'N') return true;
     // Topic-Comment SV intransitive: N(Nom) + V
     if (a.pos === 'N' && canTakeCase(a, 'Nom') && !a.isConstructBare && b.pos === 'V') return true;
     // Demonstrative nominal: DEM + N(Nom) (e.g. هَذَا كِتَابٌ)
@@ -1004,7 +2578,11 @@ function isPlausibleSlotCombo(combo: BeamTokenCandidate[]): boolean {
     const [a, b, c] = combo;
     // Verbal VSO / VOS: V + N + N (one Nom, one Acc; or Maqsur whose Nom/Acc are identical)
     if (a.pos === 'V' && b.pos === 'N' && c.pos === 'N') {
-      if (b.isConstructBare && canTakeCase(c, 'Gen') && !c.isConstructBare && canTakeCase(b, 'Nom')) return true;
+      if (b.isConstructBare && canTakeCase(c, 'Gen') && !c.isConstructBare && (canTakeCase(b, 'Nom') || canTakeCase(b, 'Acc'))) return true;
+      // Double-Accusative (ظننتُ الطالبَ مجتهدًا): verifier's ditransitive gate decides.
+      if (canTakeCase(b, 'Acc') && canTakeCase(c, 'Acc') && !b.isConstructBare && !c.isConstructBare) return true;
+      if (b.hasPrepProclitic && canTakeCase(b, 'Gen') && canTakeCase(c, 'Gen')) return true;
+      if (b.case === c.case && (b.case === 'Acc' || b.case === 'Nom') && b.definite === c.definite && !b.isConstructBare && !c.isConstructBare) return true;
       if (b.isConstructBare || c.isConstructBare) return false;
       const bCanNom = canTakeCase(b, 'Nom');
       const bCanAcc = canTakeCase(b, 'Acc');
@@ -1024,6 +2602,14 @@ function isPlausibleSlotCombo(combo: BeamTokenCandidate[]): boolean {
     if (a.pos === 'N' && b.pos === 'P' && c.pos === 'N') {
       return canTakeCase(a, 'Nom') && !a.isConstructBare && canTakeCase(c, 'Gen') && !c.isConstructBare;
     }
+    // PP fragment with idafa: P + N(Gen construct) + N(Gen) (بعد استقالة الحريري)
+    if (a.pos === 'P' && b.pos === 'N' && c.pos === 'N') {
+      return canTakeCase(b, 'Gen') && canTakeCase(c, 'Gen');
+    }
+    // Question particle + verbal clause: هل + V + N(Nom)
+    if (a.pos === 'OP' && a.root === 'QUESTION' && b.pos === 'V' && c.pos === 'N') {
+      return canTakeCase(c, 'Nom');
+    }
     // Demonstrative nominal/PP clauses: DEM + DefN(Nom) + N(Nom) OR DEM + P + N(Gen)
     if (a.pos === 'OP' && a.operatorFamily === 'DEM') {
       if (b.pos === 'N' && b.definite && canTakeCase(b, 'Nom') && c.pos === 'N' && canTakeCase(c, 'Nom') && !c.isConstructBare) {
@@ -1042,16 +2628,52 @@ function isPlausibleSlotCombo(combo: BeamTokenCandidate[]): boolean {
         return canTakeCase(b, 'Acc') && canTakeCase(c, 'Nom') && !b.isConstructBare && !c.isConstructBare;
       }
     }
+    // Dateline: place N(Nom) + ordinal construct N(Nom) + month N(Gen)
+    if (
+      a.pos === 'N' && canTakeCase(a, 'Nom') &&
+      b.pos === 'N' && canTakeCase(b, 'Nom') && b.isConstructBare &&
+      c.pos === 'N' && canTakeCase(c, 'Gen')
+    ) {
+      return true;
+    }
     // 3-token Nominal with Iḍāfah or Naʿt subject: N + N + N(Nom)
     if (a.pos === 'N' && b.pos === 'N' && c.pos === 'N') {
       const idafahSubj = !a.definite && a.isConstructBare && canTakeCase(a, 'Nom') && canTakeCase(b, 'Gen') && canTakeCase(c, 'Nom');
       const natSubj = canTakeCase(a, 'Nom') && canTakeCase(b, 'Nom') && a.definite === b.definite && canTakeCase(c, 'Nom');
-      return idafahSubj || natSubj;
+      const idafahAdj = !a.definite && a.isConstructBare && canTakeCase(a, 'Nom') && canTakeCase(b, 'Gen') && canTakeCase(c, 'Gen');
+      return idafahSubj || natSubj || idafahAdj;
+    }
+    // Complex subject (idafa/na't/badal NP) + intransitive verb:
+    // أبو محمدٍ قالَ، محمدُ المصريُّ قالَ، بنتُ محمدٍ قالتْ
+    if (
+      a.pos === 'N' && canTakeCase(a, 'Nom') &&
+      b.pos === 'N' && (canTakeCase(b, 'Gen') || canTakeCase(b, 'Nom')) &&
+      c.pos === 'V'
+    ) {
+      return true;
     }
     // Topic-Comment SVO: N(Nom) + V + N(Acc)
     if (a.pos === 'N' && canTakeCase(a, 'Nom') && !a.isConstructBare && b.pos === 'V' && c.pos === 'N' && canTakeCase(c, 'Acc') && !c.isConstructBare) {
       return true;
     }
+    // V + object NP with na't (رأيتُ الطالبَ المجتهدَ) / subject NP na't
+    if (a.pos === 'V' && b.pos === 'N' && c.pos === 'N' && b.case === c.case && (b.case === 'Acc' || b.case === 'Nom') && b.definite === c.definite) return true;
+    // V + masdar construct object (أُحِبُّ قراءةَ الكتبِ)
+    if (a.pos === 'V' && b.pos === 'N' && b.isConstructBare && canTakeCase(b, 'Acc') && c.pos === 'N' && canTakeCase(c, 'Gen')) return true;
+    // V + proclitic PP + Gen na't (مررتُ بالطالبِ المجتهدِ)
+    if (a.pos === 'V' && b.pos === 'N' && b.hasPrepProclitic && canTakeCase(b, 'Gen') && c.pos === 'N' && canTakeCase(c, 'Gen')) return true;
+    // V + demonstrative object (قرأتُ هذا الكتابَ)
+    if (a.pos === 'V' && b.pos === 'OP' && b.operatorFamily === 'DEM' && c.pos === 'N' && canTakeCase(c, 'Acc')) return true;
+    // Demonstrative subject + indefinite predicate na't (هذا كتابٌ جديدٌ)
+    if (a.pos === 'OP' && a.operatorFamily === 'DEM' && b.pos === 'N' && canTakeCase(b, 'Nom') && !b.definite && c.pos === 'N' && canTakeCase(c, 'Nom') && !c.definite) return true;
+    // Idafa + Gen na't of mudaf ilayh (كتابُ الطالبةِ الجديدةِ)
+    if (a.pos === 'N' && a.isConstructBare && canTakeCase(a, 'Nom') && b.pos === 'N' && canTakeCase(b, 'Gen') && c.pos === 'N' && canTakeCase(c, 'Gen')) return true;
+    // Kana/inna + subject + verbal predicate (كَادَ الطالبُ ينجحُ، إنّ الطالبَ نجحَ)
+    if (a.pos === 'OP' && a.pattern === 'KANA_OP' && b.pos === 'N' && canTakeCase(b, 'Nom') && c.pos === 'V') return true;
+    if (a.pos === 'OP' && a.pattern === 'INNA_OP' && b.pos === 'N' && canTakeCase(b, 'Acc') && c.pos === 'V') return true;
+    // ما/لا nominal negation: NEG + N + N/PP-shape
+    if (a.pos === 'NEG' && b.pos === 'N' && c.pos === 'N') return true;
+    if (a.pos === 'NEG' && b.pos === 'N' && c.pos === 'P') return false;
     return false;
   }
 
@@ -1078,8 +2700,23 @@ function isPlausibleSlotCombo(combo: BeamTokenCandidate[]): boolean {
   const hasPrep = combo.some((c) => c.pos === 'P');
   const hasConstruct = combo.some((c) => Boolean(c.isConstructBare));
 
-  // Any Acc noun requires a Verb or Kāna/Inna licensor
-  if (!hasVerb && !hasInnaOrKana && combo.some((c) => c.pos === 'N' && c.case === 'Acc' && c.pattern !== 'MAQSUR')) {
+  // Any Acc noun requires a Verb or Kāna/Inna licensor, except a tanwīn
+  // Accusative role noun in a headline/list fragment after a Nom NP
+  // (السيد محمد وزيرا للصحة).
+  const headlineRoleAcc = combo.some(
+    (c, i) =>
+      c.pos === 'N' &&
+      c.case === 'Acc' &&
+      /ًا$/.test(c.surface) &&
+      combo.slice(0, i).some((p) => p.pos === 'N' && canTakeCase(p, 'Nom'))
+  );
+  if (
+    !hasVerb &&
+    !hasInnaOrKana &&
+    !combo.some((c) => c.pos === 'NEG') &&
+    !headlineRoleAcc &&
+    combo.some((c) => c.pos === 'N' && c.case === 'Acc' && c.pattern !== 'MAQSUR')
+  ) {
     return false;
   }
   // Any Gen noun requires a Preposition, Construct head, or attached preposition proclitic (بِـ/لِـ/كَـ)
@@ -1090,6 +2727,9 @@ function isPlausibleSlotCombo(combo: BeamTokenCandidate[]): boolean {
   if (
     (combo[0].pos === 'V' || (combo[0].pos === 'NEG' && combo[1]?.pos === 'V')) &&
     !hasPrep &&
+    // Person-marked / enclitic verb carries its subject: قرأتُ كتابَ
+    // الطالبِ الجديدَ has no Nom NP and is complete.
+    !combo.some((c) => c.pos === 'V' && (c.person === 1 || c.person === 2 || c.definite)) &&
     !combo.some((c) => (c.pos === 'N' && canTakeCase(c, 'Nom')) || (c.pos === 'OP' && c.operatorFamily === 'DEM'))
   ) {
     return false;
@@ -1110,6 +2750,8 @@ function isPlausibleSlotCombo(combo: BeamTokenCandidate[]): boolean {
  *      (never guesses!),
  *    - `HALT` when 0 readings survive.
  */
+export const beamLatencyStats = { cacheHits: 0, cacheMisses: 0 };
+
 export function disambiguateUnvoweledSentence(
   input: string,
   corpus: LexiconCorpus,
@@ -1118,7 +2760,7 @@ export function disambiguateUnvoweledSentence(
   const t0 = performance.now();
   const normalized = input.trim().replace(/\s+/g, ' ');
   const wasUnvoweledOrPartial = isUnvoweledOrPartiallyVoweled(normalized);
-  const rawTokens = normalized.split(/\s+/).filter(Boolean);
+  let rawTokens = normalized.split(/\s+/).map((t) => t.replace(/ـ/g, '')).filter((t) => /[\u0621-\u064A]/.test(t));
 
   if (rawTokens.length < 2) {
     return {
@@ -1141,27 +2783,88 @@ export function disambiguateUnvoweledSentence(
   // Ensure O(1) index is warm before timing beam search
   getOrBuildLexiconIndex(corpus);
 
+  // Orthographic splits in news text: standalone و/ف + noun (و الجهاد)
+  // and noun + standalone enclitic pronoun (اعمال ه) rejoin.
+  rawTokens = rawTokens.reduce<string[]>((acc, tok, idx, arr) => {
+    const bareTok = stripDiacritics(tok);
+    if ((bareTok === 'و' || bareTok === 'ف') && idx < arr.length - 1) {
+      acc.push(tok + arr[idx + 1]);
+      arr[idx + 1] = '';
+      return acc;
+    }
+    if (tok === '') return acc;
+    if (['ه','ها','هم','هن','نا','ي'].includes(bareTok) && acc.length > 0 && idx > 0) {
+      acc[acc.length - 1] += tok;
+      return acc;
+    }
+    acc.push(tok);
+    return acc;
+  }, []);
+
+  // Conjunction proclitic before a closed-class particle or سـ-future
+  // verb (ولم يصدر..., وسيفتتح الفرع): split و/ف off; the leading
+  // conjunction scopes over the clause in the phrase grammar.
+  rawTokens = rawTokens.flatMap((tok) => {
+    const bare = stripDiacritics(tok.replace(/[؟?!.,،؛:()«»"]/g, ''));
+    const m = bare.match(/^([وف])(لم|لن|لا|قد|سوف|كان|كانت|اصبح|اصبحت|صار|صارت|ليس|ليست|هو|هي|هم|هن|نحن|انا)$/);
+    if (m) return [m[1], m[2]];
+    if (/^[وف]س[يتنأ]/.test(bare) && bare.length >= 6) {
+      const rest = bare.slice(1);
+      if (generateTokenVocalizations(rest, corpus, ontology).some((c) => c.pos === 'V')) {
+        return [bare[0], rest];
+      }
+    }
+    return [tok];
+  });
+
+  // Attached conjunction proclitic (واو/فاء العطف): "كتب الطالب الدرس وقرأ الكتاب"
+  // Split وقرأ -> و + قرأ when the remainder is an attested verb and the whole
+  // token is not itself a verb whose root begins with و/ف (وصل، وجد، فتح).
+  rawTokens = rawTokens.flatMap((tok, idx) => {
+    const bare = normalizeSkeleton(tok.replace(/[؟?!.,،؛:()«»"]/g, ''));
+    if (idx < 2 || bare.length < 4 || !/^[وف]/.test(bare)) return [tok];
+    // Preserve original orthography (hamza seats) in the remainder: قرأ, not قرا.
+    const remainder = stripDiacritics(tok.replace(/[؟?!.,،؛:()«»"]/g, '')).slice(1);
+    const remainderIsVerb = generateTokenVocalizations(remainder, corpus, ontology).some(
+      (c) => c.pos === 'V'
+    );
+    if (!remainderIsVerb) return [tok];
+    const wholeCands = generateTokenVocalizations(bare, corpus, ontology);
+    const wholeIsInitialRootVerb = wholeCands.some(
+      (c) => c.pos === 'V' && c.root?.startsWith(`${bare[0]}-`)
+    );
+    // A cheap whole-token nominal (nisba وزاريّ, common/proper noun) is
+    // one word, not و + verb. Derived-pattern homographs (وشربٌ) do not
+    // block the conjunction split.
+    const wholeIsCheapNominal = wholeCands.some(
+      (c) =>
+        c.pos === 'N' &&
+        c.morphCost <= 0.05 &&
+        (c.pattern === 'NISBA' ||
+          c.pattern === 'COMMON_NOUN' ||
+          c.pattern === 'LOCATION_NOUN' ||
+          c.pattern === 'PROPER_NOUN' ||
+          c.pattern === 'DIPTOTE' ||
+          c.pattern === 'فَاعِل' ||
+          c.pattern === 'فَعِيل')
+    );
+    return wholeIsInitialRootVerb || wholeIsCheapNominal ? [tok] : [bare[0], remainder];
+  });
+
   // Coordinated Clause Disambiguation (ثُمَّ / وَ) with optional shared pro-drop subject
   const conjIdx = rawTokens.findIndex((tok, idx) => {
     if (idx < 2 || idx >= rawTokens.length - 1) return false;
     const sk = normalizeSkeleton(tok.replace(/[؟?!.,،؛:()«»"]/g, ''));
-    return sk === 'ثم' || sk === 'و';
+    return sk === 'ثم' || sk === 'و' || sk === 'ف';
   });
   if (conjIdx !== -1) {
     const conjSk = normalizeSkeleton(rawTokens[conjIdx].replace(/[؟?!.,،؛:()«»"]/g, ''));
-    const conjSurface = conjSk === 'ثم' ? 'ثُمَّ' : 'وَ';
+    const conjSurface = conjSk === 'ثم' ? 'ثُمَّ' : conjSk === 'ف' ? 'فَ' : 'وَ';
     const leftStr = rawTokens.slice(0, conjIdx).join(' ');
     const rightRaw = rawTokens.slice(conjIdx + 1);
     const leftRes = disambiguateUnvoweledSentence(leftStr, corpus, ontology);
 
-    if (leftRes.status !== 'DISAMBIGUATED' || !leftRes.restoredVocalization || !leftRes.winnerVerification?.winner) {
-      return {
-        ...leftRes,
-        originalInput: normalized,
-        wasUnvoweledOrPartial,
-        latencyMs: Number(Math.max(0.01, performance.now() - t0).toFixed(2)),
-      };
-    }
+    if (leftRes.status === 'DISAMBIGUATED' && leftRes.restoredVocalization && leftRes.winnerVerification?.winner) {
 
     const leftSubj = leftRes.winnerVerification.winner.subject;
 
@@ -1220,6 +2923,8 @@ export function disambiguateUnvoweledSentence(
           prunedAmbiguityCount: leftRes.prunedAmbiguityCount + verbCands.length,
           latencyMs,
           haltReason: `Coordinated clause HALT: verb "${rightRaw[0]}" failed subject-agreement verification with "${leftSubj.surface}".`,
+          growthVocalization: `${leftRes.restoredVocalization} ${conjSurface} ${[...rightCands].sort((x, y) => x.morphCost - y.morphCost)[0]?.surface ?? rightRaw[0]}`,
+          growthUnresolved: [rightRaw[0]],
         };
       }
 
@@ -1344,12 +3049,9 @@ export function disambiguateUnvoweledSentence(
     const pdFallback = tryProDropRight();
     if (pdFallback) return pdFallback;
 
-    return {
-      ...rightRes,
-      originalInput: normalized,
-      wasUnvoweledOrPartial,
-      latencyMs: Number(Math.max(0.01, performance.now() - t0).toFixed(2)),
-    };
+    // Right clause did not resolve standalone or pro-drop: fall through
+    // to the full beam instead of returning a truncated right reading.
+    }
   }
 
   const perTokenCandidates = rawTokens.map((tok) =>
@@ -1357,6 +3059,34 @@ export function disambiguateUnvoweledSentence(
   );
   const tokenCandidateCounts = perTokenCandidates.map((c) => c.length);
   const totalLatticeSize = tokenCandidateCounts.reduce((acc, c) => acc * Math.max(c, 1), 1);
+
+  const growth = (): { growthVocalization: string; growthUnresolved: string[] } => {
+    const idx = getOrBuildLexiconIndex(corpus);
+    const unresolved: string[] = [];
+    // Case/role propagation (2026-12-30): HALT-growth surfaces carry
+    // the context-propagated case (prep Gen, idafa Gen, na't agree,
+    // VSO Nom/Acc, kana/inna) instead of cheapest-per-token case.
+    // Growth stays unverified material; verdicts unchanged.
+    let ctxLeads: ReturnType<typeof rerankCandidatesByContext> = [];
+    try { ctxLeads = rerankCandidatesByContext(rawTokens, corpus); } catch { ctxLeads = []; }
+    const parts = rawTokens.map((tok, i) => {
+      const cands = perTokenCandidates[i];
+      if (!cands || cands.length === 0) { unresolved.push(tok); return tok; }
+      const lead = ctxLeads[i]?.candidates[0];
+      const score = (c: BeamTokenCandidate) => {
+        let v = c.morphCost;
+        if (isSurfaceVocalizedAttested(c.surface, idx, true)) v -= 1;
+        if (lead) {
+          if (lead.case !== 'None' && c.case === lead.case) v -= 2;
+          if (c.pos === lead.pos) v -= 0.5;
+          if (lead.root && lead.root !== 'NON-DERIVED' && c.root === lead.root) v -= 0.5;
+        }
+        return v;
+      };
+      return [...cands].sort((a, b) => score(a) - score(b))[0].surface;
+    });
+    return { growthVocalization: parts.join(' '), growthUnresolved: unresolved };
+  };
 
   const missingIdx = perTokenCandidates.findIndex((c) => c.length === 0);
   if (missingIdx !== -1) {
@@ -1373,205 +3103,473 @@ export function disambiguateUnvoweledSentence(
       evaluatedReadings: 0,
       prunedAmbiguityCount: totalLatticeSize,
       latencyMs: Number(Math.max(0.01, performance.now() - t0).toFixed(2)),
+      ...growth(),
       haltReason: `Unvoweled OOV halt: token "${rawTokens[missingIdx]}" matched 0 consonant-skeleton candidates in the indexed lexicon.`,
     };
   }
 
   // Build slot-compatible candidate combinations using chart-cell beam pruning per
   // (depth, agreementSignature) so 5-7 word OOD sentences never blow up exponentially!
-  const MAX_COLLECT_COMBOS = 192;
-  const CELL_BEAM_K = 6;
-  const totalLen = perTokenCandidates.length;
-
-  interface PrefixBeamState {
-    combo: BeamTokenCandidate[];
-    lowerMorph: number;
-    hasVerb: boolean;
-    hasNom: boolean;
-    hasPrep: boolean;
-    hasRel: boolean;
-  }
-
-  let frontier: PrefixBeamState[] = [
-    { combo: [], lowerMorph: 0, hasVerb: false, hasNom: false, hasPrep: false, hasRel: false },
-  ];
-
-  for (let depth = 0; depth < totalLen; depth++) {
-    const nextByCell = new Map<string, PrefixBeamState[]>();
-    const tokenCands = perTokenCandidates[depth];
-    for (const state of frontier) {
-      for (const cand of tokenCands) {
-        const nextCombo = [...state.combo, cand];
-        if (!isPlausiblePrefix(nextCombo, totalLen)) continue;
-        const effC = cand.isConstructBare ? Math.max(0, cand.morphCost - 0.05) : cand.morphCost;
-        const nextState: PrefixBeamState = {
-          combo: nextCombo,
-          lowerMorph: Number((state.lowerMorph + effC).toFixed(4)),
-          hasVerb: state.hasVerb || cand.pos === 'V',
-          hasNom: state.hasNom || (cand.pos === 'N' && canTakeCase(cand, 'Nom')),
-          hasPrep: state.hasPrep || cand.pos === 'P',
-          hasRel: state.hasRel || (cand.pos === 'OP' && cand.operatorFamily === 'REL'),
-        };
-        const cellKey = `${cand.pos}|${cand.case}|${cand.gender}|${cand.number}|${cand.definite ? 1 : 0}|${cand.isConstructBare ? 1 : 0}|${nextState.hasVerb ? 1 : 0}|${nextState.hasNom ? 1 : 0}|${nextState.hasPrep ? 1 : 0}|${nextState.hasRel ? 1 : 0}`;
-        const cellList = nextByCell.get(cellKey);
-        if (cellList) {
-          cellList.push(nextState);
-        } else {
-          nextByCell.set(cellKey, [nextState]);
-        }
-      }
-    }
-
-    const prunedNext: PrefixBeamState[] = [];
-    for (const cellList of nextByCell.values()) {
-      cellList.sort((a, b) => a.lowerMorph - b.lowerMorph);
-      for (let k = 0; k < Math.min(cellList.length, CELL_BEAM_K); k++) {
-        prunedNext.push(cellList[k]);
-      }
-    }
-    prunedNext.sort((a, b) => a.lowerMorph - b.lowerMorph);
-    frontier = prunedNext.slice(0, MAX_COLLECT_COMBOS);
-
-    // Early fail-fast on impossible span: 0 surviving prefix states -> HALT rapidly!
-    if (frontier.length === 0) break;
-  }
-
-  const candidateCombos: Array<{ combo: BeamTokenCandidate[]; lowerMorph: number }> = frontier
-    .filter((s) => isPlausibleSlotCombo(s.combo))
-    .map((s) => ({ combo: s.combo, lowerMorph: s.lowerMorph }));
-
-  // Score plausible vocalized sentences through the Tropical Semiring Verifier
-  // with exact Branch-and-Bound pruning (every verified sentence has minCost >= 1).
-  const survivors: TiedReading[] = [];
-  const seenSent = new Set<string>();
+  // Adaptive widening: a first pass at the usual beam width; only if it
+  // HALTs (no survivor) retry once with a much wider beam before
+  // declaring HALT. Morph-cost ordering is a weak proxy at intermediate
+  // depths — clitic-bearing correct prefixes (وأكد حرص بلاده على نقل
+  // خبراتها...) rank below thousands of cheaper homograph permutations —
+  // so a narrow-beam HALT is not evidence of ungrammaticality. Sentences
+  // that disambiguate/tie in pass 1 are unaffected; the verifier, not
+  // the beam width, still decides acceptance in both passes.
+  let survivors: TiedReading[] = [];
   let evaluatedReadings = 0;
+  // Verify-HALT signature cache (latency round 2026-12-30). HALT
+  // sentences exhaust both beam passes evaluating up to ~16k combos;
+  // most combos differ only in stem-vowel quality (الْحَكُومَة vs
+  // الْحُكُومَة) while every field the phrase grammar/verifier reads
+  // is identical. Cache HALT outcomes by per-token signature: bare
+  // form + diacritic shape (vowel positions, shadda/sukun/tanwin kept,
+  // vowel quality folded) + every unzip candidate field except gloss
+  // and phonologyTrace (neither is read by phraseParser/verifier).
+  // VERIFIED/tie outcomes are never cached: survivors always run the
+  // full verifier for exact winner objects. Equivalence is guarded by
+  // the pre-registered per-sentence baseline comparison + full suite.
+  const verifyHaltCache = new Map<string, { haltCategory?: HaltCategory; evaluatedPositive: boolean }>();
+  const tokenSigMemo = new Map<string, number>();
+  const tokenSigIds = new Map<string, number>();
+  const tokenSig = (surface: string): number => {
+    const hit = tokenSigMemo.get(surface);
+    if (hit !== undefined) return hit;
+    const tok = unzipWord(surface, corpus);
+    const bare = surface.replace(/[\u064B-\u0652\u0670]/g, '');
+    const diacShape = surface
+      .replace(/[^\u064B-\u0652\u0670]/g, '')
+      .replace(/[\u064E\u064F\u0650]/g, 'v');
+    const candSig = tok.candidates
+      .map((c) =>
+        [
+          c.root, c.pattern, c.pos, c.gender, c.case, c.case_type,
+          c.definite ? 1 : 0, c.role, c.number ?? '', c.hasTanwin ? 1 : 0,
+          c.verbForm ?? '', c.mood ?? '', c.operatorFamily ?? '',
+          c.isBrokenPlural ? 1 : 0,
+          c.isHuman === undefined ? '' : c.isHuman ? 1 : 0,
+          c.clitics ? JSON.stringify(c.clitics) : '',
+        ].join(',')
+      )
+      .join(';');
+    const sig = `${bare}#${diacShape}#${tok.strippedDefinite ? 1 : 0}${tok.isMaqsurSurface ? 1 : 0}#${candSig}`;
+    let id = tokenSigIds.get(sig);
+    if (id === undefined) { id = tokenSigIds.size; tokenSigIds.set(sig, id); }
+    tokenSigMemo.set(surface, id);
+    return id;
+  };
   let sawUngrammaticalHypothesis = false;
-  let bestTotalCost = Infinity;
-  const MAX_EVALUATIONS = 24;
+  let candidateCombos: Array<{ combo: BeamTokenCandidate[]; lowerMorph: number }> = [];
+  // Prose-length breadth (2026-12-30): at >=9 tokens the pass-1
+  // frontier prunes correct prefixes before the verifier sees them;
+  // widen pass 1 only there (short band unchanged). Pass 2 HALT
+  // widening unchanged. Verifier still decides acceptance.
+  const proseLen = perTokenCandidates.length >= 9;
+  for (const pass of [
+    proseLen ? { cellK: 24, maxCombos: 3072 } : { cellK: 16, maxCombos: 2048 },
+    { cellK: 128, maxCombos: 16384 },
+  ]) {
+    const MAX_COLLECT_COMBOS = pass.maxCombos;
+    const CELL_BEAM_K = pass.cellK;
+    const totalLen = perTokenCandidates.length;
 
-  for (const { combo, lowerMorph } of candidateCombos) {
-    if (evaluatedReadings >= MAX_EVALUATIONS) break;
-    // Exact Tropical lower bound: since every verified parse has ver.minCost >= 1,
-    // once 1 + lowerMorph exceeds bestTotalCost, no remaining combo can tie or beat bestTotalCost.
-    if (bestTotalCost < Infinity && 1 + lowerMorph > bestTotalCost + 0.001) {
-      break;
+    interface PrefixBeamState {
+      combo: BeamTokenCandidate[];
+      lowerMorph: number;
+      hasVerb: boolean;
+      hasNom: boolean;
+      hasPrep: boolean;
+      hasRel: boolean;
+      // Incremental shape/pattern sequences (latency round 2026-12-30):
+      // identical strings to the previous per-expansion map/join.
+      shapeSeq: string;
+      patternSeq: string;
     }
 
-    const vocalizedSentence = combo.map((c) => c.surface).join(' ');
-    if (seenSent.has(vocalizedSentence)) continue;
-    seenSent.add(vocalizedSentence);
-    evaluatedReadings++;
+    let frontier: PrefixBeamState[] = [
+      { combo: [], lowerMorph: 0, hasVerb: false, hasNom: false, hasPrep: false, hasRel: false, shapeSeq: '', patternSeq: '' },
+    ];
 
-    const ver = verifySentence(vocalizedSentence, corpus);
-    if (ver.status === 'HALT' && (ver.haltCategory === 'UNGRAMMATICAL' || ver.evaluatedCount > 0)) {
-      sawUngrammaticalHypothesis = true;
-    }
-    if (ver.status === 'VERIFIED' && ver.winner) {
-      // Guard against unvoweled VOS animacy-inversion hallucinations (e.g. كتبت الطالب الدرس ->
-      // كَتَبَتْ الطَّالِبَ الدُّرُسُ "the lessons wrote the student") where an inanimate broken plural
-      // is fabricated as a feminine-agreeing VOS agent over a human patient to rescue a gender mismatch.
-      if (
-        wasUnvoweledOrPartial &&
-        (ver.winner.order === 'VOS' || ver.winner.order === 'NEG_VOS') &&
-        ver.winner.subject.isBrokenPlural &&
-        ver.winner.subject.isHuman === false
-      ) {
-        const objIsHuman =
-          ver.winner.object.isHuman === true ||
-          ver.winner.object.role === 'agent' ||
-          getSubsumptionChain(ver.winner.object.surface, ontology).includes('إِنْسَان');
-        if (objIsHuman) {
-          continue;
+    for (let depth = 0; depth < totalLen; depth++) {
+      const nextByCell = new Map<string, PrefixBeamState[]>();
+      const tokenCands = perTokenCandidates[depth];
+      for (const state of frontier) {
+        for (const cand of tokenCands) {
+          const nextCombo = [...state.combo, cand];
+          if (!isPlausiblePrefix(nextCombo, totalLen)) continue;
+          const effC = cand.isConstructBare ? Math.max(0, cand.morphCost - 0.05) : cand.morphCost;
+          const caseCode =
+            cand.case === 'Nom' ? 'U' : cand.case === 'Acc' ? 'A' : cand.case === 'Gen' ? 'I' : '-';
+          const shapeCode = `${cand.pos}${caseCode}${cand.isConstructBare ? 'C' : ''}`;
+          const nextState: PrefixBeamState = {
+            combo: nextCombo,
+            lowerMorph: Number((state.lowerMorph + effC).toFixed(4)),
+            hasVerb: state.hasVerb || cand.pos === 'V',
+            hasNom: state.hasNom || (cand.pos === 'N' && canTakeCase(cand, 'Nom')),
+            hasPrep: state.hasPrep || cand.pos === 'P',
+            hasRel: state.hasRel || (cand.pos === 'OP' && cand.operatorFamily === 'REL'),
+            shapeSeq: state.shapeSeq ? `${state.shapeSeq},${shapeCode}` : shapeCode,
+            patternSeq: state.patternSeq ? `${state.patternSeq}|${cand.pattern}` : cand.pattern,
+          };
+          // Cell signature includes the previous token's case/construct state
+          // and the case sequence so far: idafa heads (construct + Gen) must
+          // not be crowded out of their cell by cheaper non-construct
+          // homographs with the same final-token signature.
+          const prevCand = state.combo[state.combo.length - 1];
+          // Shape signature: POS sequence + case sequence with Nom/None
+          // distinguished (case[0] collides: both 'N', merging verb-initial
+          // and nominative-initial prefixes into one crowded cell).
+          const cellKey = `${cand.pos}|${cand.case}|${cand.gender}|${cand.number}|${cand.definite ? 1 : 0}|${cand.isConstructBare ? 1 : 0}|${nextState.hasVerb ? 1 : 0}|${nextState.hasNom ? 1 : 0}|${nextState.hasPrep ? 1 : 0}|${nextState.hasRel ? 1 : 0}|${prevCand ? `${prevCand.pos}${prevCand.case}${prevCand.isConstructBare ? 'C' : ''}` : ''}|${nextState.shapeSeq}`;
+          const cellList = nextByCell.get(cellKey);
+          if (cellList) {
+            cellList.push(nextState);
+          } else {
+            nextByCell.set(cellKey, [nextState]);
+          }
         }
       }
 
-      const morphSum = combo.reduce((sum, c) => sum + c.morphCost, 0);
-      // Allow bare-construct Iḍāfah with an attested nominal head (`عِلْمُ الطَّالِبِ`)
-      // to tie cleanly with active VSO (`عَلِمَ الطَّالِبُ`), while unattested construct
-      // fragments (`سَقَطُ الْكِتَابِ`, `فَتْحُ الْبَابِ`) retain their +0.05 construct cost
-      // so complete verbal/passive clauses (`سَقَطَ الْكِتَابُ`, `فُتِحَ الْبَابُ`) win cleanly.
-      const headIsAttestedConstruct =
-        ver.winner.order === 'PHRASE_IDAFAH' &&
-        combo[0]?.isConstructBare &&
-        (isSurfaceVocalizedAttested(combo[0].surface, getOrBuildLexiconIndex(corpus)) ||
-          getSubsumptionChain(combo[0].surface, ontology).some((s) => /[\u064E-\u0650\u0652]/.test(s)));
-      const effectiveMorph = headIsAttestedConstruct
-        ? combo.reduce((sum, c) => sum + (c.isConstructBare ? c.morphCost - 0.05 : c.morphCost), 0)
-        : morphSum;
+      // Diversity-preserving retention. Pure cheapest-first pruning lets
+      // stem-vowel permutations of a few dead-end shapes crowd out the
+      // correct prefix: enclitic/proclitic-bearing readings (بلاده،
+      // خبراتها) carry unavoidable clitic cost, so at intermediate depths
+      // they rank below hundreds of cheaper homograph permutations with
+      // the same grammatical signature. Stratify within each cell by
+      // pattern sequence, and across cells by rank, round-robin, so every
+      // distinct grammatical/morphological shape keeps representation.
+      const retainedCells: PrefixBeamState[][] = [];
+      for (const cellList of nextByCell.values()) {
+        cellList.sort((a, b) => a.lowerMorph - b.lowerMorph);
+        const byPatternSeq = new Map<string, PrefixBeamState[]>();
+        for (const s of cellList) {
+          const pKey = s.patternSeq;
+          const group = byPatternSeq.get(pKey);
+          if (group) group.push(s);
+          else byPatternSeq.set(pKey, [s]);
+        }
+        const groups = [...byPatternSeq.values()];
+        const retained: PrefixBeamState[] = [];
+        for (let rank = 0; retained.length < Math.min(cellList.length, CELL_BEAM_K); rank++) {
+          let progressed = false;
+          for (const group of groups) {
+            if (rank < group.length && retained.length < CELL_BEAM_K) {
+              retained.push(group[rank]);
+              progressed = true;
+            }
+          }
+          if (!progressed) break;
+        }
+        retainedCells.push(retained);
+      }
+      // Order cells by their cheapest retained prefix: round-robin by
+      // rank over insertion order let late-inserted cells (the correct
+      // shape, e.g. headline NP+na't+PP) fall past the combo cap
+      // unevaluated even when their morph cost was low.
+      retainedCells.sort((a, b) => (a[0]?.lowerMorph ?? Infinity) - (b[0]?.lowerMorph ?? Infinity));
+      frontier = [];
+      for (let rank = 0; frontier.length < MAX_COLLECT_COMBOS; rank++) {
+        let progressed = false;
+        for (const cell of retainedCells) {
+          if (rank < cell.length && frontier.length < MAX_COLLECT_COMBOS) {
+            frontier.push(cell[rank]);
+            progressed = true;
+          }
+        }
+        if (!progressed) break;
+      }
 
-      // Algebraic agency & passive-voice disambiguation (نائب الفاعل vs فاعل غير عاقل):
-      // 1) In 2-token active transitive V + N(Nom) (e.g. كتب الدرس / فتح الباب), an inanimate
-      //    subject with a non-anticausative, non-intransitive verb incurs an inanimate-agent
-      //    penalty (+0.8), allowing the passive reading (كُتِبَ الدَّرْسُ / فُتِحَ الْبَابُ) to win cleanly
-      //    while keeping human subjects (كَتَبَ الطَّالِبُ) and anticausative/intransitive verbs
-      //    (اِنْكَسَرَ الزُّجَاجُ / سَقَطَ الْكِتَابُ / وَصَلَ الْقِطَارُ) active.
-      // 2) In active transitive VSO (e.g. رسم الفنان لوحة / طبخ الطباخ الطعام), prefer a [+human]
-      //    agent reading (فَعَّال: الْفَنَّانُ / الطَّبَّاخُ) over an unattested inanimate homograph
-      //    (فَعَال: الْفَنَانُ / الطَّبَاخُ) via a subtle +0.1 inanimate-agent cost.
-      let agencyCost = 0;
-      const INTRANSITIVE_NONHUMAN_ROOTS = new Set([
-        'س-ق-ط', 'و-ص-ل', 'ذ-ه-ب', 'ج-ل-س', 'ن-و-م', 'ن-ج-ح', 'د-خ-ل', 'خ-ر-ج',
-        'ط-ل-ع', 'ن-ز-ل', 'م-و-ت', 'ج-ر-ي', 'و-ق-ف', 'غ-ر-ق', 'ح-د-ث', 'ظ-ه-ر',
-        'ب-د-أ', 'ز-ي-د', 'ن-ق-ص', 'ط-ي-ر', 'ك-ب-ر', 'ص-غ-ر', 'ب-ق-ي', 'م-ض-ي',
-        'ع-و-د', 'ر-ج-ع', 'ق-و-م', 'س-ي-ر', 'و-ق-ع', 'ش-ر-ق', 'غ-ر-ب', 'ذ-و-ب',
-        'ج-م-د', 'م-ط-ر', 'ف-و-ز', 'ر-س-ب', 'ن-م-و', 'ع-ل-و', 'س-م-و', 'ض-ي-ع',
-      ]);
-      const ANTICAUSATIVE_FORMS = new Set(['V', 'VII', 'VIII', 'IX']);
-      const verbIdx = combo[0]?.pos === 'NEG' ? 1 : 0;
-      const verbCand = combo[verbIdx];
-      if (wasUnvoweledOrPartial && verbCand?.pos === 'V' && !verbCand.isPassive) {
-        const subj = ver.winner.subject;
-        const subjChain = getSubsumptionChain(subj.surface, ontology);
-        const subjIsHuman =
-          subj.isHuman === true ||
-          subj.role === 'proper_noun' ||
-          subj.role === 'doer' ||
-          subj.role === 'implicit_subject' ||
-          subj.pattern === 'فَاعِل' ||
-          subj.pattern === 'فَعَّال' ||
-          subjChain.includes('إِنْسَان');
+      // Early fail-fast on impossible span: 0 surviving prefix states -> HALT rapidly!
+      if (frontier.length === 0) break;
+    }
 
+    {
+      const plausible = frontier
+        .filter((s) => isPlausibleSlotCombo(s.combo))
+        .map((s) => ({ combo: s.combo, lowerMorph: s.lowerMorph, shapeSeq: s.shapeSeq }))
+        .sort((a, b) => a.lowerMorph - b.lowerMorph);
+      // Stratify evaluation by grammatical shape: cheapest-first alone
+      // lets stem permutations of one shape exhaust the evaluation cap
+      // before a distinct shape (fronted adjunct, kana continuity) is
+      // ever verified. Round-robin by rank within shape groups.
+      const byShape = new Map<string, typeof plausible>();
+      for (const c of plausible) {
+        const g = byShape.get(c.shapeSeq);
+        if (g) g.push(c); else byShape.set(c.shapeSeq, [c]);
+      }
+      const groups = [...byShape.values()];
+      candidateCombos = [];
+      for (let rank = 0; candidateCombos.length < plausible.length; rank++) {
+        let progressed = false;
+        for (const g of groups) {
+          if (rank < g.length) { candidateCombos.push(g[rank]); progressed = true; }
+        }
+        if (!progressed) break;
+      }
+    }
+
+    // Score plausible vocalized sentences through the Tropical Semiring Verifier
+    // with exact Branch-and-Bound pruning (every verified sentence has minCost >= 1).
+    survivors = [];
+    const seenSent = new Set<string>();
+    let passEvaluated = 0;
+  
+    let bestTotalCost = Infinity;
+    const MAX_EVALUATIONS = 64;
+
+    for (const { combo, lowerMorph } of candidateCombos) {
+      // The evaluation cap bounds work once a survivor exists (branch-and-bound
+      // then applies). With no survivor yet, keep searching the bounded combo
+      // frontier: correct readings with higher morph cost (e.g. idafa inside a
+      // PP: في مدرسة المدينة) otherwise halt despite verifying when vocalized.
+      if (passEvaluated >= MAX_EVALUATIONS && survivors.length > 0) break;
+      // Exact Tropical lower bound: since every verified parse has ver.minCost >= 1,
+      // once 1 + lowerMorph exceeds bestTotalCost, no remaining combo can tie or beat bestTotalCost.
+      if (bestTotalCost < Infinity && 1 + lowerMorph > bestTotalCost + 0.001) {
+        continue;
+      }
+
+      // Sig cache pays on HALT exhaustion at every length. Only HALT
+      // outcomes are cached; survivors always run the full verifier,
+      // so verdicts are identical. A combo whose signature already
+      // HALTed is skipped before counting/joining (2026-12-30 GATE3
+      // latency: duplicate-sig combos were the HALT-path overhead).
+      const sigKey = combo.map((c) => tokenSig(c.surface)).join(',');
+      const cachedHalt = verifyHaltCache.get(sigKey);
+      if (cachedHalt) {
+        beamLatencyStats.cacheHits++;
+        if (cachedHalt.haltCategory === 'UNGRAMMATICAL' || cachedHalt.evaluatedPositive) {
+          sawUngrammaticalHypothesis = true;
+        }
+        continue;
+      }
+      beamLatencyStats.cacheMisses++;
+      const vocalizedSentence = combo.map((c) => c.surface).join(' ');
+      if (seenSent.has(vocalizedSentence)) continue;
+      seenSent.add(vocalizedSentence);
+      passEvaluated++; evaluatedReadings++;
+      let ver: VerificationResult;
+      {
+        ver = verifySentence(vocalizedSentence, corpus);
+        if (sigKey && ver.status === 'HALT' && !ver.ambiguityTie) {
+          verifyHaltCache.set(sigKey, {
+            haltCategory: ver.haltCategory,
+            evaluatedPositive: ver.evaluatedCount > 0,
+          });
+        }
+      }
+      if (ver.status === 'HALT' && (ver.haltCategory === 'UNGRAMMATICAL' || ver.evaluatedCount > 0)) {
+        sawUngrammaticalHypothesis = true;
+      }
+      if (ver.status === 'VERIFIED' && ver.winner) {
+        // Guard against unvoweled VOS animacy-inversion hallucinations (e.g. كتبت الطالب الدرس ->
+        // كَتَبَتْ الطَّالِبَ الدُّرُسُ "the lessons wrote the student") where an inanimate broken plural
+        // is fabricated as a feminine-agreeing VOS agent over a human patient to rescue a gender mismatch.
         if (
-          ver.winner.order === 'VERBAL_INTRANS' &&
-          combo.length - verbIdx === 2 &&
-          !subjIsHuman &&
-          !ANTICAUSATIVE_FORMS.has(verbCand.verbForm ?? 'I') &&
-          !INTRANSITIVE_NONHUMAN_ROOTS.has(verbCand.root)
+          wasUnvoweledOrPartial &&
+          (ver.winner.order === 'VOS' || ver.winner.order === 'NEG_VOS') &&
+          ver.winner.subject.isBrokenPlural &&
+          ver.winner.subject.isHuman === false
         ) {
-          agencyCost += 0.8;
-        } else if (
-          (ver.winner.order === 'VSO' || ver.winner.order === 'NEG_VSO') &&
-          !subjIsHuman &&
-          subj.pattern === 'فَعَال'
-        ) {
-          agencyCost += 0.1;
+          const objIsHuman =
+            ver.winner.object.isHuman === true ||
+            ver.winner.object.role === 'agent' ||
+            getSubsumptionChain(ver.winner.object.surface, ontology).includes('إِنْسَان');
+          if (objIsHuman) {
+            continue;
+          }
         }
-      }
 
-      const totalCost = Number((ver.minCost + effectiveMorph + agencyCost).toFixed(3));
-      if (totalCost < bestTotalCost) {
-        bestTotalCost = totalCost;
-      }
-      survivors.push({
-        vocalizedSentence,
-        totalCost,
-        verification: ver,
-      });
-    } else if (ver.ambiguityTie && ver.tiedReadings && ver.tiedReadings.length >= 2) {
-      const morphSum = combo.reduce((sum, c) => sum + c.morphCost, 0);
-      const totalCost = Number((ver.minCost + morphSum).toFixed(3));
-      if (totalCost < bestTotalCost) {
-        bestTotalCost = totalCost;
-      }
-      for (const tie of ver.tiedReadings) {
+        const morphSum = combo.reduce((sum, c) => sum + c.morphCost, 0);
+        // Allow bare-construct Iḍāfah with an attested nominal head (`عِلْمُ الطَّالِبِ`)
+        // to tie cleanly with active VSO (`عَلِمَ الطَّالِبُ`), while unattested construct
+        // fragments (`سَقَطُ الْكِتَابِ`, `فَتْحُ الْبَابِ`) retain their +0.05 construct cost
+        // so complete verbal/passive clauses (`سَقَطَ الْكِتَابُ`, `فُتِحَ الْبَابُ`) win cleanly.
+        const headIsAttestedConstruct =
+          ver.winner.order === 'PHRASE_IDAFAH' &&
+          combo[0]?.isConstructBare &&
+          (isSurfaceVocalizedAttested(combo[0].surface, getOrBuildLexiconIndex(corpus)) ||
+            getSubsumptionChain(combo[0].surface, ontology).some((s) => /[\u064E-\u0650\u0652]/.test(s)));
+        const effectiveMorph = headIsAttestedConstruct
+          ? combo.reduce((sum, c) => sum + (c.isConstructBare ? c.morphCost - 0.05 : c.morphCost), 0)
+          : morphSum;
+
+        // Algebraic agency & passive-voice disambiguation (نائب الفاعل vs فاعل غير عاقل):
+        // 1) In 2-token active transitive V + N(Nom) (e.g. كتب الدرس / فتح الباب), an inanimate
+        //    subject with a non-anticausative, non-intransitive verb incurs an inanimate-agent
+        //    penalty (+0.8), allowing the passive reading (كُتِبَ الدَّرْسُ / فُتِحَ الْبَابُ) to win cleanly
+        //    while keeping human subjects (كَتَبَ الطَّالِبُ) and anticausative/intransitive verbs
+        //    (اِنْكَسَرَ الزُّجَاجُ / سَقَطَ الْكِتَابُ / وَصَلَ الْقِطَارُ) active.
+        // 2) In active transitive VSO (e.g. رسم الفنان لوحة / طبخ الطباخ الطعام), prefer a [+human]
+        //    agent reading (فَعَّال: الْفَنَّانُ / الطَّبَّاخُ) over an unattested inanimate homograph
+        //    (فَعَال: الْفَنَانُ / الطَّبَاخُ) via a subtle +0.1 inanimate-agent cost.
+        let agencyCost = 0;
+        const INTRANSITIVE_NONHUMAN_ROOTS = new Set([
+          'س-ق-ط', 'و-ص-ل', 'ذ-ه-ب', 'ج-ل-س', 'ن-و-م', 'ن-ج-ح', 'د-خ-ل', 'خ-ر-ج',
+          'ط-ل-ع', 'ن-ز-ل', 'م-و-ت', 'ج-ر-ي', 'و-ق-ف', 'غ-ر-ق', 'ح-د-ث', 'ظ-ه-ر',
+          'ب-د-أ', 'ز-ي-د', 'ن-ق-ص', 'ط-ي-ر', 'ك-ب-ر', 'ص-غ-ر', 'ب-ق-ي', 'م-ض-ي',
+          'ع-و-د', 'ر-ج-ع', 'ق-و-م', 'س-ي-ر', 'و-ق-ع', 'ش-ر-ق', 'غ-ر-ب', 'ذ-و-ب',
+          'ج-م-د', 'م-ط-ر', 'ف-و-ز', 'ر-س-ب', 'ن-م-و', 'ع-ل-و', 'س-م-و', 'ض-ي-ع',
+        ]);
+        const ANTICAUSATIVE_FORMS = new Set(['V', 'VII', 'VIII', 'IX']);
+        const verbIdx = combo.findIndex((c) => c.pos === 'V');
+        const verbCand = verbIdx >= 0 ? combo[verbIdx] : undefined;
+        if (wasUnvoweledOrPartial && verbCand?.pos === 'V' && !verbCand.isPassive && verbCand.mood !== 'imperative') {
+          const subj = ver.winner.subject;
+          const subjChain = getSubsumptionChain(subj.surface, ontology);
+          const subjIsHuman =
+            subj.isHuman === true ||
+            subj.role === 'proper_noun' ||
+            subj.role === 'doer' ||
+            subj.role === 'implicit_subject' ||
+            subj.pattern === 'فَاعِل' ||
+            subj.pattern === 'فَعَّال' ||
+            subjChain.includes('إِنْسَان');
+
+          if (
+            ver.winner.order === 'VERBAL_INTRANS' &&
+            combo.length - verbIdx === 2 &&
+            !subjIsHuman &&
+            !ANTICAUSATIVE_FORMS.has(verbCand.verbForm ?? 'I') &&
+            !INTRANSITIVE_NONHUMAN_ROOTS.has(verbCand.root)
+          ) {
+            agencyCost += 0.8;
+          } else if (
+            (ver.winner.order === 'VSO' || ver.winner.order === 'NEG_VSO') &&
+            !subjIsHuman &&
+            (subj.pattern === 'فَعَال' ||
+              subj.pattern === 'فُعَال' ||
+              subj.pattern === 'فِعَال')
+          ) {
+            agencyCost += 0.1;
+          }
+          // 1/2-person verb + overt Nominative subject is ungrammatical
+          // (أَكَدْتِ الْحُكُومَةُ): subject is already on the verb.
+          // Liaison 3fs أَكَّدَتِ الْحُكُومَةُ is the licit reading.
+          if (
+            (verbCand.person === 1 || verbCand.person === 2) &&
+            subj.role !== 'implicit_subject'
+          ) {
+            agencyCost += 2;
+          }
+          // Pro-drop transitive reading where the Accusative noun agrees in
+          // gender with the verb: the Nominative subject reading of the same
+          // noun (تتعمق الأزمةُ) is the unmarked parse and must win.
+          if (
+            subj.role === 'implicit_subject' &&
+            ver.winner.object &&
+            ver.winner.object.case === 'Acc' &&
+            ver.winner.object.gender === verbCand.gender
+          ) {
+            agencyCost += 1.2;
+          }
+          // Definite Nom noun immediately followed by definite Acc noun of
+          // same gender reads as a broken adjective agreement
+          // (الأزمةُ السياسيةَ) unless a transitive verb licenses the Acc.
+          for (let ci = 0; ci + 1 < combo.length; ci++) {
+            const a = combo[ci];
+            const b = combo[ci + 1];
+            if (
+              a.pos === 'N' &&
+              b.pos === 'N' &&
+              a.definite &&
+              b.definite &&
+              a.case === 'Nom' &&
+              b.case === 'Acc' &&
+              a.gender === b.gender &&
+              (b.pattern === 'NISBA' || b.surface.includes('يّ'))
+            ) {
+              agencyCost += 2.5;
+            }
+          }
+        }
+
+        // Human subject + bare Form I masdar as IS_A predicate
+        // (الطالب نُجْحٌ) is marked against the verb reading (نجحَ).
+        // Broken construct under preposition proclitic: بِسَبَبٍ
+        // الْأَمْطَارُ (tanwin head + definite Nom) vs بِسَبَبِ
+        // الْأَمْطَارِ fronted adjunct idafa.
+        if (
+          combo[0]?.hasPrepProclitic &&
+          /[\u064B-\u064D]$/.test(combo[0].surface) &&
+          combo[1]?.pos === 'N' && combo[1].case === 'Nom' && combo[1].definite
+        ) {
+          agencyCost += 1;
+        }
+        // Conditional-initial: final Acc/PP masdar is not an apodosis
+        // (إذا اجتهد الطالبُ نجحًا / لو اجتهد الطالبُ لِنَجْحٍ steal
+        // the apodosis verb نجحَ / لَنَجَحَ as حال/PP tail).
+        if (
+          combo[0]?.pos === 'OP' &&
+          (combo[0].root === 'IF' || combo[0].root === 'IF_COUNTERFACTUAL' || combo[0].root === 'WHENEVER') &&
+          combo[combo.length - 1]?.pos === 'N' &&
+          ['فَعْل', 'فَعَل', 'فُعْل', 'فِعْل'].includes(combo[combo.length - 1].pattern)
+        ) {
+          agencyCost += 3;
+        }
+        if (
+          ['NOMINAL_IS_A', 'INNA', 'KANA'].includes(ver.winner.order) &&
+          (ver.winner.subject.isHuman === true ||
+            ver.winner.subject.role === 'doer' ||
+            ver.winner.subject.pattern === 'فَاعِل') &&
+          ['فَعْل', 'فَعَل', 'فُعْل', 'فِعْل'].includes(ver.winner.object.pattern)
+        ) {
+          agencyCost += 0.5;
+        }
+        // Nominal-sila type algebra: REL + inanimate possessive subject +
+        // definite human predicate equates a thing with a person
+        // (الذي قرأُهُ الطالبُ "whose reading is the student"); the verbal
+        // sila with resumptive object enclitic (الذي قرأَهُ الطالبُ) is
+        // the unmarked parse. الذي أخوه طالب (human subject) unaffected.
+        for (let ci = 0; ci + 2 < combo.length; ci++) {
+          const rel = combo[ci];
+          const silaSubj = combo[ci + 1];
+          const silaPred = combo[ci + 2];
+          if (
+            rel.pos === 'OP' &&
+            rel.operatorFamily === 'REL' &&
+            silaSubj.pos === 'N' &&
+            (silaSubj.clitics?.enclitic ||
+              (silaSubj.definite &&
+                !silaSubj.surface.startsWith('ال') &&
+                (/ه[\u064B-\u0652]?$/.test(silaSubj.surface) || silaSubj.surface.endsWith('ها')))) &&
+            silaSubj.isHuman !== true &&
+            silaPred.pos === 'N' &&
+            silaPred.case === 'Nom' &&
+            silaPred.definite &&
+            (silaPred.isHuman === true || silaPred.pattern === 'فَاعِل')
+          ) {
+            agencyCost += 0.5;
+          }
+        }
+        const totalCost = Number((ver.minCost + effectiveMorph + agencyCost).toFixed(3));
+        if (totalCost < bestTotalCost) {
+          bestTotalCost = totalCost;
+        }
         survivors.push({
           vocalizedSentence,
           totalCost,
           verification: ver,
-          label: `${vocalizedSentence} [${tie.label}]`,
         });
+      } else if (ver.ambiguityTie && ver.tiedReadings && ver.tiedReadings.length >= 2) {
+        const morphSum = combo.reduce((sum, c) => sum + c.morphCost, 0);
+        const totalCost = Number((ver.minCost + morphSum).toFixed(3));
+        if (totalCost < bestTotalCost) {
+          bestTotalCost = totalCost;
+        }
+        for (const tie of ver.tiedReadings) {
+          survivors.push({
+            vocalizedSentence,
+            totalCost,
+            verification: ver,
+            label: `${vocalizedSentence} [${tie.label}]`,
+          });
+        }
       }
     }
+
+    if (survivors.length > 0) break;
   }
 
   const latencyMs = Number(Math.max(0.01, performance.now() - t0).toFixed(2));
@@ -1599,6 +3597,7 @@ export function disambiguateUnvoweledSentence(
       evaluatedReadings,
       prunedAmbiguityCount: Math.max(totalLatticeSize, evaluatedReadings),
       latencyMs,
+      ...growth(),
       haltReason:
         directVer?.haltReason ??
         (haltCategory === 'UNSUPPORTED_CONSTRUCTION'
@@ -1622,7 +3621,27 @@ export function disambiguateUnvoweledSentence(
 
   pool.sort((a, b) => a.totalCost - b.totalCost);
   const minCost = pool[0].totalCost;
-  const tiedAtMin = pool.filter((s) => Math.abs(s.totalCost - minCost) < 0.001);
+  let tiedAtMin = pool.filter((s) => Math.abs(s.totalCost - minCost) < 0.001);
+
+  // Attestation-gated tie-breaking: finite rules generate every licit
+  // stem pattern; which pattern Arabic lexicalized is attestation, not
+  // grammar. If exactly one tied reading has strictly more tokens whose
+  // vocalized stem is attested in the corpus (category 'attested' pack),
+  // it wins. No frequency prior: unattested competitors are not penalized
+  // during search, and a tie with no attestation margin stays a tie.
+  if (tiedAtMin.length > 1) {
+    const attestIndex = getOrBuildLexiconIndex(corpus);
+    const score = (sent: string): number =>
+      sent
+        .split(/\s+/)
+        .filter((tok) => isSurfaceVocalizedAttested(tok, attestIndex, true)).length;
+    const scored = tiedAtMin.map((s) => ({ s, score: score(s.vocalizedSentence) }));
+    const maxScore = Math.max(...scored.map((x) => x.score));
+    const winners = scored.filter((x) => x.score === maxScore);
+    if (maxScore > 0 && winners.length === 1) {
+      tiedAtMin = [winners[0].s];
+    }
+  }
 
   if (tiedAtMin.length > 1) {
     return {
