@@ -23,8 +23,19 @@ const NEG = new Set(['not','never','no',"n't",'doesn','isn','aren','wasn','canno
 const PREP = new Set(['on','in','at','to','from','into','around','by','with','of','for','over','under','through','within','between','during','as','like','such']);
 const PRON = new Set(['it','its','this','that','they','them','he','she','his','her','their','these','those']);
 const REL = new Set(['which','that','who','whom','whose','where','when','while','whereas','although','though','because','since','unless','until','before','after']);
-const stem = (w:string)=>{let x=w.toLowerCase().replace(/ies$/,'y').replace(/([szc])ed$/,'$1e'); if(/(s|x|z|ch|sh)es$/.test(x))x=x.replace(/es$/,''); else x=x.replace(/(ing|ed|s)$/,''); return x.replace(/(.)\1$/,'$1');};
+const stem = (w:string)=>{let x=w.toLowerCase().replace(/ies$/,'y').replace(/([szc])ed$/,'$1e'); if(/(s|x|z|ch|sh)es$/.test(x))x=x.replace(/es$/,''); else if(/ing$/.test(x)&&x.length>5)x=x.replace(/ing$/,''); else if(/ed$/.test(x)&&x.length>4)x=x.replace(/ed$/,''); else x=x.replace(/s$/,''); return x.replace(/(.)\1$/,'$1');};
 const clean = (s:string)=>normalizeSoilKey(s.replace(/^(the|a|an)\s+/i,''));
+/** Arabic imperfect verb root by wazn algebra: strip person prefix
+ *  (ي/ت/ن/أ), then Form VIII infix ت (افتعل: حتوي->حوي) or Form V
+ *  prefix ت (تفعّل: تكون->كون). Relation typed by root, not surface. */
+export function arVerbRoot(verb:string):string{
+  let stem=verb.replace(/^[يتنأ](?=[\u0621-\u064a]{2,})/,'');
+  if(/^[\u0621-\u064a]ت[\u0621-\u064a]{2,}$/.test(stem)) stem=stem[0]+stem.slice(2);
+  else if(/^ت[\u0621-\u064a]{3,}$/.test(stem)) stem=stem.slice(1);
+  return soilRootOf(stem);
+}
+const AR_RELATION:Record<string,string>={'ح-و-ي':'contains','ض-م':'contains','ش-م-ل':'contains','ك-و-ن':'contains','أ-ل-ف':'contains','ن-م-ي':'part_of'};
+export const arRelationOf=(verb:string)=>AR_RELATION[arVerbRoot(verb)];
 
 /** Bounded noun phrase: content words until a clause boundary
  *  (relative/preposition/conjunction/auxiliary), max 4 words. */
@@ -94,6 +105,17 @@ export function parseDocumentClaims(text:string, source:string, tier:ProvenanceT
           const arNP=(ts:string[])=>boundNP(ts.filter(t=>!/^و[\u0621-\u064a]/.test(t)).map(stripPrep).slice(0,2).join(' '));
           const hi=toks.findIndex(t=>/^(هو|هي)$/.test(t));
           if(hi>=1&&toks[hi+1]){const subj=arNP(toks.slice(0,hi));const obj=arNP(toks.slice(hi+1,hi+2));out.push(mk({root:soilRootOf(obj),wazn:'IS_A',predicate:'is_a',args:[subj,obj],polarity:arNeg?'NEGATIVE':'POSITIVE',provenance:prov}));lastSubject=subj;if(!topic)topic=subj;continue;}
+          const jz=toks.findIndex(t=>t==='جزء');
+          if(jz>=1&&toks[jz+1]==='من'&&toks[jz+2]){const subj=arNP(toks.slice(0,jz));const obj=arNP(toks.slice(jz+2));out.push(mk({root:'ج-ز-ء',wazn:'IS_A',predicate:'part_of',args:[subj,obj],polarity:arNeg?'NEGATIVE':'POSITIVE',provenance:prov}));lastSubject=subj;if(!topic)topic=subj;continue;}
+          // SVO nominal sentence: definite subject run + imperfect verb
+          let subjLen=0; while(subjLen<2&&toks[subjLen]&&/^ال/.test(toks[subjLen]))subjLen++;
+          if(subjLen>=1&&toks[subjLen]&&/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[subjLen])&&toks.length>subjLen+1){
+            const subj=arNP(toks.slice(0,subjLen));const verb=toks[subjLen];
+            const obj=arNP(toks.slice(subjLen+1).filter(t=>!/^(في|على|من|إلى|عن)$/.test(t)&&!/^و[\u0621-\u064a]/.test(t)));
+            const rel=arRelationOf(verb);
+            out.push(mk({root:arVerbRoot(verb),wazn:rel?'IS_A':'FORM_I_ACTION',predicate:rel??clean(verb),args:[subj,...(obj&&obj!==subj?[obj]:[])],polarity:arNeg?'NEGATIVE':'POSITIVE',provenance:prov}));
+            lastSubject=subj;if(!topic)topic=subj;continue;
+          }
           if(/^(هذا|هذه|ذلك|تلك)$/.test(toks[0])&&toks.length>=3){const subj=arNP([toks[1]]);const verb=toks[2];const obj=arNP(toks.slice(3).filter(t=>!/^(في|على|من|إلى|عن)$/.test(t)));out.push(mk({root:soilRootOf(verb),wazn:'FORM_I_ACTION',predicate:clean(verb),args:[subj,...(obj?[obj]:[])],polarity:arNeg?'NEGATIVE':'POSITIVE',provenance:prov}));lastSubject=subj;continue;}
           if(toks.length>=3){
             const verb=toks[0];let si=1;
@@ -105,7 +127,7 @@ export function parseDocumentClaims(text:string, source:string, tier:ProvenanceT
             else {const bI=objToks.findIndex(t=>/^[بل][\u0621-\u064a]{3,}$/.test(t)); if(bI>0)objToks=objToks.slice(bI);}
             objToks=objToks.filter(t=>!/^(في|على|من|إلى|عن)$/.test(t)&&!/^و[\u0621-\u064a]/.test(t));
             const obj=arNP(objToks);
-            out.push(mk({root:soilRootOf(verb),wazn:arNeg?'FORM_VII_RESULTANT':'FORM_I_ACTION',predicate:clean(verb),args:[subj,...(obj&&obj!==subj?[obj]:[])],polarity:arNeg?'NEGATIVE':'POSITIVE',provenance:prov}));
+            const rel=arRelationOf(verb);out.push(mk({root:arVerbRoot(verb),wazn:rel?'IS_A':arNeg?'FORM_VII_RESULTANT':'FORM_I_ACTION',predicate:rel??clean(verb),args:[subj,...(obj&&obj!==subj?[obj]:[])],polarity:arNeg?'NEGATIVE':'POSITIVE',provenance:prov}));
             lastSubject=subj;continue;
           }
         }
@@ -132,6 +154,10 @@ export function parseDocumentClaims(text:string, source:string, tier:ProvenanceT
       if(m){const subj=boundSubject(m[1].split(/\s+(?:that|which)\s+/i)[0]);out.push(mk({root:soilRootOf(m[2]),wazn:'IS_A',predicate:'is_a',args:[subj,boundNP(m[2])],polarity:neg?'NEGATIVE':'POSITIVE',provenance:prov}));continue;}
       m=clause.match(/^(.+?)\s+(?:is|are|was|were)\s+(?:not\s+)?(?:also\s+|often\s+|usually\s+)?([a-z]+(?:ed|en))\s+(?:as|into|in|from)\s+(?:a\s+|an\s+|the\s+)?(.+)$/i);
       if(m){const v=stem(m[2]);out.push(mk({root:soilRootOf(v),wazn:'FORM_VII_RESULTANT',predicate:v,args:[boundSubject(m[1]),boundNP(m[3])],polarity:neg?'NEGATIVE':'POSITIVE',provenance:prov}));continue;}
+      m=clause.match(/^(.+?)\s+(?:is|are|was|were)\s+(not\s+)?(?:a\s+|an\s+|the\s+)?(?:part|member|component|element)\s+of\s+(.+)$/i);
+      if(m){const subj=resolve(m[1]);out.push(mk({root:'ج-ز-ء',wazn:'IS_A',predicate:'part_of',args:[subj,boundNP(m[3])],polarity:m[2]?'NEGATIVE':'POSITIVE',provenance:prov}));lastSubject=m[1];if(!topic)topic=subj;continue;}
+      m=clause.match(/^(.+?)\s+(?:is|are|was|were)\s+(not\s+)?(?:composed|made up|formed|built)\s+(?:of|from)\s+(.+)$/i);
+      if(m){const subj=resolve(m[1]);for(const part of m[3].split(/\s+and\s+/i)){const obj=boundNP(part);if(obj)out.push(mk({root:'ح-و-ي',wazn:'IS_A',predicate:'contains',args:[subj,obj],polarity:m[2]?'NEGATIVE':'POSITIVE',provenance:prov}));}lastSubject=m[1];if(!topic)topic=subj;continue;}
       m=clause.match(/^(.+?)\s+(?:is|are|was|were)\s+(not\s+)?(?:also\s+)?(?:(a|an|the)\s+)?(.+)$/i);
       if(m && !/^(less|more)\b/i.test(m[4])){
         const subj=PRON.has(m[1].trim().toLowerCase())?resolve(m[1]):boundSubject(m[1].replace(/^(this|that)\s+/i,'')); if(!PRON.has(m[1].trim().toLowerCase())){lastSubject=m[1]; if(m[3]&&!topic)topic=subj;}
@@ -153,9 +179,10 @@ export function parseDocumentClaims(text:string, source:string, tier:ProvenanceT
         if((AUX.has(lower[i-1])||NEG.has(lower[i-1]))&&/^[a-z]{3,}$/.test(w)&&!PREP.has(w)){ vi=i; break; }
         if(/^(they|we)$/.test(lower[i-1])&&/^[a-z]{3,}$/.test(w)&&!/(s|ed|ing)$/.test(w)){ vi=i; break; }
         if(/(ss|us|is)$/.test(w)&&/s$/.test(next)&&next.length>3){ vi=i+1; break; }
-        if(/s$/.test(w)&&!/(ss|us|is)$/.test(w)&&w.length>3&&next&&/^[a-z]+$/.test(next)&&!/(s|ed|ing)$/.test(next)&&!AUX.has(next)&&!PREP.has(next)&&!REL.has(next)&&!PRON.has(next)&&!/^(a|an|the)$/.test(next)&&!/ly$/.test(next)&&!/^(and|or|but)$/.test(lower[i+2]??'')){ vi=i+1; break; }
+        if(/s$/.test(w)&&!/(ss|us|is)$/.test(w)&&w.length>3&&next&&/^[a-z]+$/.test(next)&&!/s$/.test(next)&&!(next.length>4&&/(ed|ing)$/.test(next))&&!AUX.has(next)&&!PREP.has(next)&&!REL.has(next)&&!PRON.has(next)&&!/^(a|an|the)$/.test(next)&&!/ly$/.test(next)&&!(next.length>4&&/(ed|ing)$/.test(next))&&!/^(and|or|but)$/.test(lower[i+2]??'')&&(i<=1||/^(the|a|an|most|many|some|all|these|those|each|every)$/.test(lower[i-1]))&&!['contain','include','comprise','consist','belong','prevent','increase','decrease','depend','require'].includes(stem(w))){ vi=i+1; break; }
         if(/ly$/.test(next)&&/(s|ed)$/.test(lower[i+2]??'')){ vi=i+2; break; }
         if(/(s|ed|ing)$/.test(w)&&w.length>3&&!/(ss|us|is)$/.test(w)&&!AUX.has(next)){ vi=i; break; }
+        if(i>=1&&/s$/.test(lower[i-1])&&!/(ss|us|is)$/.test(lower[i-1])&&/^[a-z]{3,}$/.test(w)&&!/(s|ed|ing)$/.test(w)&&next&&!PREP.has(next)&&!AUX.has(next)&&!REL.has(next)){ vi=i; break; }
         if(i>=1&&/(ia|ae|people|men|women|children|data)$/.test(lower[i-1])&&/^[a-z]{3,}$/.test(w)&&next&&!PREP.has(next)&&!AUX.has(next)){ vi=i; break; }
       }
       if(vi>0){
@@ -165,7 +192,7 @@ export function parseDocumentClaims(text:string, source:string, tier:ProvenanceT
         if(prep) rest=prep[1];
         const v=stem(lower[vi]);
         const subj=resolve(subjRaw); if(!PRON.has(subjRaw.trim().toLowerCase())){lastSubject=subjRaw; if(subjRaw.split(/\s+/).some(t=>/s$/i.test(t.replace(/,$/,''))&&!/(ss|us|is)$/i.test(t.replace(/,$/,''))))lastPlural=subjRaw; if(!topic)topic=subj;}
-        const op = v==='contain' ? {p:'contains',w:'IS_A' as const} : ['prevent','increase','decrease'].includes(v) ? {p:`${v}s`,w:'FORM_IV_CAUSATIVE' as const} : v==='depend' ? {p:'depends_on',w:'FORM_I_ACTION' as const} : {p:v,w:'FORM_I_ACTION' as const};
+        const op = ['contain','include','comprise','consist'].includes(v) ? {p:'contains',w:'IS_A' as const} : v==='belong' ? {p:'part_of',w:'IS_A' as const} : ['prevent','increase','decrease'].includes(v) ? {p:`${v}s`,w:'FORM_IV_CAUSATIVE' as const} : v==='depend' ? {p:'depends_on',w:'FORM_I_ACTION' as const} : {p:v,w:'FORM_I_ACTION' as const};
         const obj=rest?(PRON.has(rest.trim().split(/\s+/)[0].toLowerCase().replace(/[^a-z]/g,''))&&lastObject?lastObject:resolve(rest)):''; if(obj)lastObject=obj;
         out.push(mk({root:soilRootOf(v),wazn:op.w,predicate:op.p,args:[subj,...(obj&&obj!==subj?[obj]:[])],polarity:lower.slice(Math.max(0,vi-3),vi).some(w=>NEG.has(w)||w.endsWith("n't"))?'NEGATIVE':'POSITIVE',provenance:prov}));
       }
