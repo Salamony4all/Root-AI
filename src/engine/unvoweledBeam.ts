@@ -3330,32 +3330,27 @@ export function disambiguateUnvoweledSentence(
         continue;
       }
 
+      // Sig cache pays on HALT exhaustion at every length. Only HALT
+      // outcomes are cached; survivors always run the full verifier,
+      // so verdicts are identical. A combo whose signature already
+      // HALTed is skipped before counting/joining (2026-12-30 GATE3
+      // latency: duplicate-sig combos were the HALT-path overhead).
+      const sigKey = combo.map((c) => tokenSig(c.surface)).join(',');
+      const cachedHalt = verifyHaltCache.get(sigKey);
+      if (cachedHalt) {
+        beamLatencyStats.cacheHits++;
+        if (cachedHalt.haltCategory === 'UNGRAMMATICAL' || cachedHalt.evaluatedPositive) {
+          sawUngrammaticalHypothesis = true;
+        }
+        continue;
+      }
+      beamLatencyStats.cacheMisses++;
       const vocalizedSentence = combo.map((c) => c.surface).join(' ');
       if (seenSent.has(vocalizedSentence)) continue;
       seenSent.add(vocalizedSentence);
       passEvaluated++; evaluatedReadings++;
-
-      // Sig cache pays on HALT exhaustion at every length: the GATE3
-      // DIS sentence shows 0 hits (19 evals), but the 5-token OOD HALT
-      // (سافر أخي إلى بغداد أمس, 268 evals over both passes) drops
-      // 61.7 -> 36.9 ms/iter with it on, GATE3 unchanged (2026-12-30
-      // latency profile). Only HALT outcomes are cached; survivors
-      // always run the full verifier, so verdicts are identical.
-      const sigKey = combo.map((c) => tokenSig(c.surface)).join(',');
-      const cachedHalt = sigKey ? verifyHaltCache.get(sigKey) : undefined;
-      if (sigKey) {
-        if (cachedHalt) beamLatencyStats.cacheHits++; else beamLatencyStats.cacheMisses++;
-      }
       let ver: VerificationResult;
-      if (cachedHalt) {
-        ver = {
-          status: 'HALT',
-          haltCategory: cachedHalt.haltCategory,
-          evaluatedCount: cachedHalt.evaluatedPositive ? 1 : 0,
-          winner: null,
-          minCost: Infinity,
-        } as VerificationResult;
-      } else {
+      {
         ver = verifySentence(vocalizedSentence, corpus);
         if (sigKey && ver.status === 'HALT' && !ver.ambiguityTie) {
           verifyHaltCache.set(sigKey, {

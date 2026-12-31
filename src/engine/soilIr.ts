@@ -95,6 +95,15 @@ export function compileSoilClaims(
         out.push(atom({ root: soilRootOf(m[3], corpus), wazn: 'COMPARATIVE',
           predicate: `${m[2].toLowerCase()}_${normalizeSoilKey(m[3])}_than`,
           args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[4])], polarity: 'POSITIVE', provenance: prov(raw) }));
+      } else if ((m = part.match(/^(.+?)\s+is\s+(?:a\s+)?part of\s+(.+)$/i))) {
+        out.push(atom({ root: 'ج-ز-ء', wazn: 'IS_A', predicate: 'part_of',
+          args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[2])], polarity: 'POSITIVE', provenance: prov(raw) }));
+      } else if ((m = part.match(/^(.+?)\s+(contains?|depends on|prevents?|increases?|decreases?|requires?)\s+(.+)$/i))) {
+        const verb = m[2].toLowerCase().replace(/s(?=\s|$)/, '').replace(' ', '_');
+        const causative = verb === 'prevent' || verb === 'increase' || verb === 'decrease';
+        out.push(atom({ root: soilRootOf(verb, corpus), wazn: causative ? 'FORM_IV_CAUSATIVE' : 'FORM_I_ACTION',
+          predicate: verb === 'depend_on' ? 'depends_on' : `${verb}s`,
+          args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[3])], polarity: 'POSITIVE', provenance: prov(raw) }));
       } else if ((m = part.match(/^(.+?)\s+(?:causes?|leads to|results in|produces?|makes?)\s+(.+)$/i))) {
         out.push(atom({ root: 'س-ب-ب', wazn: 'FORM_IV_CAUSATIVE', predicate: 'causes',
           args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[2])], polarity: 'POSITIVE', provenance: prov(raw) }));
@@ -114,6 +123,13 @@ export function compileSoilClaims(
         const args = [normalizeSoilKey(m[1]), ...(m[3] ? [normalizeSoilKey(m[3])] : [])].filter(Boolean);
         out.push(atom({ root: soilRootOf(verb, corpus), wazn: 'FORM_I_ACTION', predicate: verb,
           args, polarity: 'POSITIVE', provenance: prov(raw) }));
+      } else if ((m = part.match(/^([A-Za-z][A-Za-z ]*?)\s+([a-z]{3,}s)\s+(.+)$/))
+        && !/^(is|was|has|does)$/.test(m[2])) {
+        // Generic Form I S-V-O by verb-suffix algebra (finite, no verb list):
+        // 3rd-person -s marks the operator slot; subject/object are arguments.
+        const verb = m[2].replace(/ies$/, 'y').replace(/s$/, '');
+        out.push(atom({ root: soilRootOf(verb, corpus), wazn: 'FORM_I_ACTION', predicate: verb,
+          args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[3])], polarity: 'POSITIVE', provenance: prov(raw) }));
       }
     }
     // because-clause as causative link between the two compiled sides
@@ -169,6 +185,15 @@ export function waznAxiomRules(): IRRuleNode[] {
     { kind: 'RULE', id: 'AX-CAUSE-CHAIN', forallVars: ['x', 'y', 'z'],
       premises: [pred('causes', [v('x'), v('y')]), pred('causes', [v('y'), v('z')])],
       conclusion: pred('causes', [v('x'), v('z')]), rawText: 'Form IV causative chain', language: 'en' },
+    { kind: 'RULE', id: 'AX-PART-TRANS', forallVars: ['x', 'y', 'z'],
+      premises: [pred('part_of', [v('x'), v('y')]), pred('part_of', [v('y'), v('z')])],
+      conclusion: pred('part_of', [v('x'), v('z')]), rawText: 'part_of transitivity', language: 'en' },
+    { kind: 'RULE', id: 'AX-CONTAINS-PART', forallVars: ['x', 'y'],
+      premises: [pred('contains', [v('x'), v('y')])],
+      conclusion: pred('part_of', [v('y'), v('x')]), rawText: 'contains inverse part_of', language: 'en' },
+    { kind: 'RULE', id: 'AX-DEPENDS-CHAIN', forallVars: ['x', 'y', 'z'],
+      premises: [pred('depends_on', [v('x'), v('y')]), pred('depends_on', [v('y'), v('z')])],
+      conclusion: pred('depends_on', [v('x'), v('z')]), rawText: 'depends_on chain', language: 'en' },
     { kind: 'RULE', id: 'AX-MUTUAL-SYM', forallVars: ['x', 'y'],
       premises: [pred('interacts_with', [v('x'), v('y')])],
       conclusion: pred('interacts_with', [v('y'), v('x')]), rawText: 'Form VI mutual symmetry', language: 'en' },
@@ -199,6 +224,18 @@ export function parseSoilGoal(input: string): SoilAtom | null {
       predicate: pred, args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[3])], polarity: 'POSITIVE',
       provenance: { tier: 'USER', source: 'query', claim: input } });
   }
+  if ((m = s.match(/^is\s+(.+?)\s+(?:a\s+)?part of\s+(.+)$/i))) {
+    return atom({ root: 'ج-ز-ء', wazn: 'IS_A', predicate: 'part_of',
+      args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[2])], polarity: 'POSITIVE',
+      provenance: { tier: 'USER', source: 'query', claim: input } });
+  }
+  if ((m = s.match(/^does\s+(.+?)\s+(contain|depend on|prevent|increase|decrease|require)\s+(.+)$/i))) {
+    const verb = m[2].toLowerCase().replace(' ', '_');
+    return atom({ root: soilRootOf(verb), wazn: 'FORM_I_ACTION',
+      predicate: verb === 'depend_on' ? 'depends_on' : `${verb}s`,
+      args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[3])], polarity: 'POSITIVE',
+      provenance: { tier: 'USER', source: 'query', claim: input } });
+  }
   if ((m = s.match(/^does\s+(.+?)\s+([a-z]+)(?:\s+(?:on|in|around)\s+(.+))?$/i))) {
     return atom({ root: soilRootOf(m[2]), wazn: 'FORM_I_ACTION', predicate: m[2].toLowerCase(),
       args: [normalizeSoilKey(m[1]), ...(m[3] ? [normalizeSoilKey(m[3])] : [])], polarity: 'POSITIVE',
@@ -215,8 +252,40 @@ export function parseSoilGoal(input: string): SoilAtom | null {
 
 /** Reason over accumulated soil atoms. Conclusion stays unverified
  *  growth with provenance; unproved -> active abduction. */
+/** Transitive closure over wazn-chain predicates (finite algebra):
+ *  multi-hop chains deeper than the E-graph saturation governor still
+ *  compose, as derived unverified atoms with chain provenance. */
+export function transitiveClosure(atoms: readonly SoilAtom[]): SoilAtom[] {
+  const TRANSITIVE = new Set(['is_a', 'causes', 'part_of', 'depends_on']);
+  const out: SoilAtom[] = [];
+  for (const pred of TRANSITIVE) {
+    const edges = atoms.filter((a) => a.predicate === pred && a.polarity === 'POSITIVE' && a.args.length === 2);
+    const adj = new Map<string, string[]>();
+    for (const e of edges) adj.set(e.args[0], [...(adj.get(e.args[0]) ?? []), e.args[1]]);
+    const direct = new Set(edges.map((e) => `${e.args[0]}>${e.args[1]}`));
+    for (const start of adj.keys()) {
+      const seen = new Set([start]); const queue = [...(adj.get(start) ?? [])];
+      while (queue.length) {
+        const cur = queue.shift()!;
+        if (seen.has(cur)) continue;
+        seen.add(cur);
+        if (!direct.has(`${start}>${cur}`)) {
+          const proto = edges[0];
+          out.push({ ...proto, id: `CLOSURE-${pred}-${start}-${cur}`,
+            args: [start, cur],
+            provenance: { tier: 'AXIOM', source: `transitive-closure:${pred}`,
+              claim: `${pred} chain ${start} -> ... -> ${cur}` } });
+        }
+        queue.push(...(adj.get(cur) ?? []));
+      }
+    }
+  }
+  return out;
+}
+
 export function solveSoilGoal(goal: SoilAtom, atoms: readonly SoilAtom[]): SoilSolveResult {
-  const { kept, defeated } = resolveSoilAtoms(atoms);
+  const { kept: baseKept, defeated } = resolveSoilAtoms(atoms);
+  const kept = [...baseKept, ...transitiveClosure(baseKept)];
   const facts: IRFactNode[] = kept.filter((a) => !a.attr).map((a) => ({
     kind: 'FACT', id: a.id, atoms: [atomToIR(a)],
     provenance: `${a.provenance.tier}:${a.provenance.source}`, rawText: a.provenance.claim,
