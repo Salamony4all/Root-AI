@@ -139,7 +139,10 @@ export function compileSoilClaims(
     const k = `${a.predicate}|${a.args.join(',')}|${a.polarity}`;
     if (!seen.has(k)) { seen.add(k); out.push(a); }
   }
-  return out.filter((a) => a.args.every(Boolean));
+  const seenAll = new Set<string>();
+  return out.filter((a) => a.predicate && a.args.every(Boolean))
+    .map((a) => ({ ...a, args: a.args.map((x) => x.split('_').slice(0, 4).join('_')) }))
+    .filter((a) => { const k = `${a.predicate}|${a.args.join(',')}|${a.polarity}|${a.attr?.value ?? ''}`; if (seenAll.has(k)) return false; seenAll.add(k); return true; });
 }
 
 /** Defeasible precedence: same predicate+args, opposite polarity (or
@@ -298,7 +301,20 @@ export function soilGoalRelevant(goal: SoilAtom, atoms: readonly SoilAtom[]): bo
 }
 
 export function solveSoilGoal(goal: SoilAtom, atoms: readonly SoilAtom[]): SoilSolveResult {
-  const { kept: baseKept, defeated } = resolveSoilAtoms(atoms);
+  // Huge documents: reason over the goal's entity neighbourhood (2 hops),
+  // not every atom ever absorbed — keeps solver latency bounded and
+  // prevents unrelated soil from hijacking the proof.
+  let scoped: readonly SoilAtom[] = atoms;
+  if (atoms.length > 200) {
+    let frontier = new Set(goal.args); const keep = new Set<string>();
+    for (let hop = 0; hop < 2; hop++) {
+      const next = new Set<string>();
+      for (const a of atoms) if (a.args.some((x) => frontier.has(x))) { keep.add(a.id); a.args.forEach((x) => next.add(x)); }
+      frontier = next;
+    }
+    scoped = atoms.filter((a) => keep.has(a.id));
+  }
+  const { kept: baseKept, defeated } = resolveSoilAtoms(scoped);
   const kept = [...baseKept, ...transitiveClosure(baseKept)];
   const facts: IRFactNode[] = kept.filter((a) => !a.attr).map((a) => ({
     kind: 'FACT', id: a.id, atoms: [atomToIR(a)],
@@ -312,7 +328,7 @@ export function solveSoilGoal(goal: SoilAtom, atoms: readonly SoilAtom[]): SoilS
       attr: a.attr!.name, value: a.attr!.value, unit: a.attr!.unit,
       provenance: `${a.provenance.tier}:${a.provenance.source}`, rawText: a.provenance.claim, language: 'en' as const })), irRules: waznAxiomRules(), language: 'en',
   });
-  const provenance = kept.map((a) => `${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}] ← ${a.provenance.tier} ${a.provenance.source}`);
+  const provenance = kept.slice(0, 24).map((a) => `${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}] ← ${a.provenance.tier} ${a.provenance.source}`);
   if (res.status !== 'UNPROVED') {
     return { status: res.status, explanation: res.explanationEn, provenance, defeated, abduction: null, verified: false };
   }

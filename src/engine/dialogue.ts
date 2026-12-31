@@ -5589,6 +5589,19 @@ async function processDialogueTurnCore(
       };
     }
 
+    // 0.0B1-DOCUMENT: pasted huge document (Arabic or English) compiles
+    // to typed atoms stored for turn-2 reasoning; clean prose first,
+    // mechanism in the collapsed card, growth unverified.
+    const docWords = originalRawInput.trim().split(/\s+/).filter(Boolean);
+    if (docWords.length >= 60 && !/^---\s*\n[\s\S]*?\n---/.test(originalRawInput.trim()) && !originalRawInput.trim().endsWith('?') && !originalRawInput.trim().endsWith('؟')) {
+      const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus, undefined, nextState.soilAtoms ?? []);
+      if (verifierPacket.soilAtoms.length) {
+        const proofHash = await sealDialogueTurn({ mode: 'DOCUMENT_ABSORPTION', atoms: verifierPacket.soilAtoms.length });
+        const soilState = { ...nextState, soilAtoms: [...(nextState.soilAtoms ?? []), ...verifierPacket.soilAtoms] };
+        return { userMessage, assistantMessage: { id: `A-${turnNum}-${now}`, role: 'assistant', text: verifierPacket.prose, speechAct: 'QUERY', proofHash, parentFactHashes, status: 'OK', verifierPacket, durationMs: elapsedMs(), timestamp: Date.now() }, nextState: soilState };
+      }
+    }
+
     // 0.0B2-UNIVERSAL: "Is every prime greater than N odd/even?"
     // Witness calculation: a counterexample disproves; seeded rule or
     // parity theory proves. Calculation only, user verifies.

@@ -3,6 +3,7 @@ import { composeClauseProof, type ClauseCompositionResult } from './clauseProof'
 import { generateRootFamily, parseRootSeed, type RootFamilyEntry } from './rootFamily';
 import { growOpenWorldAnswer, type GroundedGrowth, type SoilFetcher } from './groundedGrowth';
 import { compileSoilClaims, parseSoilGoal, solveSoilGoal, type SoilAtom, type SoilSolveResult } from './soilIr';
+import { parseDocumentClaims } from './clauseParser';
 import { compressSchema, instantiateSchema, planToGoal, reviseBeliefs, type RevisionReport, type Schema, type Transition } from './awzanAlgebra';
 
 /**
@@ -58,10 +59,13 @@ export async function buildVerifierPacket(
     ? (parseRootSeed(seed) ?? seed.replace(/ـ/g, '-'))
     : null;
   const family = root ? generateRootFamily(root, corpus) : [];
-  const isArabicSentence = /[\u0621-\u064A]/.test(seed) && seed.trim().split(/\s+/).length >= 3 && !root;
+  const wordCount = seed.trim().split(/\s+/).filter(Boolean).length;
+  const isDocument = wordCount >= 60 && !/^---\s*\n[\s\S]*?\n---/.test(seed.trim()) && !seed.trim().endsWith('?') && !seed.trim().endsWith('؟');
+  const isArabicSentence = !isDocument && /[\u0621-\u064A]/.test(seed) && wordCount >= 3 && !root;
   const partialProof = isArabicSentence ? composeClauseProof(seed, corpus) : null;
   const soil = soilFetcher ? await growOpenWorldAnswer(seed, soilFetcher) : null;
-  const soilAtoms = soil?.claims.length
+  const documentAtoms = isDocument ? parseDocumentClaims(seed, 'pasted document', 'STRUCTURED') : [];
+  const soilAtoms = documentAtoms.length ? documentAtoms : soil?.claims.length
     ? compileSoilClaims(soil.claims, soil.sources[0] ?? 'web soil', 'WEB_PROSE', corpus) : [];
   const goal = parseSoilGoal(seed);
   const reasoning = goal && priorSoilAtoms.length ? solveSoilGoal(goal, priorSoilAtoms) : null;
@@ -90,7 +94,8 @@ export async function buildVerifierPacket(
   }
   if (partialProof) growthParts.push(`Partial proof: ${partialProof.composedReading}`);
   if (soil) growthParts.push(soil.text);
-  if (soilAtoms.length) growthParts.push(`Soil atoms (unverified): ${soilAtoms.map((a) => `${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}]`).join('; ')}`);
+  if (documentAtoms.length) growthParts.push(`Document atoms (unverified): ${documentAtoms.slice(0, 40).map((a) => `${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}]`).join('; ')}`);
+  else if (soilAtoms.length) growthParts.push(`Soil atoms (unverified): ${soilAtoms.map((a) => `${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}]`).join('; ')}`);
   if (reasoning) growthParts.push(`Reasoning over soil atoms (unverified): ${reasoning.status} ${reasoning.explanation || reasoning.abduction?.question || ''}`);
   if (!growthParts.length) {
     // Never give nothing: name the seed and what is unresolved.
@@ -132,6 +137,10 @@ export async function buildVerifierPacket(
           : `I could fully check ${proven} of ${partialProof.clauses.length} pieces of this ` +
             `sentence; the bracketed parts are my best reading, for you to verify.`),
     );
+  }
+  if (documentAtoms.length) {
+    const topics = [...new Set(documentAtoms.flatMap((a) => a.args))].slice(0, 5).map((t) => t.replace(/_/g, ' '));
+    proseParts.push(`I've absorbed your document — ${documentAtoms.length} statements about ${topics.join(', ')}. Ask me about any of them and I'll reason from what you pasted; the details are in the card below, for you to verify.`);
   }
   if (reasoning) {
     proseParts.push(reasoning.status === 'UNPROVED'
