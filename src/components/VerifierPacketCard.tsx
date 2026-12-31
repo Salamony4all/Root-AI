@@ -138,6 +138,17 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
             </div>
           )}
 
+          {(packet.reasoning || packet.schema || packet.revision || packet.plan) && (
+            <div className="space-y-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              {packet.reasoning && <p>Turn-2 reasoning: {packet.reasoning.status} — derived, still unverified.</p>}
+              {packet.reasoning?.provenance?.slice(0, 6).map((pr) => <p key={pr} className="font-mono text-[11px]">{pr}</p>)}
+              {packet.schema && <p>Schema: {packet.schema.id} — invariant root/wazn pattern, unverified.</p>}
+              {packet.schemaInstance?.length > 0 && <p>Schema instance: {packet.schemaInstance.map((a) => `${a.predicate}(${a.args.join(', ')})`).join('; ')} (unverified)</p>}
+              {packet.revision && <p>Revision: added {packet.revision.added.length}, defeated {packet.revision.defeated.length}, retracted {packet.revision.retracted.length}.</p>}
+              {packet.plan && <p>Plan: {packet.plan.reached ? `reached in ${packet.plan.path.length} operator step(s)` : packet.plan.missing[0] ?? 'not reached'} (unverified)</p>}
+            </div>
+          )}
+
           {packet.unresolved.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span className="text-slate-500 dark:text-slate-400">Unresolved:</span>

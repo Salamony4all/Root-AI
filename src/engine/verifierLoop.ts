@@ -3,7 +3,7 @@ import { composeClauseProof, type ClauseCompositionResult } from './clauseProof'
 import { generateRootFamily, parseRootSeed, type RootFamilyEntry } from './rootFamily';
 import { growOpenWorldAnswer, type GroundedGrowth, type SoilFetcher } from './groundedGrowth';
 import { compileSoilClaims, parseSoilGoal, solveSoilGoal, type SoilAtom, type SoilSolveResult } from './soilIr';
-import { compressSchema, type Schema } from './awzanAlgebra';
+import { compressSchema, instantiateSchema, planToGoal, reviseBeliefs, type RevisionReport, type Schema, type Transition } from './awzanAlgebra';
 
 /**
  * Verifier loop — bigger-picture transfer of the crossed algebra.
@@ -38,6 +38,9 @@ export interface VerifierPacket {
   soilAtoms: SoilAtom[];
   reasoning: SoilSolveResult | null;
   schema: Schema | null;
+  revision: RevisionReport | null;
+  plan: { path: Transition[]; reached: boolean; missing: string[]; verified: false } | null;
+  schemaInstance: SoilAtom[];
   unresolved: string[];
   choices: VerifierChoice[];
   /** Soil/growth never marks anything verified. */
@@ -62,6 +65,15 @@ export async function buildVerifierPacket(
     ? compileSoilClaims(soil.claims, soil.sources[0] ?? 'web soil', 'WEB_PROSE', corpus) : [];
   const goal = parseSoilGoal(seed);
   const reasoning = goal && priorSoilAtoms.length ? solveSoilGoal(goal, priorSoilAtoms) : null;
+  // Live wiring: revision of prior beliefs by new soil, planning to the
+  // goal's resultant state, schema transfer to seed-named entities.
+  const revision = priorSoilAtoms.length && soilAtoms.length ? reviseBeliefs(priorSoilAtoms, soilAtoms) : null;
+  const plan = goal && priorSoilAtoms.length
+    ? planToGoal(priorSoilAtoms, `resultant(${goal.args[goal.args.length - 1]})`) : null;
+  const schema0 = soilAtoms.length ? compressSchema(soilAtoms) : (priorSoilAtoms.length ? compressSchema(priorSoilAtoms) : null);
+  const transfer = seed.match(/apply (?:the )?schema to ([a-z]+)(?: and ([a-z]+))?/i);
+  const schemaInstance = schema0 && transfer
+    ? instantiateSchema(schema0, { '?x1': transfer[1].toLowerCase(), '?x2': (transfer[2] ?? transfer[1]).toLowerCase() }) : [];
 
   const unresolved = [
     ...(partialProof?.unresolvedClauses ?? []),
@@ -124,7 +136,7 @@ export async function buildVerifierPacket(
   if (reasoning) {
     proseParts.push(reasoning.status === 'UNPROVED'
       ? reasoning.abduction!.question
-      : `${reasoning.explanation} This follows from the soil atoms gathered earlier — still yours to verify.`);
+      : `Yes — that follows from what we gathered earlier. Still yours to verify.`);
   } else if (soil?.claims.length) {
     proseParts.push(soil.claims.join(' '));
   } else if (soil) {
@@ -149,7 +161,10 @@ export async function buildVerifierPacket(
     soil,
     soilAtoms,
     reasoning,
-    schema: soilAtoms.length ? compressSchema(soilAtoms) : (priorSoilAtoms.length ? compressSchema(priorSoilAtoms) : null),
+    schema: schema0,
+    revision,
+    plan,
+    schemaInstance,
     unresolved,
     choices,
     verified: false,

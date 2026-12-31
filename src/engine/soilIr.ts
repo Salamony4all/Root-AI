@@ -1,6 +1,7 @@
 import type { IRAtom, IRFactNode, IRRuleNode } from './canonicalIR';
 import { solveDefeasibleGoal, type AbductiveGap } from './defeasibleSolver';
 import { extractRootFromBareStem } from './unzipper';
+import { parseDocumentClaims } from './clauseParser';
 import { DEFAULT_LEXICON, type LexiconCorpus } from './lexicon';
 
 /**
@@ -20,7 +21,7 @@ export type WaznOperator =
   | 'FORM_IV_CAUSATIVE'  // أَفْعَلَ precondition -> effect
   | 'FORM_VII_RESULTANT' // اِنْفَعَلَ resultant state
   | 'FORM_VI_MUTUAL'     // تَفَاعَلَ mutual interaction
-  | 'IS_A' | 'PROPERTY' | 'COMPARATIVE' | 'ATTR_VALUE';
+  | 'IS_A' | 'PROPERTY' | 'COMPARATIVE' | 'ATTR_VALUE' | 'CONDITIONAL';
 
 export interface SoilAtom {
   id: string;
@@ -98,12 +99,6 @@ export function compileSoilClaims(
       } else if ((m = part.match(/^(.+?)\s+is\s+(?:a\s+)?part of\s+(.+)$/i))) {
         out.push(atom({ root: 'ج-ز-ء', wazn: 'IS_A', predicate: 'part_of',
           args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[2])], polarity: 'POSITIVE', provenance: prov(raw) }));
-      } else if ((m = part.match(/^(.+?)\s+(contains?|depends on|prevents?|increases?|decreases?|requires?)\s+(.+)$/i))) {
-        const verb = m[2].toLowerCase().replace(/s(?=\s|$)/, '').replace(' ', '_');
-        const causative = verb === 'prevent' || verb === 'increase' || verb === 'decrease';
-        out.push(atom({ root: soilRootOf(verb, corpus), wazn: causative ? 'FORM_IV_CAUSATIVE' : 'FORM_I_ACTION',
-          predicate: verb === 'depend_on' ? 'depends_on' : `${verb}s`,
-          args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[3])], polarity: 'POSITIVE', provenance: prov(raw) }));
       } else if ((m = part.match(/^(.+?)\s+(?:causes?|leads to|results in|produces?|makes?)\s+(.+)$/i))) {
         out.push(atom({ root: 'س-ب-ب', wazn: 'FORM_IV_CAUSATIVE', predicate: 'causes',
           args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[2])], polarity: 'POSITIVE', provenance: prov(raw) }));
@@ -118,17 +113,15 @@ export function compileSoilClaims(
       } else if ((m = part.match(/^([A-Z][\w ]*?|[a-z]+)\s+(interacts? with|reacts? with)\s+(.+)$/i))) {
         out.push(atom({ root: 'ف-ع-ل', wazn: 'FORM_VI_MUTUAL', predicate: 'interacts_with',
           args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[3])], polarity: 'POSITIVE', provenance: prov(raw) }));
-      } else if ((m = part.match(/^(.+?)\s+(floats?|sinks?|melts?|freezes?|evaporates?|condenses?|expands?|contracts?|orbits?|rotates?|revolves?|absorbs?|reflects?|scatters?)\s*(?:on|in|around|from|into)?\s*(.*)$/i))) {
-        const verb = m[2].toLowerCase().replace(/s$/, '');
-        const args = [normalizeSoilKey(m[1]), ...(m[3] ? [normalizeSoilKey(m[3])] : [])].filter(Boolean);
-        out.push(atom({ root: soilRootOf(verb, corpus), wazn: 'FORM_I_ACTION', predicate: verb,
-          args, polarity: 'POSITIVE', provenance: prov(raw) }));
       } else if ((m = part.match(/^([A-Za-z][A-Za-z ]*?)\s+([a-z]{3,}s)\s+(.+)$/))
         && !/^(is|was|has|does)$/.test(m[2])) {
-        // Generic Form I S-V-O by verb-suffix algebra (finite, no verb list):
         // 3rd-person -s marks the operator slot; subject/object are arguments.
         const verb = m[2].replace(/ies$/, 'y').replace(/s$/, '');
-        out.push(atom({ root: soilRootOf(verb, corpus), wazn: 'FORM_I_ACTION', predicate: verb,
+        const op = verb === 'contain' ? { p: 'contains', w: 'IS_A' as const }
+          : ['prevent', 'increase', 'decrease'].includes(verb) ? { p: `${verb}s`, w: 'FORM_IV_CAUSATIVE' as const }
+          : verb === 'depend' ? { p: 'depends_on', w: 'FORM_I_ACTION' as const }
+          : { p: verb, w: 'FORM_I_ACTION' as const };
+        out.push(atom({ root: soilRootOf(verb, corpus), wazn: op.w, predicate: op.p,
           args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[3])], polarity: 'POSITIVE', provenance: prov(raw) }));
       }
     }
@@ -138,6 +131,13 @@ export function compileSoilClaims(
       out.push(atom({ root: 'س-ب-ب', wazn: 'FORM_IV_CAUSATIVE', predicate: 'causes',
         args: [normalizeSoilKey(causalParts[1]), subj], polarity: 'POSITIVE', provenance: prov(raw) }));
     }
+  }
+  // Whole-document compositional clauses (passive/negation/conditional/
+  // coreference/multi-clause/Arabic) merge, deduped by predicate+args+polarity.
+  const seen = new Set(out.map((a) => `${a.predicate}|${a.args.join(',')}|${a.polarity}`));
+  for (const a of parseDocumentClaims(claims.join('. '), source, tier)) {
+    const k = `${a.predicate}|${a.args.join(',')}|${a.polarity}`;
+    if (!seen.has(k)) { seen.add(k); out.push(a); }
   }
   return out.filter((a) => a.args.every(Boolean));
 }
@@ -260,27 +260,41 @@ export function transitiveClosure(atoms: readonly SoilAtom[]): SoilAtom[] {
   const out: SoilAtom[] = [];
   for (const pred of TRANSITIVE) {
     const edges = atoms.filter((a) => a.predicate === pred && a.polarity === 'POSITIVE' && a.args.length === 2);
-    const adj = new Map<string, string[]>();
-    for (const e of edges) adj.set(e.args[0], [...(adj.get(e.args[0]) ?? []), e.args[1]]);
+    const adj = new Map<string, SoilAtom[]>();
+    for (const e of edges) adj.set(e.args[0], [...(adj.get(e.args[0]) ?? []), e]);
     const direct = new Set(edges.map((e) => `${e.args[0]}>${e.args[1]}`));
     for (const start of adj.keys()) {
-      const seen = new Set([start]); const queue = [...(adj.get(start) ?? [])];
+      // BFS carrying weakest premise tier: derived atom never promoted
+      // above its weakest link (WEB_PROSE chain stays WEB_PROSE).
+      const best = new Map<string, ProvenanceTier>([[start, 'USER']]);
+      const queue: Array<{node:string;tier:ProvenanceTier;root:string;wazn:SoilAtom['wazn']}> =
+        (adj.get(start) ?? []).map((e) => ({node:e.args[1],tier:e.provenance.tier,root:e.root,wazn:e.wazn}));
       while (queue.length) {
         const cur = queue.shift()!;
-        if (seen.has(cur)) continue;
-        seen.add(cur);
-        if (!direct.has(`${start}>${cur}`)) {
-          const proto = edges[0];
-          out.push({ ...proto, id: `CLOSURE-${pred}-${start}-${cur}`,
-            args: [start, cur],
-            provenance: { tier: 'AXIOM', source: `transitive-closure:${pred}`,
-              claim: `${pred} chain ${start} -> ... -> ${cur}` } });
+        const prev = best.get(cur.node);
+        if (prev && TIER_RANK[prev] >= TIER_RANK[cur.tier]) continue;
+        best.set(cur.node, cur.tier);
+        if (cur.node !== start && !direct.has(`${start}>${cur.node}`)) {
+          out.push({ id: `CLOSURE-${pred}-${start}-${cur.node}`, root: cur.root, wazn: cur.wazn,
+            predicate: pred, args: [start, cur.node], polarity: 'POSITIVE', verified: false,
+            provenance: { tier: cur.tier, source: `transitive-closure:${pred}`,
+              claim: `${pred} chain ${start} -> ... -> ${cur.node} (weakest premise ${cur.tier})` } });
         }
-        queue.push(...(adj.get(cur) ?? []));
+        for (const e of adj.get(cur.node) ?? []) {
+          const tier = TIER_RANK[e.provenance.tier] < TIER_RANK[cur.tier] ? e.provenance.tier : cur.tier;
+          queue.push({node:e.args[1],tier,root:e.root,wazn:e.wazn});
+        }
       }
     }
   }
   return out;
+}
+
+/** Turn-2 relevance gate: goal must share an entity or predicate with
+ *  prior atoms, else soil state must not hijack an unrelated topic. */
+export function soilGoalRelevant(goal: SoilAtom, atoms: readonly SoilAtom[]): boolean {
+  const entities = new Set(atoms.flatMap((a) => a.args));
+  return goal.args.some((a) => entities.has(a)) || atoms.some((a) => a.predicate === goal.predicate && goal.args.some((g) => a.args.includes(g)));
 }
 
 export function solveSoilGoal(goal: SoilAtom, atoms: readonly SoilAtom[]): SoilSolveResult {
@@ -292,7 +306,11 @@ export function solveSoilGoal(goal: SoilAtom, atoms: readonly SoilAtom[]): SoilS
     language: 'en', anaphora: [],
   }));
   const res = solveDefeasibleGoal({
-    goal: atomToIR(goal), irFacts: facts, irAttrFacts: [], irRules: waznAxiomRules(), language: 'en',
+    goal: atomToIR(goal), irFacts: facts,
+    irAttrFacts: kept.filter((a) => a.attr).map((a) => ({ kind: 'ATTR_FACT' as const, id: a.id,
+      entity: { kind: 'CONST' as const, key: a.args[0], display: displayKey(a.args[0]) },
+      attr: a.attr!.name, value: a.attr!.value, unit: a.attr!.unit,
+      provenance: `${a.provenance.tier}:${a.provenance.source}`, rawText: a.provenance.claim, language: 'en' as const })), irRules: waznAxiomRules(), language: 'en',
   });
   const provenance = kept.map((a) => `${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}] ← ${a.provenance.tier} ${a.provenance.source}`);
   if (res.status !== 'UNPROVED') {

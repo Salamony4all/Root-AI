@@ -31,7 +31,7 @@ import { VerbFormId } from './phonology';
 import { verifySentence } from './verifier';
 import { parseRootSeed, generateRootFamily } from './rootFamily';
 import { buildVerifierPacket, type VerifierPacket } from './verifierLoop';
-import { parseSoilGoal, type SoilAtom } from './soilIr';
+import { compileSoilClaims, parseSoilGoal, soilGoalRelevant, type SoilAtom } from './soilIr';
 import { buildTemporalPlan, formatTemporalPlan } from './temporalPlanner';
 import {
   ArabicCoreThinkingTrace,
@@ -5631,7 +5631,8 @@ async function processDialogueTurnCore(
     }
 
     // 0.0B3-SOIL-IR: turn-2 reasoning over compiled soil atoms.
-    if ((nextState.soilAtoms?.length ?? 0) > 0 && parseSoilGoal(originalRawInput)) {
+    const soilGoal = parseSoilGoal(originalRawInput);
+    if ((nextState.soilAtoms?.length ?? 0) > 0 && soilGoal && soilGoalRelevant(soilGoal, nextState.soilAtoms!)) {
       const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus, undefined, nextState.soilAtoms);
       if (verifierPacket.reasoning) {
         const proofHash = await sealDialogueTurn({ mode:'SOIL_IR_SOLVER', input: originalRawInput, status: verifierPacket.reasoning.status });
