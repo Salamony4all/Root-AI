@@ -42,7 +42,7 @@ export function rhetoricVector(claim: string): RhetoricVector {
   const roots = t.filter((w) => /^[\u0621-\u064a]{3,}$/.test(w)).map((w) => rootOf(w.replace(/^ال/, '')));
   const persons = new Set(t.filter((w) => /^(أنا|نحن|أنت|أنتم|هو|هي|هم|هن)$/.test(w)).map((w) => /^(أنا|نحن)$/.test(w) ? '1' : /^أنت/.test(w) ? '2' : '3'));
   return {
-    tashbih: t.some((w) => /^(مثل|كأن|كأنما|يشبه|تشبه|شبيه|شبيهة)$/.test(w) || /^كال[\u0621-\u064a]{2,}$/.test(w)),
+    tashbih: t.some((w) => /^(مثل|كأن|كأنما|يشبه|تشبه|شبيه|شبيهة)$/.test(w) || /^(و|ف)?كأن(ها|ه|هما|هم|هن)$/.test(w) || /^كال[\u0621-\u064a]{2,}$/.test(w)),
     qasr: QASR.test(claim) || t.includes('إنما'),
     tawkeed: t.some((w) => /^(إن|إنما|لقد|قد|نفس|عين|كل|أجمع|جميع)$/.test(w)) || /[\u0621-\u064a]نّ/.test(claim),
     taqdim: /^(إياك|إياه|إياها|إياكم)\s/.test(claim.trim()) || /^(في|على|عند|لدى)\s+ال[\u0621-\u064a]+\s+[\u0621-\u064a]/.test(claim.trim()),
