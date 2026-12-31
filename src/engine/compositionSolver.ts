@@ -113,7 +113,7 @@ function candidates(a: SoilAtom): Cand[] {
 }
 
 /** Coherence between two chosen equations in one claim/document. */
-function coherence(a: SoilAtom, b: SoilAtom): number {
+export function coherence(a: SoilAtom, b: SoilAtom): number {
   let s = 0;
   if (a.predicate === b.predicate && a.provenance.claim === b.provenance.claim) s -= 6; // same equation slot in one claim
   if (a.predicate === b.predicate && a.args[0] === b.args[0]) s -= 8; // duplicate equation
