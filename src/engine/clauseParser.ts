@@ -1,6 +1,7 @@
 import type { SoilAtom, ProvenanceTier } from './soilIr';
 import { extractRootFromBareStem } from './unzipper';
 import { DEFAULT_LEXICON } from './lexicon';
+import { resolveDiscourse, isEntityLike } from './discourseGraph';
 const STOP=new Set(['the','a','an','is','are','was','were','be','been','about','approximately','it','its','this','that','of','on','in','to','than','because','due']);
 export function normalizeSoilKey(s:string):string{return s.toLowerCase().replace(/[\u064b-\u0652\u0640]/g,'').replace(/[^a-z0-9\u0621-\u064a]+/g,'_').replace(/^_+|_+$/g,'').split('_').filter(w=>w&&!STOP.has(w)).join('_');}
 export function soilRootOf(term:string):string{const ar=term.match(/[\u0621-\u064a]+/)?.[0];if(ar){const r=extractRootFromBareStem(ar,DEFAULT_LEXICON);if(r&&!r.includes('NON'))return r;}const skel=normalizeSoilKey(term).replace(/_/g,'').replace(/[aeiou]/g,'');return skel.slice(0,3).split('').join('-')||normalizeSoilKey(term);}
@@ -280,6 +281,12 @@ export function parseArabicClause(clause:string,prov:SoilAtom['provenance'],topi
   const emit=(root:string,wazn:SoilAtom['wazn'],predicate:string,args:string[],attr?:SoilAtom['attr'])=>{
     if(args.every(Boolean)) atoms.push(mk({root,wazn,predicate,args,polarity:pol,provenance:prov,...(attr?{attr}:{})}));
   };
+  // enclitic-object VSO: واستعملها الهنود الحمر / نشرها المستعمرون
+  // verb+ها/ه saturates object=topic, following definite NP is subject.
+  {const em=toks[0].match(/^و?([\u0621-\u064a]{3,}?)(ها|ه)$/);
+   if(em&&topic&&/^ال/.test(toks[1]??'')&&!/^ال/.test(em[1])&&!/^م/.test(em[1])&&!/ي$/.test(toks[1])){
+     const subj=arNPAt(toks,1,'subject');
+     if(subj){emit(arVerbRoot(em[1]),'FORM_I_ACTION',clean(em[1]),[subj.text,topic]);return{atoms,topic};}}}
   if(toks[0]==='حيث') toks=toks.slice(toks[1]==='أن'?2:1);
   // بينما contrast split: each side its own subject (يعبر جزؤه الحقيقي عن...)
   {const bi=toks.findIndex((t,idx)=>idx>=2&&t==='بينما');
@@ -1449,7 +1456,7 @@ export function parseDocumentClaims(text:string, source:string, tier:ProvenanceT
       if(m){ out.push(mk({root:'ش-ر-ط',wazn:'CONDITIONAL',predicate:'implies',args:[boundNP(m[1]),boundNP(m[2].split(/\s+/).slice(0,-1).join(' ')||m[2])],polarity:'POSITIVE',provenance:prov})); continue; }
       if(/[\u0621-\u064a]/.test(clause) && (clause.match(/[\u0621-\u064a]/g)!.length > (clause.match(/[a-z]/gi)?.length??0))){
         const arParsed=parseArabicClause(clause,prov,topic);
-        if(arParsed&&arParsed.atoms.length){out.push(...arParsed.atoms);if(!/^حيث\s/.test(clause.trim()))topic=arParsed.topic;lastSubject=arParsed.atoms[0].args[0];continue;}
+        if(arParsed&&arParsed.atoms.length){out.push(...arParsed.atoms);if(isEntityLike(arParsed.topic)&&(!topic||(arParsed.atoms[0]?.predicate==='is_a'&&arParsed.atoms[0]?.args[0]===arParsed.topic&&clause.trim().startsWith(arParsed.topic.split('_')[0]))))topic=arParsed.topic;lastSubject=arParsed.atoms[0].args[0];continue;}
         continue; // compositional parser only: no garbage fallback atoms
         const arNeg=/(^|\s)(لا|لم|لن|ليس|ليست|غير)(\s|$)/.test(clause);
         const toks=clause.replace(/(^|\s)(لا|لم|لن|ليس|ليست)(\s|$)/g,' ').split(/\s+/).map(t=>t.replace(/[،؛:()«»"]/g,'')).filter(Boolean);
@@ -1558,5 +1565,5 @@ export function parseDocumentClaims(text:string, source:string, tier:ProvenanceT
     }
   }
   const seen=new Set<string>();
-  return out.filter(a=>a.predicate&&a.args.every(Boolean)).filter(a=>{const k=`${a.predicate}|${a.args.join(',')}|${a.polarity}|${a.attr?.value??''}`; if(seen.has(k))return false; seen.add(k); return true;});
+  return resolveDiscourse(out.filter(a=>a.predicate&&a.args.every(Boolean))).filter(a=>{const k=`${a.predicate}|${a.args.join(',')}|${a.polarity}|${a.attr?.value??''}`; if(seen.has(k))return false; seen.add(k); return true;});
 }
