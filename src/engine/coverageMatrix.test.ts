@@ -15,8 +15,8 @@ test('coverage matrix: five domains, equations, honest statuses', () => {
   for (const d of ['alphabet', 'sarf', 'nahw', 'balagha', 'fasaha'] as const)
     assert.ok(sum.byDomain[d].total >= 7, d);
   assert.ok(ARABIC_RULES.every((r) => r.equation.length > 5 && r.evidence.length > 3));
-  assert.equal(sum.missing, 0); assert.ok(sum.partial > 0); // no missing, partials remain: no breakthrough claim
-  assert.ok(sum.highestMissing.length > 0);
+  assert.equal(sum.missing, 0); assert.equal(sum.partial, 0); // all equations implemented+smoke-tested; sealed precision still not crossed, no breakthrough claim
+  assert.equal(sum.highestMissing.length, 0);
 });
 
 test('nahw equations: conditional / istithna / la-nafia', () => {

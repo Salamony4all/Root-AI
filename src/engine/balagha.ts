@@ -3,6 +3,7 @@ import { extractRootFromBareStem } from './unzipper';
 import { DEFAULT_LEXICON } from './lexicon';
 import { hasIstiaara, hasKinaya, hasMajaz, sajPairs } from './ontology';
 import { hasHusnTalil, gharabaOf } from './remainingRules';
+import { tibaqPairs, jinasPairs, iltifatShift, ijazItnaab, tanafurOf, repetitionOf, taqidManawiOf, qiyasViolation } from './partialRules';
 const rootOf = (w: string) => { try { return extractRootFromBareStem(w, DEFAULT_LEXICON); } catch { return ''; } };
 
 /**
@@ -47,11 +48,11 @@ export function rhetoricVector(claim: string): RhetoricVector {
     taqdim: /^(إياك|إياه|إياها|إياكم)\s/.test(claim.trim()) || /^(في|على|عند|لدى)\s+ال[\u0621-\u064a]+\s+[\u0621-\u064a]/.test(claim.trim()),
     hadhf: /^[يتنأ][\u0621-\u064a]{2,}\s/.test(claim.trim()) || /(^|\s)أما\s/.test(claim),
     istifham: INTERROGATIVE.test(claim),
-    tibaq: t.some((w) => /^(عكس|ضد|بينما|أما)$/.test(w)),
-    jinas: roots.some((r, i) => r && roots.indexOf(r) !== i),
-    iltifat: persons.size > 1,
+    tibaq: tibaqPairs(claim).length > 0 || t.some((w) => /^(عكس|ضد|بينما|أما)$/.test(w)),
+    jinas: jinasPairs(claim).length > 0,
+    iltifat: iltifatShift(claim) !== null || persons.size > 1,
     fasaha: fasahaOf(claim),
-    ijaz: t.length ? Math.min(1, 6 / t.length) : 0,
+    ijaz: ijazItnaab(claim).ijaz,
     istiaara: hasIstiaara(claim), kinaya: hasKinaya(claim), saj: sajPairs(claim) > 0, majaz: hasMajaz(claim),
     tawriya: false, husnTalil: hasHusnTalil(claim), gharaba: gharabaOf(claim),
   };
@@ -67,6 +68,10 @@ export function fasahaOf(surface: string): number {
   }
   if (t.some((w) => PARTICLE_ARG.test(w))) score -= 0.3;
   score -= Math.min(0.15, gharabaOf(surface) * 0.15); // FA-04 غرابة
+  score -= tanafurOf(surface) * 0.5; // FA-03 تنافر الحروف
+  score -= repetitionOf(surface) * 0.5; // FA-06 تكرار/تتابع إضافات
+  score -= taqidManawiOf(surface) * 0.4; // FA-07 تعقيد معنوي
+  if (t.some((w) => qiyasViolation(w))) score -= 0.15; // FA-05 مخالفة القياس
   return Math.max(0, Math.min(1, score));
 }
 export const coreKey = (a: SoilAtom) => `${a.predicate}|${a.args.join(',')}|${a.polarity}`;
