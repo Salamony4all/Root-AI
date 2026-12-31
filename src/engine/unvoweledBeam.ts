@@ -1620,6 +1620,110 @@ export function generateTokenVocalizations(
     }
   }
 
+  // Five-verbs 2fs indicative: تكتبين (تَفْعَلِينَ) from singular تكتب.
+  // Subjunctive/jussive drop the ن (لن تكتبي) — same stem, ي-final.
+  const fiveFsMatch = rawSkeleton.match(/^ت(.{2,}?)ين$/);
+  if (fiveFsMatch) {
+    for (const base of generateTokenVocalizations(`ت${fiveFsMatch[1]}`, corpus, ontology)) {
+      if (base.pos !== 'V' || base.mood !== 'indicative') continue;
+      const stemSurface = base.surface.replace(/[\u064B-\u0650\u0652]+$/, '');
+      pushCand({
+        surface: `${stemSurface}ِينَ`, pos: 'V', case: 'None', gender: 'F',
+        number: 'SG', definite: false, root: base.root, pattern: base.pattern,
+        morphCost: Number((base.morphCost + 0.03).toFixed(2)),
+        mood: 'indicative', verbForm: base.verbForm, person: 2,
+      });
+    }
+  }
+
+  // Quadriliteral verb فَعْلَلَ / يُفَعْلِلُ (دحرج، زلزل، وسوس): four
+  // consonantal radicals, no weak letter, root = the four radicals.
+  // Guarded to shapes with no derived verb candidate yet.
+  {
+    const quadPast = rawSkeleton.match(/^([بتثجحخدذرزسشصضطظعغقكلمنه])([بتثجحخدذرزسشصضطظعغقكلمنه])([بتثجحخدذرزسشصضطظعغقكلمنه])([بتثجحخدذرزسشصضطظعغقكلمنه])$/); // و/ف-initial = conjunction proclitic shape, not quad
+    const quadPres = rawSkeleton.match(/^[يتنأ]([بتثجحخدذرزسشصضطظعغقكلمنه])([بتثجحخدذرزسشصضطظعغقكلمنه])([بتثجحخدذرزسشصضطظعغقكلمنه])([بتثجحخدذرزسشصضطظعغقكلمنه])$/);
+    if (quadPast && !candidates.some((c) => c.pos === 'V')) {
+      const [, a, b, c, d] = quadPast;
+      pushCand({
+        surface: `${a}َ${b}ْ${c}َ${d}َ`, pos: 'V', case: 'None', gender: 'M',
+        number: 'SG', definite: false, root: `${a}-${b}-${c}-${d}`,
+        pattern: 'فَعْلَلَ', morphCost: 0.12, mood: 'past',
+      });
+    }
+    if (quadPres && !rawSkeleton.startsWith('ال') && !candidates.some((c) => c.pos === 'V' && c.mood === 'indicative')) {
+      const [, a, b, c, d] = quadPres;
+      const prefix = rawSkeleton[0];
+      pushCand({
+        surface: `${prefix}ُ${a}َ${b}ْ${c}ِ${d}ُ`, pos: 'V', case: 'None',
+        gender: prefix === 'ت' ? 'F' : 'M', number: 'SG', definite: false,
+        root: `${a}-${b}-${c}-${d}`, pattern: 'يُفَعْلِلُ', morphCost: 0.12,
+        mood: 'indicative',
+      });
+    }
+  }
+
+  // Five nouns (الأسماء الخمسة) + pronoun: case is the long vowel itself
+  // (أخوك Nom و / أخاك Acc ا / أخيك Gen ي). Root = stem consonants + و.
+  {
+    const fiveNoun = rawSkeleton.match(/^(اب|اخ|حم|ف|ذ)(و|ا|ي)(ك|ه|ها|هم|هن|ي|نا|كم|كن)$/);
+    if (fiveNoun && !(fiveNoun[1] === 'ذ' && fiveNoun[3] === 'ك')) {
+      const [, stem, vowel, pron] = fiveNoun;
+      const caseOf: GrammaticalCase = vowel === 'و' ? 'Nom' : vowel === 'ا' ? 'Acc' : 'Gen';
+      const vowelSurface = vowel === 'و' ? 'ُو' : vowel === 'ا' ? 'َا' : 'ِي';
+      const pronSurface = pron === 'ك' ? 'كَ' : pron === 'ه' ? 'هُ' : pron === 'ها' ? 'هَا'
+        : pron === 'هم' ? 'هُمْ' : pron === 'هن' ? 'هُنَّ' : pron === 'ي' ? 'ي'
+        : pron === 'نا' ? 'نَا' : pron === 'كم' ? 'كُمْ' : 'كُنَّ';
+      pushCand({
+        surface: `${stem.replace(/^ا/,'أ')}${vowelSurface}${pronSurface}`, pos: 'N', case: caseOf,
+        gender: 'M', number: 'SG', definite: true,
+        root: stem.length === 2 ? `${stem[0].replace('ا','أ')}-${stem[1]}-و` : 'ذ-و',
+        pattern: 'FIVE_NOUN', morphCost: 0.04, isHuman: true,
+      });
+    }
+  }
+
+  // Elative أَفْعَل (أفضل، أكبر): diptote noun, root attested in corpus.
+  // Acc/Gen share fatha surface; comparison من licensed by grammar.
+  {
+    const elative = rawSkeleton.match(/^ا([ب-غف-ي])([ب-غف-ي])([ب-غف-ي])$/);
+    if (elative) {
+      const [, a, b, c] = elative;
+      const rootKey = `${a}-${b}-${c}`;
+      if (corpus.roots.some((r) => r.root === rootKey)) {
+        for (const f of [
+          { v: 'ُ', c: 'Nom' as GrammaticalCase },
+          { v: 'َ', c: 'Acc' as GrammaticalCase },
+          { v: 'َ', c: 'Gen' as GrammaticalCase },
+        ]) {
+          pushCand({
+            surface: `أَ${a}ْ${b}َ${c}${f.v}`, pos: 'N', case: f.c, gender: 'M',
+            number: 'SG', definite: false, root: rootKey, pattern: 'ELATIVE',
+            morphCost: 0.08,
+          });
+        }
+      }
+    }
+  }
+
+  // Defective imperative اِرْمِ/اِدْعُ/اِقْضِ: hamzat-wasl + two radicals,
+  // weak final radical deleted, attested weak root decides ي vs و.
+  {
+    const defImp = rawSkeleton.match(/^ا([ب-غف-ي])([ب-غف-ي])$/);
+    if (defImp && !candidates.some((c) => c.mood === 'imperative')) {
+      const [, a, b] = defImp;
+      for (const weak of ['ي', 'و'] as const) {
+        if (!corpus.roots.some((r) => r.root === `${a}-${b}-${weak}`)) continue;
+        pushCand({
+          surface: weak === 'ي' ? `اِ${a}ْ${b}ِ` : `اُ${a}ْ${b}ُ`,
+          pos: 'V', case: 'None', gender: 'M', number: 'SG', definite: false,
+          root: `${a}-${b}-${weak}`, pattern: 'IMPERATIVE', morphCost: 0.1,
+          mood: 'imperative',
+        });
+        break;
+      }
+    }
+  }
+
   // Past-tense person/number suffixes on a derived past stem:
   // كتبوا (M PL وا), كتبا (M DU ا), كتبتا (F DU تا), كتبتُ/كتبتَ/كتبتِ
   // (1/2 person تُ/تَ/تِ). The 3sg stem must itself derive as a verb.
@@ -2582,6 +2686,8 @@ function isPlausibleSlotCombo(combo: BeamTokenCandidate[]): boolean {
       // Double-Accusative (ظننتُ الطالبَ مجتهدًا): verifier's ditransitive gate decides.
       if (canTakeCase(b, 'Acc') && canTakeCase(c, 'Acc') && !b.isConstructBare && !c.isConstructBare) return true;
       if (b.hasPrepProclitic && canTakeCase(b, 'Gen') && canTakeCase(c, 'Gen')) return true;
+      // V + subject Nom + prep-proclitic PP (اِتَّصَلَ الطالبُ بالمعلمِ)
+      if (canTakeCase(b, 'Nom') && !b.isConstructBare && c.hasPrepProclitic && canTakeCase(c, 'Gen')) return true;
       if (b.case === c.case && (b.case === 'Acc' || b.case === 'Nom') && b.definite === c.definite && !b.isConstructBare && !c.isConstructBare) return true;
       if (b.isConstructBare || c.isConstructBare) return false;
       const bCanNom = canTakeCase(b, 'Nom');

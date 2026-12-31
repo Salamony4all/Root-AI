@@ -2313,6 +2313,74 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
         });
       }
     }
+    // Quadriliteral verb دَحْرَجَ / يُدَحْرِجُ: four radicals فَعْلَلَ.
+    if (!candidates.some((c) => c.pos === 'V')) {
+      const quadPast = cleanSurface.match(/^([ب-غف-ي])َ([ب-غف-ي])ْ([ب-غف-ي])َ([ب-غف-ي])َ$/);
+      const quadPres = cleanSurface.match(/^[يتنأ]ُ([ب-غف-ي])َ([ب-غف-ي])ْ([ب-غف-ي])ِ([ب-غف-ي])ُ$/);
+      const q = quadPast ?? quadPres;
+      if (q) {
+        candidates.push({
+          surface: cleanSurface, root: `${q[1]}-${q[2]}-${q[3]}-${q[4]}`,
+          pattern: quadPast ? 'فَعْلَلَ' : 'يُفَعْلِلُ', pos: 'V',
+          gender: cleanSurface.startsWith('ت') ? 'F' : 'M',
+          case: 'None', case_type: 'unmarked', definite: false,
+          role: 'verb', gloss: 'Quadriliteral verb (فعلل)',
+          mood: quadPast ? 'past' : 'indicative', number: 'SG',
+        });
+      }
+      // Five-verbs 2fs تَكْتُبِينَ: present stem + ينَ, person 2 F.
+      if (/^ت/.test(cleanSurface) && /ِينَ$/.test(cleanSurface) && bareR.length >= 6) {
+        candidates.push({
+          surface: cleanSurface,
+          root: extractRootFromBareStem(bareR.slice(1, -2), corpus, cleanSurface),
+          pattern: 'تَفْعَلِينَ', pos: 'V', gender: 'F',
+          case: 'None', case_type: 'unmarked', definite: false,
+          role: 'present_2fs', gloss: 'Five-verbs 2fs (تكتبين)',
+          mood: 'indicative', number: 'SG', person: 2,
+        } as never);
+      }
+    }
+    // Five nouns + pronoun: أَخَاكَ Acc / أَخُوكَ Nom / أَخِيكَ Gen.
+    {
+      const fiveNoun = bareR.match(/^([اأ]ب|[اأ]خ|حم|ف|ذ)(و|ا|ي)(ك|ه|ها|هم|هن|ي|نا|كم|كن)$/);
+      if (fiveNoun && !(fiveNoun[1] === 'ذ' && fiveNoun[3] === 'ك') && !candidates.some((c) => c.pattern === 'FIVE_NOUN')) {
+        const [, stem, vowel] = fiveNoun;
+        candidates.push({
+          surface: cleanSurface,
+          root: stem.length === 2 ? `${stem[0].replace('ا', 'أ')}-${stem[1]}-و` : 'ذ-و',
+          pattern: 'FIVE_NOUN', pos: 'N', gender: 'M',
+          case: vowel === 'و' ? 'Nom' : vowel === 'ا' ? 'Acc' : 'Gen',
+          case_type: 'explicit', definite: true,
+          role: 'five_noun', gloss: 'Five nouns (الأسماء الخمسة)',
+          number: 'SG', hasTanwin: false, isHuman: true,
+        });
+      }
+      // Elative أَفْضَلُ/أَفْضَلَ diptote.
+      const elative = cleanSurface.match(/^أَ([ب-غف-ي])ْ([ب-غف-ي])َ([ب-غف-ي])([َُ])$/);
+      if (elative && caseR !== 'None' && !candidates.some((c) => c.pattern === 'ELATIVE')) {
+        candidates.push({
+          surface: cleanSurface, root: `${elative[1]}-${elative[2]}-${elative[3]}`,
+          pattern: 'ELATIVE', pos: 'N', gender: 'M', case: caseR,
+          case_type: 'explicit', definite: false,
+          role: 'elative', gloss: 'Elative (أفعل التفضيل)',
+          number: 'SG', hasTanwin: false,
+        });
+      }
+    }
+    // Tens number عِشْرِينَ/ثَلَاثُونَ: stem + ون Nom / ين Acc-Gen.
+    {
+      const tens = bareR.match(/^(عشر|ثلاث|اربع|أربع|خمس|ست|سبع|ثمان|تسع)(ون|ين)$/);
+      if (tens && !candidates.some((c) => c.root === 'NUMBER')) {
+        for (const c of (tens[2] === 'ون' ? ['Nom'] : ['Acc', 'Gen']) as GrammaticalCase[]) {
+          candidates.push({
+            surface: cleanSurface, root: 'NUMBER', pattern: 'NUMBER_TENS',
+            pos: 'N', gender: 'M', case: c, case_type: 'explicit',
+            definite: false, role: 'number_tens', gloss: 'Tens number (عشرون)',
+            number: 'PL', hasTanwin: false,
+          });
+        }
+      }
+    }
     // Doubled-final noun الْجَوُّ/الْحَقُّ
     if (/^الْ.َ.[َُِ]ّ?$/.test(cleanSurface) && caseR !== 'None' && !candidates.some((c) => c.pattern === 'فَعْل' && c.definite)) {
       candidates.push({

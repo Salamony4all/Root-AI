@@ -760,6 +760,34 @@ export function buildPhraseChart(tokens: UnzippedToken[]): {
               }
             }
 
+            // 1b. NUMBER + TAMYIZ (عشرين كتابًا، أحد عشر طالبًا): tens/
+            // compound number head + indefinite Acc singular counted noun.
+            if (
+              left.head.root === 'NUMBER' &&
+              left.case !== 'None' &&
+              right.kind === 'NP_SIMPLE' &&
+              right.case === 'Acc' &&
+              !right.definite &&
+              right.number === 'SG'
+            ) {
+              addNP(i, j, {
+                kind: 'NP_IDAFAH',
+                surface: joinSurfaces(tokens, i, j),
+                startIdx: i,
+                endIdx: j,
+                head: { ...left.head, surface: joinSurfaces(tokens, i, j), definite: false },
+                gender: right.gender,
+                number: right.number,
+                case: left.case,
+                definite: false,
+                hasTanwin: false,
+                ...(typeof right.isHuman === 'boolean' ? { isHuman: right.isHuman } : {}),
+                ruleLabel: 'Number + tamyiz (عدد + تمييز)',
+                cost: left.cost + right.cost,
+                children: [left, right],
+              });
+            }
+
             // 2. NAʿT / ADJECTIVE (النعت): 4-way agreement (explicit/taqdīrī case, humanness-adjusted gender & number, definiteness)
             if (right.kind === 'NP_SIMPLE') {
               const natTarget = resolveNominalAgreementTarget(left);
