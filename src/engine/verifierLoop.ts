@@ -5,6 +5,7 @@ import { growOpenWorldAnswer, type GroundedGrowth, type SoilFetcher } from './gr
 import { compileSoilClaims, parseSoilGoal, solveSoilGoal, type SoilAtom, type SoilSolveResult } from './soilIr';
 import { parseDocumentClaims } from './clauseParser';
 import { atomsFromClauseProof } from './beamAtoms';
+import { buildApprovalCard, type ApprovalCard } from './omnideskVerifier';
 import { compressSchema, instantiateSchema, planToGoal, reviseBeliefs, type RevisionReport, type Schema, type Transition } from './awzanAlgebra';
 
 /**
@@ -43,6 +44,8 @@ export interface VerifierPacket {
   revision: RevisionReport | null;
   plan: { path: Transition[]; reached: boolean; missing: string[]; verified: false } | null;
   schemaInstance: SoilAtom[];
+  /** OmniDesk command-spec approval card, when the seed is a command. */
+  commandCard: ApprovalCard | null;
   unresolved: string[];
   choices: VerifierChoice[];
   /** Soil/growth never marks anything verified. */
@@ -69,6 +72,8 @@ export async function buildVerifierPacket(
   const beamAtoms = partialProof ? atomsFromClauseProof(partialProof, 'beam reading', 'STRUCTURED') : [];
   const soilAtoms = documentAtoms.length ? documentAtoms : soil?.claims.length
     ? compileSoilClaims(soil.claims, soil.sources[0] ?? 'web soil', 'WEB_PROSE', corpus) : beamAtoms;
+  const commandCard0 = buildApprovalCard(seed);
+  const commandCard = commandCard0.spec.status === 'SPECIFIED' || commandCard0.spec.status === 'PARTIAL' ? commandCard0 : null;
   const goal = parseSoilGoal(seed);
   const reasoning = goal && priorSoilAtoms.length ? solveSoilGoal(goal, priorSoilAtoms) : null;
   // Live wiring: revision of prior beliefs by new soil, planning to the
@@ -156,6 +161,7 @@ export async function buildVerifierPacket(
         `${unresolved.join(', ') || seed}. Try seeding a root or a narrower question.`,
     );
   }
+  if (commandCard && !family.length && !partialProof && !documentAtoms.length) proseParts.push(commandCard.prose);
   if (!proseParts.length) {
     proseParts.push(
       `I don't have a derivation for "${seed}" yet. Seed a root like ك-ت-ب, ` +
@@ -176,6 +182,7 @@ export async function buildVerifierPacket(
     revision,
     plan,
     schemaInstance,
+    commandCard,
     unresolved,
     choices,
     verified: false,

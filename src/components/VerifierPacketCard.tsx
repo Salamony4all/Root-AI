@@ -147,6 +147,12 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
             </div>
           )}
 
+          {packet.commandCard && (
+            <div className="space-y-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              <p>Command spec (approval required, nothing runs yet): {packet.commandCard.spec.action}({packet.commandCard.spec.target ?? '?'}) [{packet.commandCard.spec.root}/{packet.commandCard.spec.wazn}] · risk {packet.commandCard.spec.risk} · {packet.commandCard.spec.status} · verified: false</p>
+            </div>
+          )}
+
           {packet.unresolved.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span className="text-slate-500 dark:text-slate-400">Unresolved:</span>
