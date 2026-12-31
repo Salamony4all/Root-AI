@@ -24,7 +24,7 @@ export interface DimVector {
 export interface ScoredReading { atom: SoilAtom; dims: DimVector; score: number; repaired: boolean }
 
 const PREP = new Set(['في','على','من','إلى','الى','عن','عند','لدى','بين','حول','نحو','ضد','دون','خلال','أمام','خلف','فوق','تحت','in','on','at','from','to','by','with']);
-const PARTICLE = new Set(['أن','إن','ان','ما','لا','لم','لن','هو','هي','هذا','هذه','ذلك','التي','الذي','كان','يكون','يعد','تعد','يعتبر','ذو','ذات','أي','كل','بعد','قبل','عندما','حيث','بينما','لذا','لذلك','كما','قد','لقد','سوف','يمكن','يتم','تم','أيضا','مثلا','مثلاً','جدا','جدآ','أيضاً','نحو','ذات']);
+const PARTICLE = new Set(['أن','إن','ان','ما','لا','لم','لن','هو','هي','هذا','هذه','ذلك','التي','الذي','كان','يكون','يعد','تعد','يعتبر','ذو','ذات','أي','كل','بعد','قبل','عندما','حيث','بينما','لذا','لذلك','كما','قد','لقد','سوف','يمكن','يتم','تم','التي','الذي','اللذان','اللتان','أيضا','مثلا','مثلاً','جدا','جدآ','أيضاً','نحو','ذات']);
 const REL_OK = new Set(['is_a','contains','part_of','في','على','من','إلى','عن','غير','property','comparative']);
 const strip = (s: string) => s.replace(/[\u064b-\u0652\u0640]/g, '');
 const toks = (claim: string) => strip(claim).replace(/[.,;:!?؟،؛()«»""]/g, ' ').split(/\s+/).filter(Boolean);
@@ -134,9 +134,14 @@ function scoreReading(a: SoilAtom, args: string[]): number {
   return s;
 }
 
+const MODAL = new Set(['يجب','ينبغي','يمكن','وجب']);
+const PRON_ARG = new Set(['إليها','إليه','فيها','فيه','منها','منه','بها','به','عليها','عليه','بينه','بينها','ذلك','هذا','هذه']);
 const garbage = (a: SoilAtom): boolean =>
+  MODAL.has(strip(a.predicate)) ||
   (PARTICLE.has(strip(a.predicate)) && !REL_OK.has(a.predicate)) ||
-  a.args.some((x) => PARTICLE.has(x)) ||
+  a.args.some((x) => PARTICLE.has(x) || PRON_ARG.has(x)) ||
+  /^ت[ء-ي]{2}ي[ء-ي]ها$/.test(strip(a.predicate)) || // tafil masdar+enclitic لتمييزها, not a verb
+
   (a.args.length >= 2 && a.args[0] === a.args[1]) ||
   (!REL_OK.has(a.predicate) && !/^[\u0621-\u064a]-[\u0621-\u064a](-[\u0621-\u064a])?$/.test(a.root) && /[\u0621-\u064a]/.test(a.predicate));
 
@@ -150,14 +155,18 @@ export function rerankMultiDim(atoms: readonly SoilAtom[]): ScoredReading[] {
     if (/[=µ]/.test(a.provenance.claim) && !REL_OK.has(a.predicate)) continue; // equation/definition list, not prose claim
     if (a.args.some((x) => /^(إما|هناك)/.test(x))) continue;
     const base = scoreReading(a, a.args);
-    const chunks = [...new Set(npChunks(a.provenance.claim).filter((c) => !c.prep).map((c) => c.k))].filter((c) => !/^[يتنأ][\u0621-\u064a]{3,}(_|$)/.test(c) && !/^(ففي|وفي|بال|لل|فب|إما)/.test(c) && !/_(التي|الذي)$/.test(c));
+    const claimToks = toks(a.provenance.claim);
+    const pPos = claimToks.findIndex((w) => strip(w).replace(/^و/, '') === strip(a.predicate).replace(/^و/, ''));
+    const chunkObjs = npChunks(a.provenance.claim).filter((c) => !c.prep);
+    const chunks = [...new Set(chunkObjs.map((c) => c.k))].filter((c) => !/^[يتنأ][\u0621-\u064a]{3,}(_|$)/.test(c) && !/^(ففي|وفي|بال|لل|فب|إما)/.test(c) && !/_(التي|الذي)$/.test(c));
+    const subjChunks = chunks.filter((c) => pPos < 0 || arFormOf(strip(a.predicate)) === 'VII' || chunkObjs.some((x) => x.k === c && x.pos < pPos));
     const cands: string[][] = [];
     if (a.args.length === 2) cands.push([a.args[1], a.args[0]]);
     for (const c of chunks) {
-      if (c !== a.args[0]) cands.push(a.args.length === 2 ? [c, a.args[1]] : [c]);
+      if (c !== a.args[0] && subjChunks.includes(c)) cands.push(a.args.length === 2 ? [c, a.args[1]] : [c]);
       if (a.args.length === 2 && c !== a.args[1] && c !== a.args[0]) cands.push([a.args[0], c]);
     }
-    if (a.args.length === 2) { cands.push([a.args[0]]); for (const c of chunks) if (c !== a.args[0]) cands.push([c]); }
+    if (a.args.length === 2 && !/^(ينطبق|تنطبق|تقاس|يقاس|يتناسب|تتناسب)$/.test(strip(a.predicate)) && !REL_OK.has(a.predicate)) { cands.push([a.args[0]]); for (const c of subjChunks) if (c !== a.args[0]) cands.push([c]); }
     let best = a.args, bestScore = base;
     for (const c of cands) {
       if (c.length === 2 && c[0] === c[1]) continue;

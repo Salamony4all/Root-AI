@@ -376,8 +376,137 @@ export function parseArabicClause(clause:string,prov:SoilAtom['provenance'],topi
   }
   // discourse head: وبالرغم من أن NP verb... -> inner clause valency
   if(/^(وبالرغم|بالرغم)$/.test(toks[0])&&toks[1]==='من'&&toks[2]==='أن') toks=toks.slice(3);
-  if(toks[0]==='على'&&toks[1]==='الرغم'&&toks[2]==='من'&&toks[3]==='أن') toks=toks.slice(4);
+  if(toks[0]==='على'&&toks[1]==='الرغم'&&toks[2]==='من'&&/^(أن|أنه|أنها)$/.test(toks[3]??'')) toks=toks.slice(3);
   if(/^(لافتا|مشيرا)$/.test(toks[0])&&toks[1]==='إلى'&&toks[2]==='أن') toks=toks.slice(3);
+  if(/^(عادة|غالبا)$/.test(toks[0])&&toks[1]==='ما') toks=toks.slice(2);
+  if(toks[0]==='إلا'&&toks[1]==='أن') toks=toks.slice(2);
+  if(toks[0]==='من'&&toks[1]==='الملاحظ'&&toks[2]==='أن') toks=toks.slice(3);
+  if(toks[0]==='كما') toks=toks.slice(1);
+  if(toks[0]==='بوجه'&&toks[1]==='عام') toks=toks.slice(2);
+  if(toks[0]==='بشكل'&&toks[1]==='عام') toks=toks.slice(2);
+  // يشار إليها (pronoun object, naming elsewhere) / لتمييزها عن NP
+  // purpose masdar+enclitic: adjuncts, mint nothing.
+  if(toks.some((t,i)=>/^(يشار|تشار)$/.test(t)&&/^(إليها|إليه|إليهما)$/.test(toks[i+1]??''))){
+    const ai=toks.findIndex(t=>/^(أنه|أنها)$/.test(t));
+    if(ai>0&&topic){const o=arNPAt(toks,ai+1);if(o){emit(soilRootOf(o.text),'IS_A','is_a',[topic,o.text]);return{atoms,topic};}}
+    return null;}
+  if(/^ل[\u0621-\u064a]{3,}ها$/.test(toks[0])&&toks[1]==='عن') return null;
+  // يمكن أن verb NP إلى NP (modal causative): subject after verb
+  if(toks[0]==='يمكن'&&toks[1]==='أن'&&/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[2]??'')&&!/^(يكون|تكون)$/.test(toks[2])){
+    const subj=arNPAt(toks,3,'subject');
+    if(subj){const ii=toks.findIndex((t,idx)=>idx>=subj.end&&/^(إلى|على|في|من)$/.test(t));
+      const objs=ii>0?arObjects(toks,ii+1):arObjects(toks,subj.end);
+      if(objs.length)for(const o of objs)emit(arVerbRoot(toks[2]),'FORM_I_ACTION',clean(toks[2]),[subj.text,o]);
+      else emit(arVerbRoot(toks[2]),'FORM_I_ACTION',clean(toks[2]),[subj.text]);
+      return{atoms,topic:topic||subj.text};}
+  }
+  // Form VI mutual governing مع: معدل فقدان الحرارة لجسم ما يتناسب مع الفرق
+  {
+    const vi=toks.findIndex((t,idx)=>idx>=1&&idx<=7&&arFormOf(t)==='VI'&&toks[idx+1]!==undefined&&!/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[0]));
+    const mi=toks.findIndex((t,idx)=>idx>vi&&t==='مع');
+    if(vi>0&&mi>vi){
+      let subj:ArNP|null=null;
+      for(const st of [0,1,2]){const cand=arNPAt(toks,st,'subject');if(cand&&cand.end<=vi&&(!subj||cand.text.length>subj.text.length))subj=cand;}
+      const objs=arObjects(toks,mi+1);
+      if(subj&&objs.length){for(const o of objs)emit(arVerbRoot(toks[vi]),'FORM_I_ACTION',clean(toks[vi]),[subj.text,o]);return{atoms,topic:topic||subj.text};}
+    }
+  }
+  {const ei=toks.findIndex((t,idx)=>idx>=2&&t==='إلا'&&toks[idx+1]==='أن');
+   if(ei>0){const l=parseArabicClause(toks.slice(0,ei).join(' '),prov,topic);const r=parseArabicClause(toks.slice(ei+2).join(' '),prov,topic);
+     if(l)atoms.push(...l.atoms);if(r)atoms.push(...r.atoms);if(atoms.length)return{atoms,topic};}}
+  // أنه/أنها + passive/imperfect verb: subject is topic (أنه يناقش كطريقة)
+  if(/^(أنه|أنها|بأنه|بأنها)$/.test(toks[0])&&!topic) return null;
+  if(/^(أنه|أنها|بأنه|بأنها)$/.test(toks[0])&&topic&&/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[1]??'')){
+    emit(arVerbRoot(toks[1]),'FORM_I_ACTION',clean(toks[1]),[topic]);
+    return {atoms,topic};
+  }
+  // modal يجب/ينبغي عدم الخلط بينه وبين NP: negated identity, not a
+  // يجب predicate; يشار إليها باسم NP naming in same clause kept.
+  if(/^(يجب|ينبغي|وجب)$/.test(toks[0])){
+    const bi=toks.findIndex(t=>/^(بينه|بينها|بينهما)$/.test(t));
+    if(toks[1]==='عدم'&&bi>0&&toks[bi+1]==='وبين'){
+      const other=arNPAt(toks,bi+2,'subject');
+      if(other&&topic) atoms.push(mk({root:soilRootOf(other.text),wazn:'IS_A',predicate:'is_a',args:[topic,other.text],polarity:'NEGATIVE',provenance:prov}));
+      const ni=toks.findIndex(t=>t==='باسم');
+      if(ni>0){const nm=arNPAt(toks,ni+1);if(nm&&other)emit(soilRootOf(nm.text),'IS_A','is_a',[other.text,nm.text]);}
+      if(atoms.length)return{atoms,topic};
+    }
+    if(toks[1]==='أن'&&toks[2]){const inner=parseArabicClause(toks.slice(2).join(' '),prov,topic);if(inner)return inner;}
+    return null; // modality dimension only, never core predicate يجب
+  }
+  // ينص/تنص NP على أن clause: outer statement atom + inner clause atoms
+  {
+    const vi=toks.findIndex(t=>/^(ينص|تنص|نص|نصت)$/.test(t));
+    if(vi>=0&&toks[vi+1]&&!/^(على|أن)$/.test(toks[vi+1])||vi===0){
+      const ai=toks.findIndex((t,idx)=>idx>vi&&t==='أن'&&toks[idx-1]==='على');
+      if(ai>vi){
+        let subj=vi>0?arNPAt(toks,0,'subject'):arNPAt(toks,vi+1,'subject');
+        if(subj&&toks[subj.end]&&!/^ال/.test(toks[subj.end])&&!AR_PREP.has(toks[subj.end])&&toks[subj.end+1]==='على')subj={text:clean(subj.text+' '+toks[subj.end]),end:subj.end+1};
+        const inner=parseArabicClause(toks.slice(ai+1).join(' '),prov,topic);
+        const innerSubj=inner?.atoms[0]?.args[0];
+        if(subj&&innerSubj)emit('ن-ص-ص','FORM_I_ACTION','ينص',[subj.text,innerSubj]);
+        if(inner)atoms.push(...inner.atoms);
+        if(atoms.length)return{atoms,topic:topic||subj?.text||''};
+      }
+    }
+  }
+  // ينطبق/تنطبق governing على/في: SVO (التعريف ينطبق في سياقات) and
+  // VSO (ينطبق هذا القانون عندما...) — place dimension is the object.
+  {
+    const vi=toks.findIndex(t=>/^(ينطبق|تنطبق|ينطبقان|تنطبقان)$/.test(t));
+    if(vi>=0){
+      let subj:ArNP|null=null;
+      if(vi>0){for(const st of [vi-3,vi-2,vi-1]){if(st<0)continue;let s0=st;if(/^(هذا|هذه|ذلك|تلك)$/.test(toks[s0]))s0++;const cand=arNPAt(toks,s0,'subject');if(!subj&&cand&&(cand.end===vi||(/^ل[\u0621-\u064a]{2,}$/.test(toks[cand.end]??'')&&cand.end+1<=vi)))subj={text:cand.text,end:vi};}
+        if(!subj){const s=arNPAt(toks,0,'subject');if(s&&s.end<=vi)subj={text:s.text,end:vi};}}
+      if(!subj&&toks[vi+1]){let si=vi+1;if(/^(هذا|هذه|ذلك|تلك)$/.test(toks[si]))si++;subj=arNPAt(toks,si,'subject');}
+      let oi=vi+1; while(oi<toks.length&&/^(فقط|أيضا|عادة|غالبا)$/.test(toks[oi]))oi++;
+      if(subj&&oi===vi+1&&subj.end>vi)oi=subj.end;
+      while(oi<toks.length&&/^(فقط|أيضا|عادة|غالبا)$/.test(toks[oi]))oi++;
+      if(subj&&/^(على|في)$/.test(toks[oi]??'')){
+        const objs=arObjects(toks,oi);
+        for(const o of objs)emit('ط-ب-ق','FORM_I_ACTION','ينطبق',[subj.text,o]);
+        if(atoms.length)return{atoms,topic:topic||subj.text};
+      }
+      if(subj&&vi===0){emit('ط-ب-ق','FORM_I_ACTION','ينطبق',[subj.text]);return{atoms,topic:topic||subj.text};}
+    }
+  }
+  // تقاس/يقاس بالنسبة إلى NP, بـNP, منها/منه: measured subject is
+  // topic/antecedent or preceding NP; reference is place dimension.
+  {
+    const vi=toks.findIndex(t=>/^(تقاس|يقاس|تقاسان|يقاسان)$/.test(t));
+    if(vi>=0&&!toks.some(t=>/^(تسمى|يسمى|تدعى|يدعى)$/.test(t)||/^\d/.test(t))){
+      let subj:ArNP|null=null;
+      if(vi>0){const s=arNPAt(toks,0,'subject');if(s&&s.end<=vi)subj=s;}
+      let oi=vi+1;
+      if(!subj&&toks[oi]&&/^ال/.test(toks[oi])){const s=arNPAt(toks,oi,'subject');if(s&&(toks[s.end]==='بالنسبة'||/^ب/.test(toks[s.end]??''))){subj=s;oi=s.end;}}
+      if(toks[oi]==='بالنسبة'&&toks[oi+1]==='إلى')oi+=2;
+      else if(/^(بها|به|منها|منه|عليها|عليه)$/.test(toks[oi]??'')){const inner=arNPAt(toks,oi+1,'subject');if(inner&&topic){emit('ق-ي-س','FORM_I_ACTION','تقاس',[inner.text,topic]);return{atoms,topic};}oi++;}
+      const ui=toks.findIndex((t,idx)=>idx>vi&&/^(بوحدة|بمقياس|بوحدات)$/.test(t));
+      const objs=ui>0?arObjects(toks,ui):(oi<toks.length?arObjects(toks,oi):[]);
+      const subjText=subj?.text||topic;
+      if(subjText&&objs.length){for(const o of objs)emit('ق-ي-س','FORM_I_ACTION','تقاس',[subjText,o]);return{atoms,topic:topic||subjText};}
+      if(subjText){emit('ق-ي-س','FORM_I_ACTION','تقاس',[subjText]);return{atoms,topic:topic||subjText};}
+    }
+  }
+  // SVO contains definite/dual object: انتقال الحرارة يشمل عمليتي
+  // التوصيل الحراري والإزاحة — dual idafa head drops, annexes contained.
+  {
+    const vi=toks.findIndex((t,idx)=>idx>=1&&/^(يشمل|تشمل|يضم|تضم|يتضمن|تتضمن|يحتوي|تحتوي)$/.test(t));
+    if(vi>0&&toks[vi+1]){
+      const subj=arNPAt(toks,0,'subject');
+      if(subj&&subj.end<=vi){
+        let objs=arObjects(toks,vi+1);
+        objs=objs.flatMap(o=>o.split(/_و(?=ال)/)).map(o=>{const p=o.split('_');return p.length>1&&/(تي|تا|ي)$/.test(p[0])&&!/^ال/.test(p[0])?p.slice(1).join('_'):o;});
+        if(objs.length){for(const o of objs)emit(arVerbRoot(toks[vi]),'IS_A','contains',[subj.text,o]);return{atoms,topic:subj.text};}
+      }
+    }
+  }
+  // VSO تؤدي NP إلى masdar-NP: causative object after إلى
+  if(/^(يؤدي|تؤدي)$/.test(toks[0])){
+    const subj=arNPAt(toks,1,'subject');
+    if(subj){const ii=toks.findIndex((t,idx)=>idx>=subj.end&&t==='إلى');
+      if(ii>0){const objs=arObjects(toks,ii+1);for(const o of objs)emit('أ-د-ي','FORM_I_ACTION','يؤدي',[subj.text,o]);if(atoms.length)return{atoms,topic:topic||subj.text};}}
+  }
   // dual naming valency: ... في موضعين يسميان X وY (subject = dual NP,
   // names are objects; main clause atom kept by recursion on the left)
   {
@@ -479,6 +608,10 @@ export function parseArabicClause(clause:string,prov:SoilAtom['provenance'],topi
           const objs=toks[rest+2]==='من'?arObjects(toks,rest+2):[];
           emit(soilRootOf(toks[rest+1]),'PROPERTY',pred,[subj.text,...objs.slice(0,1)]);
           return {atoms,topic:topic||subj.text};
+        }
+        if(/^ال/.test(toks[rest])){ // يكون الحمل الشكل السائد: definite predicate is_a
+          const pred=arNPAt(toks,rest);
+          if(pred&&pred.text!==subj.text){emit(soilRootOf(pred.text),'IS_A','is_a',[subj.text,pred.text]);return {atoms,topic:subj.text};}
         }
         if(ki>0&&ki<=4&&!/^ال/.test(toks[rest])&&!/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[rest])){
           const pred=arTanwin(toks[rest]); const objs=arObjects(toks,rest+1);
