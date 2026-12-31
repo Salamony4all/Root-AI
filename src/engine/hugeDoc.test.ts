@@ -61,3 +61,23 @@ test('pasted huge document packet: clean prose, mechanism in card data', async (
   assert.ok(p.prose.length < 400 && !/soil atoms|verified: false|chunk|predicate/i.test(p.prose), p.prose);
   assert.ok(p.growth.includes('Document atoms'));
 });
+
+// Precision round (tuning curriculum = Photosynthesis above): subject/
+// predicate selection, topic coreference, relation typing, turn-2 goals.
+test('precision: topic coref, passive, ss-noun agreement, Arabic nominal/VSO', () => {
+  const en = parseDocumentClaims(EN + ' Water is split by enzymes. The process produces oxygen. They release it into the atmosphere.', 'wikipedia');
+  const has = (pred: string, a0: string, a1?: string) => en.some((a) => a.predicate === pred && a.args[0] === a0 && (a1 === undefined || a.args[1] === a1));
+  assert.ok(has('occur', 'photosynthesis', 'darkness'));
+  assert.ok(has('release', 'oxygen', 'waste_product'));
+  assert.ok(has('split', 'enzymes', 'water'));
+  assert.ok(has('produce', 'photosynthesis', 'oxygen'));
+  assert.ok(en.every((a) => a.verified === false && a.provenance.tier === 'WEB_PROSE'));
+  const ar = parseDocumentClaims(AR + ' تنتج النباتات الأكسجين. هذا الأكسجين يأتي من الماء.', 'wikipedia');
+  assert.ok(ar.some((a) => a.predicate === 'is_a' && a.args[0] === 'التركيب_الضوئي' && a.args[1] === 'عملية'));
+  assert.ok(ar.some((a) => a.predicate === 'تنتج' && a.args[0] === 'النباتات' && a.args[1] === 'الأكسجين'));
+  assert.ok(ar.some((a) => a.predicate === 'يأتي' && a.args[0] === 'الأكسجين' && a.args[1] === 'الماء'));
+  const atoms = parseDocumentClaims(EN, 'wikipedia');
+  assert.equal(solveSoilGoal(parseSoilGoal('Do plants perform photosynthesis?')!, atoms).status, 'PROVED_TRUE');
+  assert.equal(solveSoilGoal(parseSoilGoal('Does photosynthesis occur in darkness?')!, atoms).status, 'PROVED_FALSE');
+  assert.equal(solveSoilGoal(parseSoilGoal('Is zorblax a mineral?')!, atoms).status, 'UNPROVED');
+});

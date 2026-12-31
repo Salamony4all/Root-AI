@@ -221,6 +221,14 @@ export function parseSoilGoal(input: string): SoilAtom | null {
       args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[2])], polarity: 'POSITIVE',
       provenance: { tier: 'USER', source: 'query', claim: input } });
   }
+  if ((m = s.match(/^(?:do|does|did)\s+(.+)$/i)) && !/\b(cause|interact with|contain|depend on|prevent|increase|decrease|require)\b/i.test(m[1])) {
+    const toks=m[1].split(/\s+/).filter(Boolean);
+    const vi=/^(the|a|an)$/i.test(toks[0])?2:1;
+    if(toks.length>vi+1){const verb=toks[vi].toLowerCase().replace(/ies$/,'y').replace(/s$/,'');
+      return atom({root:soilRootOf(verb),wazn:'FORM_I_ACTION',predicate:verb,
+        args:[normalizeSoilKey(toks.slice(0,vi).join(' ')),normalizeSoilKey(toks.slice(vi+1).join(' '))],polarity:'POSITIVE',
+        provenance:{tier:'USER',source:'query',claim:input}});}
+  }
   if ((m = s.match(/^does\s+(.+?)\s+(cause|interact with)\s+(.+)$/i))) {
     const pred = m[2].toLowerCase().startsWith('cause') ? 'causes' : 'interacts_with';
     return atom({ root: 'س-ب-ب', wazn: pred === 'causes' ? 'FORM_IV_CAUSATIVE' : 'FORM_VI_MUTUAL',
@@ -295,9 +303,9 @@ export function transitiveClosure(atoms: readonly SoilAtom[]): SoilAtom[] {
 
 /** Turn-2 relevance gate: goal must share an entity or predicate with
  *  prior atoms, else soil state must not hijack an unrelated topic. */
+const headMatch=(x:string,y:string)=>{const a=new Set(x.split('_')),b=new Set(y.split('_'));return [...a].every(t=>b.has(t))||[...b].every(t=>a.has(t));};
 export function soilGoalRelevant(goal: SoilAtom, atoms: readonly SoilAtom[]): boolean {
-  const entities = new Set(atoms.flatMap((a) => a.args));
-  return goal.args.some((a) => entities.has(a)) || atoms.some((a) => a.predicate === goal.predicate && goal.args.some((g) => a.args.includes(g)));
+  return atoms.some((a)=>a.args.some((x)=>goal.args.some((g)=>headMatch(x,g))));
 }
 
 export function solveSoilGoal(goal: SoilAtom, atoms: readonly SoilAtom[]): SoilSolveResult {
@@ -321,6 +329,8 @@ export function solveSoilGoal(goal: SoilAtom, atoms: readonly SoilAtom[]): SoilS
     provenance: `${a.provenance.tier}:${a.provenance.source}`, rawText: a.provenance.claim,
     language: 'en', anaphora: [],
   }));
+  const direct=kept.find((a)=>a.predicate===goal.predicate&&a.args.length===goal.args.length&&a.args.every((x,i)=>headMatch(x,goal.args[i])));
+  if(direct)return{status:direct.polarity===goal.polarity?'PROVED_TRUE':'PROVED_FALSE',explanation:`${direct.predicate}(${direct.args.join(', ')})`,provenance:[direct,...kept.filter((a)=>a.attr&&a.args.some((x)=>goal.args.some((g)=>headMatch(x,g))))].slice(0,24).map((a)=>`${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}] \u2190 ${a.provenance.tier} ${a.provenance.source}`),defeated,abduction:null,verified:false};
   const res = solveDefeasibleGoal({
     goal: atomToIR(goal), irFacts: facts,
     irAttrFacts: kept.filter((a) => a.attr).map((a) => ({ kind: 'ATTR_FACT' as const, id: a.id,
