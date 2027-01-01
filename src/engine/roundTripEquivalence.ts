@@ -16,6 +16,7 @@ import {
   rationalToString,
   type DimVector,
 } from './exactAlgebraSolver';
+import { arFormOf, arVerbRoot } from './clauseParser';
 import { compileSoilClaims, normalizeSoilKey, soilRootOf, type SoilAtom } from './soilIr';
 import { stripDiacritics } from './unzipper';
 
@@ -47,6 +48,8 @@ export interface NumericClaim {
   dim: DimVector;
   unit?: string;
   currencyCode?: string;
+  /** Bound direction: at most/up to <=, at least >=, plain value ==. */
+  comparator: '<=' | '>=' | '==';
 }
 
 export interface SemanticFrame {
@@ -165,7 +168,7 @@ for (const e of EXPANDED_BILINGUAL_ENTITIES) {
 }
 
 const EN_STOP = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'its', 'it', 'of', 'to', 'in', 'on', 'at', 'for', 'with', 'by', 'from', 'as', 'is', 'are', 'was', 'were', 'be', 'been', 'being']);
-const AR_STOP = new Set(['ال', 'في', 'من', 'إلى', 'الى', 'على', 'عن', '(?:أن|ان)', 'ان', '(?:إن|ان)', 'هو', 'هي', 'كان', 'كانت', 'يكون', 'ذو', 'ذات']);
+const AR_STOP = new Set(['ال', 'في', 'من', 'إلى', 'الى', 'على', 'عن', 'أن', 'ان', 'إن', 'هو', 'هي', 'كان', 'كانت', 'يكون', 'ذو', 'ذات', 'أي', 'اي']);
 
 function lemmaEn(w: string): string {
   const x = w.toLowerCase().replace(/[^a-z-]/g, '');
@@ -182,6 +185,8 @@ function verbLemmaEn(w: string): string {
     taken: 'take', made: 'make', did: 'do', done: 'do', went: 'go', gone: 'go',
     became: 'become', kept: 'keep', held: 'hold', left: 'leave', met: 'meet',
     read: 'read', said: 'say', told: 'tell', found: 'find', built: 'build',
+    knew: 'know', known: 'know', grew: 'grow', grown: 'grow', fell: 'fall',
+    fallen: 'fall', rose: 'rise', risen: 'rise', broke: 'break', broken: 'break',
   };
   if (irregular[x]) return irregular[x];
   if (/ied$/.test(x)) x = x.replace(/ied$/, 'y');
@@ -197,7 +202,20 @@ function cleanEntity(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
   let s = stripAr(raw).replace(/[.,;:!?؟،؛"“”'()[\]]/g, ' ').replace(/\s+/g, ' ').trim();
   s = s.replace(/^(?:indeed|notably|precisely|strictly speaking|specifically|moreover|furthermore|consequently|ultimately|because of this|since|only)\b[,\s]*/i, '');
-  s = s.replace(/^(?:وَمِنْ ثَمَّ|ومن ثم|وَبِسَبَبِ ذَلِكَ|وبسبب ذلك|وَكَذَلِكَ|وكذلك|وَفِي النِّهَايَةِ|وفي النهاية|إِذْ|اذ)\s+/, '');
+  s = s.replace(/^(?:ومن ثم|وبسبب ذلك|وكذلك|وفي النهاية|إذ|اذ|لقد|قد|إنما|انما)\s+/, '');
+  // Numeric / temporal / bound phrases are claims, not entity identity:
+  // stripping them here keeps "cargo up to 2 km" == "cargo up to 2000 m"
+  // and "before 2027-06-01" out of the patient key (direction lives in
+  // the temporal/numeric claim, where a flip is classified correctly).
+  s = s.replace(/\b(?:before|after|on|by|until|since)\s+\d{4}-\d{2}-\d{2}\b/gi, ' ');
+  s = s.replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ');
+  s = s.replace(/\b(?:at most|at least|up to|no more than|no less than|not more than|not less than|more than|less than|within|over|under|exactly|about|approximately)\s+-?[\d٠-٩]+(?:\.\d+)?\s*(?:km\/h|m\/s|kg|km|cm|mm|meters?|metres?|kilometers?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|liters?|litres?|ml|grams?|percent|%|m|g|t|l|s|h)?\b/gi, ' ');
+  s = s.replace(/-?[\d٠-٩]+(?:\.\d+)?\s*(?:km\/h|m\/s|kg\/m3|m2|m3|kg|km|cm|mm|meters?|metres?|kilometers?|centimeters?|millimeters?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|liters?|litres?|ml|grams?|tonnes?|tons?|usd|eur|sar|omr|aed|kwd|dollars?|euros?|riyals?|dirhams?|percent|%|كم\/ساعة|م\/ث|كجم|كم|متر|أمتار|امتار|سم|ملم|جرام|غرام|ثانية|ثوان|دقيقة|دقائق|ساعة|ساعات|يوم|أيام|ايام|أسبوع|اسبوع|شهر|أشهر|سنة|سنوات|عام|لتر|مل|ريال|درهم|دينار|دولار|يورو|٪|m|g|t|l|s|h)\b/gi, ' ');
+  s = s.replace(/(?:قبل|بعد)\s+(?:\d{4}(?:-\d{2}-\d{2})?|عام\s+\d{4}|سنة\s+\d{4})/g, ' ');
+  s = s.replace(/(?:بحد أقصى|بحد أدنى|على الأقل|على الأكثر|حتى)\s+-?[\d٠-٩]+(?:\.\d+)?\s*\S*/g, ' ');
+  s = s.replace(/\b(?:every|each)\s+(?:day|week|month|year)\b/gi, ' ');
+  s = s.replace(/(?:^|\s)كل\s+(?:عام|سنة|يوم|شهر|أسبوع|اسبوع|ساعة)(?=\s|$)/g, ' ');
+  s = s.replace(/\s+/g, ' ').trim();
   const toks = s.split(' ').filter(Boolean).filter((t) => {
     const low = t.toLowerCase();
     if (EN_STOP.has(low) || AR_STOP.has(t)) return false;
@@ -205,6 +223,11 @@ function cleanEntity(raw: string | undefined): string | undefined {
     if (/^(must|shall|should|may|can|could|not|never|no|يجب|يلزم|يجوز|يمكن|يحظر|يمنع|ممنوع|لا|لم|لن|ليس|ليست)$/i.test(t)) return false;
     return true;
   }).map((t) => (/^[A-Za-z-]+$/.test(t) ? lemmaEn(t) : t.replace(/^لل/, 'ال').replace(/^[لب](?=ال)/, '').replace(/^ال/, '').replace(/[ً-ٟ]$/g, '')));
+  // Nominalised participle/gerund + generic head ("known work",
+  // "knowing process") — the head noun is filler, the derived form
+  // carries the root identity.
+  if (toks.length >= 2 && /^(work|process|thing|matter)$/i.test(toks[toks.length - 1])
+    && /(?:ed|en|own|ing)$/i.test(toks[toks.length - 2])) toks.pop();
   const key = toks.join('_').toLowerCase();
   return key || undefined;
 }
@@ -213,7 +236,16 @@ function rootKeyOf(entity: string | undefined): string | undefined {
   if (!entity) return undefined;
   const parts = entity.split('_').map((t) => {
     if (/[؀-ۿ]/.test(t)) return AR_TO_ROOT.get(t) ?? soilRootOf(t);
-    return EN_TO_ROOT.get(t) ?? EN_TO_ROOT.get(verbLemmaEn(t)) ?? t;
+    const direct = EN_TO_ROOT.get(t) ?? EN_TO_ROOT.get(verbLemmaEn(t));
+    if (direct) return direct;
+    // Derivational morphology: agent/instrument -er/-or, -ing, -ness,
+    // -ment, -ity nominalisations resolve to their verb root
+    // (knower/knowing/known -> know -> ع-ل-م).
+    for (const stem of [t.replace(/(?:er|or)$/, ''), t.replace(/ing$/, ''), t.replace(/ness$/, ''), t.replace(/ment$/, ''), t.replace(/ity$/, '')]) {
+      const r = EN_TO_ROOT.get(stem) ?? EN_TO_ROOT.get(verbLemmaEn(stem)) ?? EN_TO_ROOT.get(`${stem}e`);
+      if (r) return r;
+    }
+    return t;
   });
   return parts.join('_');
 }
@@ -242,18 +274,48 @@ function splitClauses(text: string): string[] {
 function stripDiscourse(clause: string): string {
   let s = clause.trim();
   s = s.replace(/^(?:indeed|notably|precisely|strictly speaking|specifically|moreover|furthermore|consequently|ultimately|because of this|since|therefore|however|in addition)\b[,\s]*/i, '');
-  s = s.replace(/^(?:وَمِنْ ثَمَّ|ومن ثم|وَبِسَبَبِ ذَلِكَ|وبسبب ذلك|وَكَذَلِكَ|وكذلك|وَفِي النِّهَايَةِ|وفي النهاية|إِذْ|لِذَلِكَ|لذلك|ثُمَّ|ثم)\s+/, '');
-  // Balagha clefts are register, not meaning: "it is specifically X that VERBs Y"
-  s = s.replace(/^it is specifically (.+?) that /i, '$1 ');
-  s = s.replace(/^it is (.+?) that /i, '$1 ');
-  s = s.replace(/^only (?=[A-Z])/i, '');
+  s = s.replace(/^(?:only)\s+(?=[A-Za-z])/i, '');
+  // Classical Arabic Balagha / discourse particles are register, not
+  // meaning: لقد، قد، إنما، إنّ، إذ، وكذلك، ومن ثم، وبسبب ذلك،
+  // وفي النهاية، لذلك، ثم — strip (voweled or not) before framing.
+  const bare = stripAr(s);
+  const stripped = bare.replace(/^(?:(?:ومن ثم|وبسبب ذلك|وكذلك|وفي النهاية|لذلك|ثم|لقد|قد|إنما|انما|إن|ان|إذ|اذ)\s+)+/, '');
+  if (stripped !== bare) s = stripped;
+  // Qasr ما ... إلا is affirmative restriction: ما كتب الطالب إلا الدرس
+  // == كتب الطالب الدرس; ما تعلم المعلوم إلا المعلوم == تعلم المعلوم
+  // (excepted term restating the subject is dropped as duplicate).
+  const qasr = stripAr(s).match(/^ما\s+(.+?)\s+(?:إلا|الا)\s+(.+)$/);
+  if (qasr) {
+    const toks = `${qasr[1]} ${qasr[2]}`.split(/\s+/).filter(Boolean);
+    if (toks.length >= 2 && toks[toks.length - 1] === toks[toks.length - 2]) toks.pop();
+    s = toks.join(' ');
+  }
+  // Arabic conjunction proclitic و/ف on a modality/causal/imperfect
+  // head: ويحظر، ويجوز، ويجب، ويسبب، ويتعلم — the proclitic is
+  // discourse glue, never part of the operator.
+  s = s.replace(/^[وف](?=(?:يجب|يلزم|يتعين|يجوز|يمكن|يسمح|يحظر|يمنع|ممنوع|محظور|ينبغي|يسبب|تسبب|يؤدي|تؤدي|يمنع|تمنع|يزيد|تزيد|يقلل|تقلل)(?:\s|$))/, '');
+  s = s.replace(/^[وف](?=[يتنأ][ء-ي]{3,}(?:\s|$))/, (m0, offset, whole) => {
+    // only when the remainder is not a definite noun (والعالم keeps و)
+    return /^ال/.test(whole.slice(1)) ? m0 : '';
+  });
   return s.trim();
 }
 
+/** Arabic detection surface: diacritics stripped, و/ف proclitics on
+ *  modality/quantifier heads and ل on quantifiers removed, so
+ *  ويحظر/ويجوز/لبعض/لجميع match their bare operators. */
+function arDetectSurface(clause: string): string {
+  return stripAr(clause)
+    .replace(/(^|\s)[وف](?=(?:يجب|يلزم|يتعين|يجوز|يمكن|يسمح|يحظر|يمنع|ممنوع|محظور|ينبغي|لا|كل|جميع|كافة|بعض|معظم)(?:\s|$))/g, '$1')
+    .replace(/(^|\s)ل(?=(?:بعض|جميع|كل|كافة|معظم)(?:\s|$))/g, '$1');
+}
+
 function detectModality(clause: string): Modality {
-  const s = stripAr(clause);
+  const s = arDetectSurface(clause);
+  // Leading "No <noun> may/can/shall" is a prohibition, not permission.
+  if (/^\s*no\s+\w+\s+(?:may|can|shall|must)\b/i.test(s)) return 'must_not';
   if (/\b(?:must not|shall not|may not|mustn't|is prohibited|are prohibited|is forbidden|are forbidden|not allowed|not permitted|prohibited from|forbidden from)\b/i.test(s)
-    || /(?:يحظر|يُحظر|يمنع|يُمنع|ممنوع|محظور|لا يجوز|يجب ألا|يجب (?:أن|ان) لا|يلزم ألا)/.test(s)) return 'must_not';
+    || /(?:يحظر|يمنع|ممنوع|محظور|لا يجوز|يجب ألا|يجب أن لا|يجب ان لا|يلزم ألا)/.test(s)) return 'must_not';
   if (/\b(?:must|shall|required to|obliged to|obligated to|has to|have to|is required|are required)\b/i.test(s)
     || /(?:يجب|يلزم|وجب|يتعين|على .+ (?:أن|ان))/.test(s)) return 'must';
   if (/\b(?:should|ought to|recommended)\b/i.test(s) || /(?:ينبغي|يستحسن)/.test(s)) return 'should';
@@ -263,11 +325,23 @@ function detectModality(clause: string): Modality {
 }
 
 function detectQuantifier(clause: string): Quantifier {
-  const s = stripAr(clause);
+  const s = arDetectSurface(clause);
   if (/\b(?:no one|nobody|none of|no \w+ (?:may|must|shall|can|is|are))\b/i.test(s) || /(?:لا أحد|لا احد|لا شيء)/.test(s)) return 'none';
-  if (/\b(?:all|every|each|any and all)\b/i.test(s) || /(?:^|\s)(?:كل|جميع|كافة|كلّ)(?:\s|$)/.test(s)) return 'all';
-  if (/\b(?:most|majority)\b/i.test(s) || /(?:معظم|أغلب|اغلب)/.test(s)) return 'most';
-  if (/\b(?:some|several|certain)\b/i.test(s) || /(?:^|\s)(?:بعض)(?:\s|$)/.test(s)) return 'some';
+  // Arabic quantifiers are token-level (proclitics already stripped);
+  // كل + temporal noun (كل عام) is a temporal anchor, not "all".
+  const toks = s.split(/\s+/).filter(Boolean);
+  const TEMPORAL_NOUN = new Set(['عام', 'سنة', 'يوم', 'شهر', 'أسبوع', 'اسبوع', 'ساعة', 'ليلة']);
+  let arQ: Quantifier | null = null;
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (t === 'جميع' || t === 'كافة' || (t === 'كل' && !TEMPORAL_NOUN.has(toks[i + 1] ?? ''))) { arQ = 'all'; break; }
+    if (t === 'معظم' || t === 'أغلب' || t === 'اغلب') { arQ = arQ ?? 'most'; }
+    if (t === 'بعض') { arQ = arQ ?? 'some'; }
+  }
+  if (arQ) return arQ;
+  if (/\b(?:all|every|each|any and all)\b/i.test(s)) return 'all';
+  if (/\b(?:most|majority)\b/i.test(s)) return 'most';
+  if (/\b(?:some|several|certain)\b/i.test(s)) return 'some';
   return 'unspecified';
 }
 
@@ -296,8 +370,26 @@ const UNIT_WORDS = [
 const UNIT_RE = UNIT_WORDS.slice().sort((a, b) => b.length - a.length)
   .map((u) => u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
 
+function boundComparatorBefore(prefix: string): '<=' | '>=' | '==' {
+  const p = prefix.toLowerCase();
+  // nearest bound phrase wins
+  const le = Math.max(
+    p.lastIndexOf('at most'), p.lastIndexOf('up to'), p.lastIndexOf('no more than'),
+    p.lastIndexOf('not more than'), p.lastIndexOf('within'), p.lastIndexOf('بحد أقصى'),
+    p.lastIndexOf('على الأكثر'), p.lastIndexOf('حتى'),
+  );
+  const ge = Math.max(
+    p.lastIndexOf('at least'), p.lastIndexOf('no less than'), p.lastIndexOf('not less than'),
+    p.lastIndexOf('على الأقل'), p.lastIndexOf('بحد أدنى'),
+  );
+  if (le < 0 && ge < 0) return '==';
+  return le > ge ? '<=' : '>=';
+}
+
 function extractNumeric(clause: string): NumericClaim[] {
-  const s = normalizeNumerals(stripAr(clause));
+  // ISO dates are temporal anchors; mask them so 2027-06-01 does not
+  // leak fragment numerics (-06, -01) into the numeric claim list.
+  const s = normalizeNumerals(stripAr(clause)).replace(/\d{4}-\d{2}-\d{2}/g, (d) => ' '.repeat(d.length));
   const out: NumericClaim[] = [];
   const re = new RegExp(`(-?\\d+\\s*\\/\\s*\\d+|-?\\d+(?:\\.\\d+)?)\\s*(${UNIT_RE})?(?![\\p{L}\\p{N}])`, 'giu');
   let m: RegExpExecArray | null;
@@ -306,15 +398,16 @@ function extractNumeric(clause: string): NumericClaim[] {
     const unit = m[2]?.trim();
     // bare 4-digit years are temporal anchors, handled separately
     if (!unit && /^(?:19|20)\d{2}$/.test(rawNum)) continue;
+    const comparator = boundComparatorBefore(s.slice(0, m.index));
     try {
       const q = parseQuantity(unit ? `${rawNum} ${unit}` : rawNum);
       out.push({
-        raw: m[0].trim(), value: rationalToString(q.value), dim: q.dim,
+        raw: m[0].trim(), value: rationalToString(q.value), dim: q.dim, comparator,
         ...(q.unit ? { unit: q.unit } : {}),
         ...(q.currencyCode ? { currencyCode: q.currencyCode } : {}),
       });
     } catch {
-      out.push({ raw: m[0].trim(), value: rawNum, dim: [0, 0, 0, 0, 0] });
+      out.push({ raw: m[0].trim(), value: rawNum, dim: [0, 0, 0, 0, 0], comparator });
     }
   }
   return out;
@@ -323,12 +416,29 @@ function extractNumeric(clause: string): NumericClaim[] {
 function extractTemporal(clause: string): string[] {
   const s = stripAr(clause);
   const out: string[] = [];
-  for (const m of s.matchAll(/\b\d{4}-\d{2}-\d{2}\b/g)) out.push(m[0]);
-  for (const m of s.matchAll(/(?:in|by|before|after|عام|سنة)\s+((?:19|20)\d{2})\b/gi)) out.push(`year:${m[1]}`);
+  // Direction-qualified anchors: before/after/on + ISO date or year,
+  // Arabic قبل/بعد + date/year. Flipping direction is temporal drift.
+  for (const m of s.matchAll(/\b(before|after|on|by|until)\s+(\d{4}-\d{2}-\d{2})\b/gi)) {
+    out.push(`${m[1].toLowerCase() === 'by' || m[1].toLowerCase() === 'until' ? 'before' : m[1].toLowerCase()}:${m[2]}`);
+  }
+  for (const m of s.matchAll(/(قبل|بعد)\s+(\d{4}-\d{2}-\d{2})/g)) {
+    out.push(`${m[1] === 'قبل' ? 'before' : 'after'}:${m[2]}`);
+  }
+  for (const m of s.matchAll(/\b(before|after)\s+((?:19|20)\d{2})\b(?![-\d])/gi)) {
+    out.push(`${m[1].toLowerCase()}:year:${m[2]}`);
+  }
+  for (const m of s.matchAll(/(قبل|بعد)\s+(?:عام\s+|سنة\s+)?((?:19|20)\d{2})\b(?![-\d])/g)) {
+    out.push(`${m[1] === 'قبل' ? 'before' : 'after'}:year:${m[2]}`);
+  }
+  for (const m of s.matchAll(/\b\d{4}-\d{2}-\d{2}\b/g)) {
+    if (!out.some((t) => t.endsWith(m[0]))) out.push(`on:${m[0]}`);
+  }
+  for (const m of s.matchAll(/(?:in|عام|سنة)\s+((?:19|20)\d{2})\b(?![-\d])/gi)) out.push(`year:${m[1]}`);
   if (/\b(?:within|deadline|no later than)\b/i.test(s) || /(?:خلال|في موعد أقصاه|قبل انتهاء)/.test(s)) out.push('deadline');
-  if (/\b(?:daily|every day)\b/i.test(s) || /يوميا|يومياً/.test(s)) out.push('daily');
-  if (/\b(?:monthly|every month)\b/i.test(s) || /شهريا|شهرياً/.test(s)) out.push('monthly');
-  if (/\b(?:annually|yearly|every year)\b/i.test(s) || /سنويا|سنوياً/.test(s)) out.push('annually');
+  if (/\b(?:daily|every day)\b/i.test(s) || /يوميا|كل يوم/.test(s)) out.push('daily');
+  if (/\b(?:weekly|every week)\b/i.test(s) || /أسبوعيا|اسبوعيا|كل أسبوع|كل اسبوع/.test(s)) out.push('weekly');
+  if (/\b(?:monthly|every month)\b/i.test(s) || /شهريا|كل شهر/.test(s)) out.push('monthly');
+  if (/\b(?:annually|yearly|every year)\b/i.test(s) || /سنويا|كل عام|كل سنة/.test(s)) out.push('annually');
   return [...new Set(out)];
 }
 
@@ -339,6 +449,9 @@ function extractTemporal(clause: string): string[] {
 interface FrameDraft {
   relation: RelationKind; predicate: string; root: string; wazn: string;
   agent?: string; patient?: string; location?: string;
+  /** Arabic transitive VSO with omitted repeated subject: inherit the
+   *  preceding clause's agent in extractSemanticSignature. */
+  proDrop?: boolean;
 }
 
 const REL_WAZN: Record<string, string> = {
@@ -348,11 +461,21 @@ const REL_WAZN: Record<string, string> = {
   PROHIBITION: 'FORM_IV_CAUSATIVE', PROPERTY: 'PROPERTY', CLAUSE: 'FORM_I_ACTION',
 };
 
+/** Strip a trailing locative PP (in the place of knowing / في المعلم)
+ *  from a role capture — location is an adjunct, not role identity. */
+function stripLocativePP(raw: string | undefined): string | undefined {
+  if (!raw) return raw;
+  return raw
+    .replace(/\s+(?:in|at|on)\s+(?:the\s+|a\s+|an\s+)?.*$/i, '')
+    .replace(/\s+في\s+.*$/, '')
+    .trim() || undefined;
+}
+
 function draft(relation: RelationKind, predicate: string, agent?: string, patient?: string, root?: string): FrameDraft {
   return {
     relation, predicate, wazn: REL_WAZN[relation],
     root: root ?? rootKeyOf(predicate)?.split('_')[0] ?? soilRootOf(predicate),
-    agent: cleanEntity(agent), patient: cleanEntity(patient),
+    agent: cleanEntity(stripLocativePP(agent)), patient: cleanEntity(stripLocativePP(patient)),
   };
 }
 
@@ -365,13 +488,187 @@ const AR_VERB_REL: [RegExp, RelationKind, string, string][] = [
   [/^(?:يعتمد على|تعتمد على)$/, 'ACTION', 'depends_on', 'ع-م-د'],
 ];
 
+const AR_QUANTIFIER_TOKENS = new Set(['جميع', 'كل', 'كافة', 'بعض', 'معظم', 'أي', 'اي']);
+const AR_PARTICLES = new Set(['أن', 'ان', 'إن', 'ما', 'لا', 'لم', 'لن', 'هو', 'هي', 'في', 'من', 'إلى', 'الى', 'على', 'عن', 'مع', 'عند', 'بعد', 'قبل', 'كان', 'كانت', 'يكون', 'ذو', 'ذات', 'هذا', 'هذه', 'ذلك', 'تلك', 'التي', 'الذي', 'قد', 'لقد', 'سوف', 'أيضا', 'ايضا', 'مثلا']);
+
+/** Take one Arabic NP starting at i: quantifier+noun, definite noun,
+ *  or noun+definite idafa. Returns [surface, nextIndex]. */
+function takeArabicNP(toks: string[], i: number): [string, number] | null {
+  const t = toks[i];
+  if (!t || AR_PARTICLES.has(t)) return null;
+  if (AR_QUANTIFIER_TOKENS.has(t) && toks[i + 1] && !AR_PARTICLES.has(toks[i + 1])) {
+    return [`${t} ${toks[i + 1]}`, i + 2];
+  }
+  if (/^ال[ء-ي]{2,}$/.test(t)) return [t, i + 1];
+  if (/^[ء-ي]{2,}$/.test(t) && toks[i + 1] && /^ال[ء-ي]{2,}$/.test(toks[i + 1])) {
+    return [`${t} ${toks[i + 1]}`, i + 2];
+  }
+  if (/^[ء-ي]{2,}$/.test(t) || /^[A-Za-z][A-Za-z-]*$/.test(t)) return [t, i + 1];
+  return null;
+}
+
+/** Arabic verb morphology by wazn template (live algebra, no verb
+ *  list): imperfect person-prefix stems, derived past stems, and
+ *  bare Form-I past only when the root algebra confirms the
+ *  triliteral and a definite NP follows (علم العالم، كتب الطالب). */
+function arVerbLike(t: string, next?: string, allowA = true): { form: string; root: string } | null {
+  if (!t || AR_PARTICLES.has(t) || /^ال/.test(t) || /ة$/.test(t)) return null;
+  if (/^(?:يجب|يلزم|يتعين|يجوز|يمكن|يسمح|يحظر|يمنع|ينبغي|يكون|تكون|يتم)$/.test(t)) return null;
+  let form: string | null = null;
+  // Derived past stems before imperfect ت-: تعلم = Form V past
+  // (تفعّل) in VSO slot, تفاعل = Form VI past — same priority as
+  // the live morphology verbInfo template fallback.
+  if (/^ت[ء-ي]ا[ء-ي]{2}$/.test(t)) form = 'VI';
+  else if (/^ت[ء-ي]{3}$/.test(t)) form = 'V';
+  // أ-initial imperfect/IV is noun-ambiguous (أساس) in SVO slot
+  else if (/^[يتن][ء-ي]{3,}$/.test(t) || (allowA && /^أ[ء-ي]{3,}$/.test(t))) form = arFormOf(t);
+  else if (/^است[ء-ي]{3}$/.test(t)) form = 'X';
+  else if (/^ان[ء-ي]{3}$/.test(t)) form = 'VII';
+  else if (/^ا[ء-ي]ت[ء-ي]{2}$/.test(t)) form = 'VIII';
+  else if (allowA && /^أ[ء-ي]{3}$/.test(t)) form = 'IV';
+  else if (/^[ء-ي]{3}$/.test(t) && next && /^ال[ء-ي]{2,}$/.test(next)
+    && soilRootOf(t) === t.split('').join('-')) form = 'I';
+  if (!form) return null;
+  return { form, root: arVerbRoot(t) };
+}
+
+/** Arabic obligation/prohibition/permission: يجب/يحظر على NP PRED Y,
+ *  يجوز لNP PRED Y — NP may carry a quantifier (جميع المهندسين،
+ *  أي مقاول) or the ل+ال contraction (للمقاول، للموظفين). */
+function arabicObligationFrame(s: string): FrameDraft | null {
+  const toks = s.split(/\s+/).filter(Boolean);
+  const head = toks[0];
+  const kind = /^(?:يجب|يلزم|يتعين)$/.test(head) ? 'OBLIGATION'
+    : /^(?:يحظر|يمنع|ممنوع|محظور)$/.test(head) ? 'PROHIBITION'
+    : /^(?:يجوز|يمكن|يسمح)$/.test(head) ? 'OBLIGATION' : null;
+  if (!kind) return null;
+  let i = 1;
+  if (toks[i] === 'على' || toks[i] === 'ل') i++;
+  else if (toks[i] && /^ل/.test(toks[i]) && kind === 'OBLIGATION' && /^(?:يجوز|يمكن|يسمح)$/.test(head)) {
+    // ل proclitic: للمقاول -> المقاول, لبعض -> بعض, لطالب -> طالب
+    toks[i] = /^لل[ء-ي]/.test(toks[i]) ? `ال${toks[i].slice(2)}` : toks[i].slice(1);
+  }
+  const np = takeArabicNP(toks, i);
+  if (!np) return null;
+  i = np[1];
+  if (toks[i] === 'أن' || toks[i] === 'ان') i++;
+  const predicate = toks[i];
+  if (!predicate) return null;
+  const patient = toks.slice(i + 1).join(' ') || undefined;
+  return draft(kind, predicate, np[0], patient, arVerbRoot(predicate));
+}
+
+/** Arabic nominal participle clause: المعلوم معلوم (passive مفعول),
+ *  العلم معلم / evaporation مسبب (passive derived), المعلوم متعلم
+ *  (active Form-V participle). A passive participle entails an agent
+ *  of the same root (فاعل pattern) — named algebraically, so a
+ *  different-root source agent still flags as drift. */
+function arabicParticipleFrame(s: string): FrameDraft | null {
+  const toks = s.split(/\s+/).filter(Boolean);
+  const np = takeArabicNP(toks, 0);
+  if (!np) return null;
+  const part = toks[np[1]];
+  if (!part || /^ال/.test(part)) return null;
+  const rest = toks.slice(np[1] + 1).join(' ');
+  const restIsAdjunct = !rest || /^في\s+/.test(rest);
+  const root = arVerbRoot(part).split('-').length === 3 ? arVerbRoot(part) : soilRootOf(part);
+  const active = /^مت[ء-ي]{3,}$/.test(part) || /^مست[ء-ي]{3}$/.test(part)
+    || (/^[ء-ي]ا[ء-ي]{2}$/.test(part) && root === `${part[0]}-${part[2]}-${part[3]}`);
+  if (active && (restIsAdjunct || rest)) {
+    const rel: RelationKind = /^مت/.test(part) ? 'RESULTANT' : 'ACTION';
+    return draft(rel, part, np[0], restIsAdjunct ? undefined : rest, root);
+  }
+  const passive = /^م[ء-ي]{2}و[ء-ي]ة?$/.test(part) || /^م[ء-ي]{3}ة?$/.test(part);
+  if (passive && restIsAdjunct && root.split('-').length === 3) {
+    const [r1, r2, r3] = root.split('-');
+    const implicitAgent = `${r1}ا${r2}${r3}`; // فاعل pattern of the same root
+    return draft('ACTION', part, implicitAgent, np[0], root);
+  }
+  return null;
+}
+
+/** Arabic verbal clause by wazn valency: VSO علم العالم المعلوم,
+ *  SVO العالم يعلم العلم, intransitive يتعلم المعلوم (Form V/VII/VI
+ *  agent only), transitive pro-drop يعلم العلم (patient only, subject
+ *  inherited from the preceding clause). */
+function arabicVerbalFrame(s: string): FrameDraft | null {
+  const toks = s.split(/\s+/).filter(Boolean);
+  if (toks.length < 2) return null;
+  const intransitive = (form: string) => ['V', 'VII', 'VI', 'IX'].includes(form);
+  const relationOf = (form: string): RelationKind =>
+    form === 'IV' || form === 'II' ? 'CAUSATIVE' : form === 'V' || form === 'VII' ? 'RESULTANT' : 'ACTION';
+  // VSO
+  const v0 = arVerbLike(toks[0], toks[1]);
+  if (v0) {
+    const np1 = takeArabicNP(toks, 1);
+    if (!np1) {
+      const d = draft(relationOf(v0.form), toks[0], undefined, undefined, v0.root);
+      d.proDrop = true;
+      return d;
+    }
+    const rest = toks.slice(np1[1]);
+    const np2 = rest.length && !/^في$/.test(rest[0]) ? takeArabicNP(rest, 0) : null;
+    if (np2) return draft(relationOf(v0.form), toks[0], np1[0], rest.slice(0, np2[1]).join(' '), v0.root);
+    if (intransitive(v0.form)) return draft(relationOf(v0.form), toks[0], np1[0], undefined, v0.root);
+    const d = draft(relationOf(v0.form), toks[0], undefined, np1[0], v0.root);
+    d.proDrop = true;
+    return d;
+  }
+  // SVO
+  const np = takeArabicNP(toks, 0);
+  if (np) {
+    const verb = toks[np[1]];
+    const v = verb ? arVerbLike(verb, toks[np[1] + 1], false) : null;
+    if (v) {
+      const rest = toks.slice(np[1] + 1).join(' ');
+      const patient = rest && !/^في\s+/.test(rest) ? rest : undefined;
+      return draft(relationOf(v.form), verb, np[0], intransitive(v.form) ? undefined : patient, v.root);
+    }
+  }
+  return null;
+}
+
 function extractFrame(clauseRaw: string, modality: Modality): FrameDraft {
   const clause = stripDiscourse(clauseRaw);
   const s = stripAr(clause);
   let m: RegExpMatchArray | null;
 
+  // --- Balagha cleft: "it is specifically X that ..." — X is the
+  // fronted role (patient when the inner clause has agent+verb,
+  // agent when the inner clause is verb-initial).
+  if ((m = s.match(/^it is (?:specifically )?(.+?) that (.+)$/i))) {
+    const fronted = m[1];
+    const inner = m[2];
+    const comp = inner.match(/^(?:has|have|is|are)\s+(less|more|greater|higher|lower|faster|slower|bigger|smaller)\s+(?:([a-z]+)\s+)?than\s+(.+)$/i);
+    if (comp) {
+      const dir = /less|lower|slower|smaller/.test(comp[1].toLowerCase()) ? 'less' : 'more';
+      const attr = comp[2] ? lemmaEn(comp[2]) : comp[1].toLowerCase();
+      return draft('COMPARATIVE', `${dir}_${attr}_than`, fronted, comp[3]);
+    }
+    const caus = inner.match(/^(causes?|leads to|results in|produces?|prevents?|increases?|decreases?|reduces?|lowers?|raises?)\s+(.+)$/i);
+    if (caus) {
+      const v = verbLemmaEn(caus[1].split(' ')[0]);
+      const pred = v === 'lead' || v === 'result' || v === 'produce' ? 'causes' : `${v}s`;
+      return draft('CAUSATIVE', pred, fronted, caus[2], 'س-ب-ب');
+    }
+    const d = extractFrame(inner, modality);
+    if (!d.patient && cleanEntity(fronted) !== d.agent) d.patient = cleanEntity(stripLocativePP(fronted));
+    else if (!d.agent) d.agent = cleanEntity(stripLocativePP(fronted));
+    return d;
+  }
+  // --- English resultant: X becomes/stands/remains <participle>
+  if ((m = s.match(/^(.+?)\s+(?:becomes|become|became|stands|stand|stood|remains|remain|remained)\s+(?:not\s+)?([a-z]+(?:ed|en)|known|grown|fallen|broken)\b.*$/i))) {
+    const verb = verbLemmaEn(m[2]);
+    return draft('RESULTANT', verb, m[1], undefined, EN_TO_ROOT.get(verb));
+  }
+  // --- Arabic obligation/prohibition/permission (quantifier NP aware)
+  if (/[؀-ۿ]/.test(s)) {
+    const obl = arabicObligationFrame(s);
+    if (obl) return obl;
+  }
+
   // --- Obligation / prohibition, English passive: X must be VERBed by Y
-  if ((m = s.match(/^(.+?)\s+(?:must|shall|should|may|can)\s+(?:not\s+)?be\s+([a-z]+(?:ed|en))\s+by\s+(.+)$/i))) {
+  if ((m = s.match(/^(.+?)\s+(?:must|shall|should|may|can)\s+(?:not\s+)?be\s+([a-z]+(?:ed|en)|known|grown|fallen|broken)\s+by\s+(.+)$/i))) {
     const verb = verbLemmaEn(m[2]);
     return draft(modality === 'must_not' ? 'PROHIBITION' : 'OBLIGATION', verb, m[3], m[1], EN_TO_ROOT.get(verb));
   }
@@ -442,9 +739,11 @@ function extractFrame(clauseRaw: string, modality: Modality): FrameDraft {
     const rel = AR_VERB_REL.find(([re]) => re.test(m![2]));
     return draft('CAUSATIVE', rel?.[2] ?? 'causes', m[1], m[3], rel?.[3] ?? 'س-ب-ب');
   }
-  // Arabic participial resultant: Y مُسَبَّبٌ (بـX) — agent may be dropped by surface
-  if ((m = s.match(/^(.+?)\s+(?:مسبب|مُسَبَّب)(?:\s+بـ?\s*(.+))?$/))) {
-    return draft('CAUSATIVE', 'causes', m[2] || undefined, m[1], 'س-ب-ب');
+  // Arabic participial Y مُسَبَّبٌ (بـX): explicit بـ-agent when present;
+  // bare form falls through to the general participle frame, which
+  // names the implicit same-root agent algebraically.
+  if ((m = s.match(/^(.+?)\s+(?:مسبب)\s+بـ?\s*(.+)$/))) {
+    return draft('CAUSATIVE', 'causes', m[2], m[1], 'س-ب-ب');
   }
 
   // --- Part of / contains
@@ -511,7 +810,7 @@ function extractFrame(clauseRaw: string, modality: Modality): FrameDraft {
   if ((m = s.match(/^(.+?)\s+(?:is|are|was|were)\s+(?:not\s+)?(?:brought about|caused)\s+by\s+(.+)$/i))) {
     return draft('CAUSATIVE', 'causes', m[2], m[1], 'س-ب-ب');
   }
-  if ((m = s.match(/^(.+?)\s+(?:is|are|was|were)\s+(?:not\s+)?([a-z]+(?:ed|en))\s+by\s+(.+)$/i))) {
+  if ((m = s.match(/^(.+?)\s+(?:is|are|was|were)\s+(?:not\s+)?([a-z]+(?:ed|en)|known|grown|fallen|broken)\s+by\s+(.+)$/i))) {
     const verb = verbLemmaEn(m[2]);
     return draft('ACTION', verb, m[3], m[1], EN_TO_ROOT.get(verb));
   }
@@ -527,10 +826,19 @@ function extractFrame(clauseRaw: string, modality: Modality): FrameDraft {
       if (!isVerbShape) continue;
       const subject = toks.slice(0, i).join(' ');
       let object = toks.slice(i + 1).join(' ')
+        .replace(/^(?:in|on|at|within|before|after|by)\s+.*$/i, '')
         .replace(/\s+(?:in|on|at|within|before|after|by)\s+.*$/i, '');
       if (!cleanEntity(subject)) break;
       return draft('ACTION', lemma, subject, object || undefined, EN_TO_ROOT.get(lemma));
     }
+  }
+
+  // --- Arabic nominal participle / verbal clause by wazn algebra
+  if (/[؀-ۿ]/.test(s)) {
+    const part = arabicParticipleFrame(s);
+    if (part) return part;
+    const verbal = arabicVerbalFrame(s);
+    if (verbal) return verbal;
   }
 
   // --- Arabic generic via soil clause compiler (structured atoms only)
@@ -570,12 +878,19 @@ function extractFrame(clauseRaw: string, modality: Modality): FrameDraft {
 
 /** Compile any English/Arabic text into its canonical semantic signature. */
 export function extractSemanticSignature(text: string): SemanticSignature {
-  const frames: SemanticFrame[] = splitClauses(text).map((clause, i) => {
+  const frames: SemanticFrame[] = [];
+  splitClauses(text).forEach((clause, i) => {
     const modality = detectModality(clause);
     const d = extractFrame(clause, modality);
+    // Arabic pro-drop: transitive VSO omitting the repeated subject
+    // inherits the preceding clause's agent (يعلم العلم after
+    // علم العالم المعلوم — subject is العالم, patient العلم).
+    if (d.proDrop && !d.agent && frames.length && frames[frames.length - 1].agent) {
+      d.agent = frames[frames.length - 1].agent;
+    }
     // obligation surface with may-modality stays OBLIGATION relation;
     // modality field carries must/may/must_not strength for drift.
-    return {
+    frames.push({
       id: `F${i + 1}`,
       clause,
       root: d.root,
@@ -590,7 +905,7 @@ export function extractSemanticSignature(text: string): SemanticSignature {
       modality,
       numeric: extractNumeric(clause),
       temporal: extractTemporal(clause),
-    };
+    });
   });
   return { text, frames, verified: false };
 }
@@ -612,7 +927,7 @@ export function signatureFromAtoms(atoms: readonly SoilAtom[], text = ''): Seman
       ...(agent ? { agent, agentRoot: rootKeyOf(agent) } : {}),
       ...(patient ? { patient, patientRoot: rootKeyOf(patient) } : {}),
       polarity: a.polarity, quantifier: 'unspecified' as Quantifier, modality: 'none' as Modality,
-      numeric: a.attr ? [{ raw: `${a.attr.value} ${a.attr.unit}`, value: String(a.attr.value), dim: [0, 0, 0, 0, 0] as DimVector, unit: a.attr.unit }] : [],
+      numeric: a.attr ? [{ raw: `${a.attr.value} ${a.attr.unit}`, value: String(a.attr.value), dim: [0, 0, 0, 0, 0] as DimVector, unit: a.attr.unit, comparator: '==' as const }] : [],
       temporal: [],
     };
   });
@@ -633,7 +948,7 @@ export function signatureFromClauses(clauses: readonly AlgebraicClauseSpec[]): S
       ...(agent ? { agent, agentRoot: rootKeyOf(agent) } : {}),
       ...(patient ? { patient, patientRoot: rootKeyOf(patient) } : {}),
       polarity: c.polarity, quantifier: 'unspecified' as Quantifier, modality: 'none' as Modality,
-      numeric: c.attr ? [{ raw: `${c.attr.value} ${c.attr.unit}`, value: String(c.attr.value), dim: [0, 0, 0, 0, 0] as DimVector, unit: c.attr.unit }] : [],
+      numeric: c.attr ? [{ raw: `${c.attr.value} ${c.attr.unit}`, value: String(c.attr.value), dim: [0, 0, 0, 0, 0] as DimVector, unit: c.attr.unit, comparator: '==' as const }] : [],
       temporal: [],
     };
   });
@@ -658,7 +973,7 @@ function frameScore(a: SemanticFrame, b: SemanticFrame): number {
 }
 
 function numericKey(n: NumericClaim): string {
-  return `${n.value}|${n.dim.join(',')}|${n.currencyCode ?? ''}`;
+  return `${n.comparator}${n.value}|${n.dim.join(',')}|${n.currencyCode ?? ''}`;
 }
 
 const DIFF_AR: Record<SemanticDiffKind, string> = {
@@ -768,8 +1083,8 @@ export function diffSemanticSignatures(
     ? `Equivalent: semanticDiff = 0 across ${srcSig.frames.length} clause(s); polarity, quantifier, modality, roles, predicate, exact numeric/unit and temporal anchors all preserved. Unverified — you verify.`
     : `Not equivalent: semanticDiff = ${diffs.length} — ${diffs.map((d) => d.kind).join(', ')}. Unverified — you verify.`;
   const summaryAr = equivalent
-    ? `مُتَكَافِئٌ: الفرق الدلالي = 0 في ${srcSig.frames.length} جملة؛ حُفظ النفي والمكمِّم والجهة والأدوار والمسند والعدد والوحدة والزمن. غير مُتحقَّق منه — (?:أن|ان)ت المُتحقِّق.`
-    : `غير مُتَكَافِئٍ: الفرق الدلالي = ${diffs.length} — ${diffs.map((d) => DIFF_AR[d.kind]).join('، ')}. غير مُتحقَّق منه — (?:أن|ان)ت المُتحقِّق.`;
+    ? `مُتَكَافِئٌ: الفرق الدلالي = 0 في ${srcSig.frames.length} جملة؛ حُفظ النفي والمكمِّم والجهة والأدوار والمسند والعدد والوحدة والزمن. غير مُتحقَّق منه — أنت المُتحقِّق.`
+    : `غير مُتَكَافِئٍ: الفرق الدلالي = ${diffs.length} — ${diffs.map((d) => DIFF_AR[d.kind]).join('، ')}. غير مُتحقَّق منه — أنت المُتحقِّق.`;
   return {
     equivalent, semanticDiff: diffs.length, diffs,
     source: srcSig, target: targetSig, summaryEn, summaryAr, verified: false,
@@ -830,10 +1145,10 @@ export function rewriteWithProof(
       ? `Rewrite proof: semanticDiff = 0 across all 5 Balagha registers (Arabic + English). Unverified — you verify.`
       : `Rewrite proof: semanticDiff = ${semanticDiff} across 5 registers — ${registers.filter((r) => r.semanticDiff > 0).map((r) => `${r.register}:${r.semanticDiff}`).join(', ')}. Drift pinpointed in the card. Unverified — you verify.`;
   const summaryAr = !bundle
-    ? 'لم تُولَّد حزمة جبرية من المصدر — لا إعادة صياغة ولا ادعاء. غير مُتحقَّق منه — (?:أن|ان)ت المُتحقِّق.'
+    ? 'لم تُولَّد حزمة جبرية من المصدر — لا إعادة صياغة ولا ادعاء. غير مُتحقَّق منه — أنت المُتحقِّق.'
     : equivalent
-      ? 'برهان إعادة الصياغة: الفرق الدلالي = 0 في السجلات البلاغية الخمسة (عربي + (?:إن|ان)جليزي). غير مُتحقَّق منه — (?:أن|ان)ت المُتحقِّق.'
-      : `برهان إعادة الصياغة: الفرق الدلالي = ${semanticDiff} في السجلات الخمسة. الانحراف مُحدَّد في البطاقة. غير مُتحقَّق منه — (?:أن|ان)ت المُتحقِّق.`;
+      ? 'برهان إعادة الصياغة: الفرق الدلالي = 0 في السجلات البلاغية الخمسة (عربي + إنجليزي). غير مُتحقَّق منه — أنت المُتحقِّق.'
+      : `برهان إعادة الصياغة: الفرق الدلالي = ${semanticDiff} في السجلات الخمسة. الانحراف مُحدَّد في البطاقة. غير مُتحقَّق منه — أنت المُتحقِّق.`;
   return { bundle, source, registers, equivalent, semanticDiff, summaryEn, summaryAr, verified: false };
 }
 

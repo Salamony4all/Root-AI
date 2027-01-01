@@ -77,3 +77,55 @@ test('smoke: rewriteWithProof checks all 5 registers, parseCompareMeaningRequest
   assert.ok(parseCompareMeaningRequest('قارن المعنى: الحرارة تسبب التمدد || التمدد يسبب الطفو'));
   assert.equal(parseCompareMeaningRequest('Heat causes expansion.'), null);
 });
+
+// Spent external sealed-trap regression (curriculum, NOT fresh sealed
+// evidence): direction/bound operators, No-noun prohibition, Arabic
+// proclitic quantifier/modality, clean summaryAr, Balagha rewrite.
+test('spent-trap regression: temporal/numeric direction flips classified, unit equivalence preserved', () => {
+  const t = compareMeaning('The vendor must ship before 2027-06-01.', 'The vendor must ship after 2027-06-01.');
+  assert.equal(t.equivalent, false);
+  assert.ok(t.diffs.some((d) => d.kind === 'temporal_drift'));
+  assert.ok(!t.diffs.some((d) => d.kind === 'role_swap'));
+  const n = compareMeaning('Each crate must weigh at most 50 kg.', 'Each crate must weigh at least 50 kg.');
+  assert.ok(n.diffs.some((d) => d.kind === 'numeric_or_unit_drift'));
+  assert.ok(!n.diffs.some((d) => d.kind === 'role_swap'));
+  const c = compareMeaning(
+    'All carriers must insure cargo up to 2 km from port. No carrier may subcontract storage.',
+    'Some carriers should insure cargo up to 2000 m from port. Carriers may subcontract storage.',
+  );
+  assert.ok(c.diffs.some((d) => d.kind === 'quantifier_drift'));
+  assert.ok(c.diffs.some((d) => d.kind === 'modality_drift'));
+  assert.ok(c.diffs.some((d) => d.kind === 'dropped_negation'));
+  assert.ok(!c.diffs.some((d) => d.kind === 'numeric_or_unit_drift'));
+  assert.ok(!c.diffs.some((d) => d.kind === 'role_swap'));
+});
+
+test('spent-trap regression: passive preservation, role swap, Arabic policy drift, clean summaryAr', () => {
+  assert.equal(compareMeaning('The inspector must seal the vault.', 'The vault must be sealed by the inspector.').equivalent, true);
+  const swap = compareMeaning('The inspector must seal the vault.', 'The vault must seal the inspector.');
+  assert.ok(swap.diffs.some((d) => d.kind === 'role_swap'));
+  const ar = compareMeaning(
+    'يجب على جميع المهندسين فحص الجسر كل عام. ويحظر على أي مقاول تعديل المخطط.',
+    'يجوز لبعض المهندسين فحص الجسر كل عام. ويجوز للمقاول تعديل المخطط.',
+  );
+  assert.equal(ar.equivalent, false);
+  assert.ok(ar.diffs.some((d) => d.kind === 'quantifier_drift'));
+  assert.ok(ar.diffs.filter((d) => d.kind === 'modality_drift').length >= 2);
+  assert.ok(ar.diffs.some((d) => d.kind === 'dropped_negation'));
+  assert.ok(!ar.summaryAr.includes('(?:'));
+  assert.ok(ar.summaryAr.includes('أنت المُتحقِّق'));
+});
+
+test('spent-trap regression: rewriteWithProof Balagha registers round-trip; dropped agent pinpointed', async () => {
+  const { composeFluentTextFromRoot } = await import('./algebraicTextGenerator');
+  const proof = rewriteWithProof(composeFluentTextFromRoot('ع-ل-م'));
+  assert.equal(proof.equivalent, true);
+  assert.equal(proof.semanticDiff, 0);
+  assert.ok(!proof.summaryAr.includes('(?:'));
+  const chain = rewriteWithProof('Sunlight causes evaporation; evaporation causes clouds; clouds cause rain');
+  // 4 registers round-trip clean; Arabic participial drops the agent
+  // on the surface — pinpointed, never hidden or filled from source.
+  assert.ok(chain.registers.filter((r) => r.register !== 'participial').every((r) => r.semanticDiff === 0));
+  const part = chain.registers.find((r) => r.register === 'participial');
+  assert.ok(part && part.diffsEn.length === 0 && part.diffsAr.length === 3);
+});
