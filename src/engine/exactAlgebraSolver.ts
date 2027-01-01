@@ -56,12 +56,12 @@ export function normalizeNumerals(s: string): string {
 export const ARABIC_FRACTIONS: Record<string, Rational> = {
   'النصف': rational(1n, 2n), 'نصف': rational(1n, 2n),
   'الثلث': rational(1n, 3n), 'ثلث': rational(1n, 3n),
-  'الثلثان': rational(2n, 3n), 'ثلثان': rational(2n, 3n), 'الثلثين': rational(2n, 3n),
+  'الثلثان': rational(2n, 3n), 'ثلثان': rational(2n, 3n), 'الثلثين': rational(2n, 3n), 'ثلثين': rational(2n, 3n),
   'الربع': rational(1n, 4n), 'ربع': rational(1n, 4n),
   'الخمس': rational(1n, 5n), 'خمس': rational(1n, 5n),
   'السدس': rational(1n, 6n), 'سدس': rational(1n, 6n),
-  'السبع': rational(1n, 7n), 'الثمن': rational(1n, 8n), 'ثمن': rational(1n, 8n),
-  'التسع': rational(1n, 9n), 'العشر': rational(1n, 10n), 'عشر': rational(1n, 10n),
+  'السبع': rational(1n, 7n), 'سبع': rational(1n, 7n), 'الثمن': rational(1n, 8n), 'ثمن': rational(1n, 8n),
+  'التسع': rational(1n, 9n), 'تسع': rational(1n, 9n), 'العشر': rational(1n, 10n), 'عشر': rational(1n, 10n),
   'الكامل': rational(1n), 'الكل': rational(1n),
 };
 
@@ -152,7 +152,9 @@ export function rationalToExactDecimal(r: Rational): string | null {
 
 // ---------------------------------------------------------------- dimensions
 
-/** [M, L, T, V, Cur] — mass, length, time, volume, currency exponents. */
+/** [M, L, T, V, Cur] exponents. Volume is unified into L^3 (m^3 base:
+ *  1 L = 1/1000 m^3 exactly), so the V slot is retained only for shape
+ *  compatibility and is always 0 after canonicalisation. */
 export type DimVector = readonly [number, number, number, number, number];
 export const DIMLESS: DimVector = [0, 0, 0, 0, 0];
 export const dimEq = (a: DimVector, b: DimVector): boolean => a.every((v, i) => v === b[i]);
@@ -163,15 +165,15 @@ export const dimSub = (a: DimVector, b: DimVector): DimVector =>
 export const dimScale = (a: DimVector, k: number): DimVector =>
   [a[0] * k, a[1] * k, a[2] * k, a[3] * k, a[4] * k] as const;
 
-/** Canonicalise L^3 as volume V (so m^3 and litres share one dimension). */
+/** Canonicalise volume into L^3: any legacy V exponent folds into length
+ *  (V^1 = L^3), so m^3, litres and kg/L share one exact dimension algebra. */
 export function canonicalDim(d: DimVector): DimVector {
-  if (d[1] === 3 && d[3] === 0) return [d[0], 0, d[2], 1, d[4]] as const;
-  if (d[1] === -3 && d[3] === 0) return [d[0], 0, d[2], -1, d[4]] as const;
-  return d;
+  if (d[3] === 0) return d;
+  return [d[0], d[1] + 3 * d[3], d[2], 0, d[4]] as const;
 }
 
 const DIM_NAMES: Array<[string, string]> = [
-  ['kg', 'كجم'], ['m', 'م'], ['s', 'ث'], ['L', 'لتر'], ['cur', 'عملة'],
+  ['kg', 'كجم'], ['m', 'م'], ['s', 'ث'], ['m^3', 'م3'], ['cur', 'عملة'],
 ];
 export function dimToString(d: DimVector): string {
   const parts: string[] = [];
@@ -190,16 +192,17 @@ export function dimToArabic(d: DimVector): string {
   return parts.length ? parts.join('·') : 'بلا بُعد';
 }
 
-export interface UnitDef { dim: DimVector; /** exact factor to base units */ factor: Rational; canonical: string }
+export interface UnitDef { dim: DimVector; /** exact factor to base units */ factor: Rational; canonical: string; /** strict currency identity, e.g. USD; compound codes like USD/h keep USD */ currencyCode?: string }
 
-const U = (dim: DimVector, num: bigint, den: bigint = 1n): [DimVector, Rational] => [dim, rational(num, den)];
+const U = (dim: DimVector, num: bigint, den: bigint = 1n, currencyCode?: string): [DimVector, Rational, string?] =>
+  [dim, rational(num, den), currencyCode];
 const M1: DimVector = [1, 0, 0, 0, 0]; const L1: DimVector = [0, 1, 0, 0, 0];
-const T1: DimVector = [0, 0, 1, 0, 0]; const V1: DimVector = [0, 0, 0, 1, 0];
+const T1: DimVector = [0, 0, 1, 0, 0]; const V1: DimVector = [0, 3, 0, 0, 0]; // volume = L^3
 const C1: DimVector = [0, 0, 0, 0, 1];
 
 /** Unit lexicon: symbol/word -> (dimension, exact factor to base). Closed
  *  physical/financial unit algebra, not domain templates. */
-const UNITS: Record<string, [DimVector, Rational]> = {
+const UNITS: Record<string, [DimVector, Rational, string?]> = {
   // mass (base kg)
   kg: U(M1, 1n), kilogram: U(M1, 1n), kilograms: U(M1, 1n), 'كجم': U(M1, 1n), 'كيلوغرام': U(M1, 1n), 'كيلو': U(M1, 1n),
   g: U(M1, 1n, 1000n), gram: U(M1, 1n, 1000n), grams: U(M1, 1n, 1000n), 'غرام': U(M1, 1n, 1000n), 'جرام': U(M1, 1n, 1000n), 'غ': U(M1, 1n, 1000n),
@@ -222,14 +225,21 @@ const UNITS: Record<string, [DimVector, Rational]> = {
   day: U(T1, 86400n), days: U(T1, 86400n), 'يوم': U(T1, 86400n), 'أيام': U(T1, 86400n),
   week: U(T1, 604800n), weeks: U(T1, 604800n), 'أسبوع': U(T1, 604800n), 'أسابيع': U(T1, 604800n),
   year: U(T1, 31536000n), years: U(T1, 31536000n), 'سنة': U(T1, 31536000n), 'سنوات': U(T1, 31536000n),
-  // volume (base L)
-  l: U(V1, 1n), liter: U(V1, 1n), liters: U(V1, 1n), litre: U(V1, 1n), litres: U(V1, 1n), 'لتر': U(V1, 1n), 'لترات': U(V1, 1n),
-  ml: U(V1, 1n, 1000n), milliliter: U(V1, 1n, 1000n), milliliters: U(V1, 1n, 1000n), 'مل': U(V1, 1n, 1000n), 'مليلتر': U(V1, 1n, 1000n),
-  // currency (base: one currency unit; distinct currencies are not converted)
-  usd: U(C1, 1n), dollar: U(C1, 1n), dollars: U(C1, 1n), '$': U(C1, 1n), 'دولار': U(C1, 1n),
-  eur: U(C1, 1n), euro: U(C1, 1n), euros: U(C1, 1n), 'يورو': U(C1, 1n),
-  omr: U(C1, 1n), rial: U(C1, 1n), rials: U(C1, 1n), 'ريال': U(C1, 1n),
-  sar: U(C1, 1n), aed: U(C1, 1n), 'درهم': U(C1, 1n), 'دينار': U(C1, 1n),
+  // volume (base m^3 = L^3; 1 L = 1/1000 m^3, 1 mL = 1/1000000 m^3 exactly)
+  l: U(V1, 1n, 1000n), liter: U(V1, 1n, 1000n), liters: U(V1, 1n, 1000n), litre: U(V1, 1n, 1000n), litres: U(V1, 1n, 1000n), 'لتر': U(V1, 1n, 1000n), 'لترات': U(V1, 1n, 1000n),
+  ml: U(V1, 1n, 1000000n), milliliter: U(V1, 1n, 1000000n), milliliters: U(V1, 1n, 1000000n), 'مل': U(V1, 1n, 1000000n), 'مليلتر': U(V1, 1n, 1000000n),
+  cl: U(V1, 1n, 100000n), dl: U(V1, 1n, 10000n),
+  // currency (base: one unit of that currency; identity is strict — distinct
+  // currencyCodes never add, compare or convert into each other)
+  usd: U(C1, 1n, 1n, 'USD'), dollar: U(C1, 1n, 1n, 'USD'), dollars: U(C1, 1n, 1n, 'USD'), '$': U(C1, 1n, 1n, 'USD'), 'دولار': U(C1, 1n, 1n, 'USD'),
+  eur: U(C1, 1n, 1n, 'EUR'), euro: U(C1, 1n, 1n, 'EUR'), euros: U(C1, 1n, 1n, 'EUR'), 'يورو': U(C1, 1n, 1n, 'EUR'),
+  omr: U(C1, 1n, 1n, 'OMR'), rial: U(C1, 1n, 1n, 'OMR'), rials: U(C1, 1n, 1n, 'OMR'), 'ريال': U(C1, 1n, 1n, 'OMR'), 'ريالات': U(C1, 1n, 1n, 'OMR'),
+  sar: U(C1, 1n, 1n, 'SAR'), aed: U(C1, 1n, 1n, 'AED'), 'درهم': U(C1, 1n, 1n, 'AED'), 'دراهم': U(C1, 1n, 1n, 'AED'),
+  kwd: U(C1, 1n, 1n, 'KWD'), 'دينار': U(C1, 1n, 1n, 'KWD'), 'دنانير': U(C1, 1n, 1n, 'KWD'),
+  qar: U(C1, 1n, 1n, 'QAR'), bhd: U(C1, 1n, 1n, 'BHD'), gbp: U(C1, 1n, 1n, 'GBP'), 'جنيه': U(C1, 1n, 1n, 'GBP'),
+  jpy: U(C1, 1n, 1n, 'JPY'), 'ين': U(C1, 1n, 1n, 'JPY'), chf: U(C1, 1n, 1n, 'CHF'), 'فرنك': U(C1, 1n, 1n, 'CHF'),
+  cny: U(C1, 1n, 1n, 'CNY'), inr: U(C1, 1n, 1n, 'INR'), 'روبية': U(C1, 1n, 1n, 'INR'), egp: U(C1, 1n, 1n, 'EGP'),
+  jod: U(C1, 1n, 1n, 'JOD'), aud: U(C1, 1n, 1n, 'AUD'), cad: U(C1, 1n, 1n, 'CAD'),
   // dimensionless markers
   '%': U(DIMLESS, 1n, 100n), percent: U(DIMLESS, 1n, 100n), 'بالمئة': U(DIMLESS, 1n, 100n),
 };
@@ -247,6 +257,7 @@ export function parseUnit(raw: string): UnitDef | null {
   const tokens = s.split(/([*/·])/).filter(Boolean);
   let dim: DimVector = DIMLESS;
   let factor: Rational = R_ONE;
+  const currencyExponents = new Map<string, number>();
   let sign = 1;
   let expectFactor = true;
   for (const tok of tokens) {
@@ -266,6 +277,7 @@ export function parseUnit(raw: string): UnitDef | null {
     if (!def) return null;
     const e = sign * exp;
     dim = dimAdd(dim, dimScale(def[0], e));
+    if (def[2]) currencyExponents.set(def[2], (currencyExponents.get(def[2]) ?? 0) + e);
     let f = R_ONE;
     for (let i = 0; i < Math.abs(e); i++) f = mulRational(f, def[1]);
     factor = e >= 0 ? mulRational(factor, f) : divRational(factor, f);
@@ -274,17 +286,49 @@ export function parseUnit(raw: string): UnitDef | null {
     // (sign stays -1 across further / factors, standard left-assoc)
   }
   if (expectFactor) return null;
-  return { dim: canonicalDim(dim), factor, canonical: raw.trim() };
+  return { dim: canonicalDim(dim), factor, canonical: raw.trim(), currencyCode: currencyCodeOf(currencyExponents) };
 }
 
 export const isUnitToken = (s: string): boolean => parseUnit(s) !== null;
 
 // ---------------------------------------------------------------- quantities
 
-export interface Quantity { value: Rational; dim: DimVector; unit?: string }
+/** Canonical currency identity string from code exponents: USD, USD^2,
+ *  USD/EUR; undefined when exponents cancel (a pure exchange ratio). */
+export function currencyCodeOf(exponents: ReadonlyMap<string, number>): string | undefined {
+  const pos: string[] = []; const neg: string[] = [];
+  for (const [code, e] of [...exponents.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    if (e > 0) pos.push(e === 1 ? code : `${code}^${e}`);
+    else if (e < 0) neg.push(e === -1 ? code : `${code}^${-e}`);
+  }
+  if (!pos.length && !neg.length) return undefined;
+  return neg.length ? `${pos.join('·') || '1'}/${neg.join('·')}` : pos.join('·');
+}
+function currencyExponentsOf(code: string | undefined): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!code) return out;
+  const [num, den] = code.split('/');
+  const add = (part: string | undefined, sign: number) => {
+    if (!part || part === '1') return;
+    for (const f of part.split('·')) {
+      const m = f.match(/^([A-Z]+)(?:\^(\d+))?$/);
+      if (m) out.set(m[1], (out.get(m[1]) ?? 0) + sign * (m[2] ? parseInt(m[2], 10) : 1));
+    }
+  };
+  add(num, 1); add(den, -1);
+  return out;
+}
+/** Combine currency identities under multiplication (sign=1) / division (-1). */
+export function combineCurrencyCodes(a: string | undefined, b: string | undefined, sign: 1 | -1): string | undefined {
+  const ex = currencyExponentsOf(a);
+  for (const [code, e] of currencyExponentsOf(b)) ex.set(code, (ex.get(code) ?? 0) + sign * e);
+  return currencyCodeOf(ex);
+}
 
-export function quantity(value: Rational, dim: DimVector = DIMLESS, unit?: string): Quantity {
-  return { value, dim: canonicalDim(dim), unit };
+export interface Quantity { value: Rational; dim: DimVector; unit?: string; currencyCode?: string }
+
+export function quantity(value: Rational, dim: DimVector = DIMLESS, unit?: string, currencyCode?: string): Quantity {
+  return { value, dim: canonicalDim(dim), unit, currencyCode };
 }
 
 /** Parse "90 km/h", "٩٠ كم/ساعة", "1/3", "2.5 kg", "50%". Value is stored
@@ -297,7 +341,7 @@ export function parseQuantity(raw: string): Quantity {
     if (!m[2]) return quantity(v);
     const u = parseUnit(m[2]);
     if (!u) throw new ExactHalt(`unknown unit "${m[2]}" (HALT)`);
-    return quantity(mulRational(v, u.factor), u.dim, m[2].trim());
+    return quantity(mulRational(v, u.factor), u.dim, m[2].trim(), u.currencyCode);
   }
   if (ARABIC_FRACTIONS[s]) return quantity(ARABIC_FRACTIONS[s]);
   throw new ExactHalt(`unparseable quantity: "${raw}" (HALT)`);
@@ -308,21 +352,32 @@ function assertSameDim(a: Quantity, b: Quantity, op: string): void {
     throw new ExactHalt(
       `dimension mismatch in ${op}: ${dimToString(a.dim)} vs ${dimToString(b.dim)} — illegal, no silent coercion (HALT)`);
   }
+  // strict currency identity: mismatched codes never silently combine
+  if ((a.currencyCode || b.currencyCode) && a.currencyCode !== b.currencyCode) {
+    throw new ExactHalt(
+      `currency mismatch in ${op}: ${a.currencyCode ?? 'unspecified currency'} vs ${b.currencyCode ?? 'unspecified currency'} — distinct currencies are not added, compared or converted (HALT)`);
+  }
 }
 export function addQuantity(a: Quantity, b: Quantity): Quantity {
   assertSameDim(a, b, 'addition');
-  return quantity(addRational(a.value, b.value), a.dim, a.unit ?? b.unit);
+  return quantity(addRational(a.value, b.value), a.dim, a.unit ?? b.unit, a.currencyCode ?? b.currencyCode);
 }
 export function subQuantity(a: Quantity, b: Quantity): Quantity {
   assertSameDim(a, b, 'subtraction');
-  return quantity(subRational(a.value, b.value), a.dim, a.unit ?? b.unit);
+  return quantity(subRational(a.value, b.value), a.dim, a.unit ?? b.unit, a.currencyCode ?? b.currencyCode);
 }
 export function mulQuantity(a: Quantity, b: Quantity): Quantity {
-  return quantity(mulRational(a.value, b.value), dimAdd(a.dim, b.dim));
+  // a dimensionless factor preserves the other side's display unit (e.g.
+  // estate ريال × share 1/12 stays ريال, never degrades to generic cur)
+  const unit = dimEq(b.dim, DIMLESS) ? a.unit : dimEq(a.dim, DIMLESS) ? b.unit : undefined;
+  return quantity(mulRational(a.value, b.value), dimAdd(a.dim, b.dim), unit,
+    combineCurrencyCodes(a.currencyCode, b.currencyCode, 1));
 }
 export function divQuantity(a: Quantity, b: Quantity): Quantity {
   if (isZeroRational(b.value)) throw new ExactHalt('division by zero quantity (HALT)');
-  return quantity(divRational(a.value, b.value), dimSub(a.dim, b.dim));
+  const unit = dimEq(b.dim, DIMLESS) ? a.unit : undefined;
+  return quantity(divRational(a.value, b.value), dimSub(a.dim, b.dim), unit,
+    combineCurrencyCodes(a.currencyCode, b.currencyCode, -1));
 }
 export function cmpQuantity(a: Quantity, b: Quantity): number {
   assertSameDim(a, b, 'comparison');
@@ -342,7 +397,11 @@ export function convertQuantity(q: Quantity, targetUnit: string): Quantity {
     throw new ExactHalt(
       `cannot convert ${dimToString(q.dim)} to ${targetUnit} (${dimToString(u.dim)}) (HALT)`);
   }
-  return { value: q.value, dim: q.dim, unit: targetUnit.trim() };
+  if ((q.currencyCode || u.currencyCode) && q.currencyCode !== u.currencyCode) {
+    throw new ExactHalt(
+      `currency mismatch in conversion: ${q.currencyCode ?? 'unspecified currency'} vs ${u.currencyCode ?? 'unspecified currency'} — distinct currencies are not converted (HALT)`);
+  }
+  return { value: q.value, dim: q.dim, unit: targetUnit.trim(), currencyCode: u.currencyCode ?? q.currencyCode };
 }
 
 /** Value of q expressed in its display unit (or base units). */
@@ -355,6 +414,7 @@ export function quantityInUnit(q: Quantity): Rational {
 export function quantityToString(q: Quantity): string {
   const v = rationalToString(quantityInUnit(q));
   if (q.unit) return `${v} ${q.unit}`;
+  if (q.currencyCode && dimEq(q.dim, C1)) return `${v} ${q.currencyCode}`;
   const d = dimToString(q.dim);
   return d === 'dimensionless' ? v : `${v} ${d}`;
 }
@@ -382,7 +442,7 @@ function formAdd(a: LinearForm, b: LinearForm, sign: 1 | -1): LinearForm {
   // constants: zero adopts the other's dimension; nonzero must match
   let constant: Quantity;
   if (isZeroRational(a.constant.value)) {
-    constant = sign === 1 ? b.constant : quantity(negRational(b.constant.value), b.constant.dim, b.constant.unit);
+    constant = sign === 1 ? b.constant : quantity(negRational(b.constant.value), b.constant.dim, b.constant.unit, b.constant.currencyCode);
   } else if (isZeroRational(b.constant.value)) {
     constant = a.constant;
   } else {
@@ -396,7 +456,7 @@ function formScale(a: LinearForm, k: Rational): LinearForm {
     const next = mulRational(c, k);
     if (!isZeroRational(next)) coeffs.set(v, next);
   }
-  return { coeffs, constant: quantity(mulRational(a.constant.value, k), a.constant.dim, a.constant.unit) };
+  return { coeffs, constant: quantity(mulRational(a.constant.value, k), a.constant.dim, a.constant.unit, a.constant.currencyCode) };
 }
 function formMul(a: LinearForm, b: LinearForm): LinearForm {
   const aConst = a.coeffs.size === 0; const bConst = b.coeffs.size === 0;
@@ -538,7 +598,7 @@ class ExprParser {
       if (u) {
         this.pos = u.next;
         const def = parseUnit(u.text)!;
-        return formConst(quantity(mulRational(v, def.factor), def.dim, u.text));
+        return formConst(quantity(mulRational(v, def.factor), def.dim, u.text, def.currencyCode));
       }
       return formConst(quantity(v));
     }
@@ -576,6 +636,7 @@ export interface ExactValue {
   decimal: string | null;
   dim: DimVector;
   unit: string | null;
+  currencyCode: string | null;
   /** display string, in `unit` when present */
   quantity: string;
 }
@@ -719,6 +780,19 @@ interface ParsedSystem {
   inequalities: Ineq[];
   queryVars: string[];
   declaredShares: boolean;
+  /** variables explicitly declared as shares (structured input) */
+  explicitShareVars: Set<string>;
+  /** a shares: / حصص: block head was seen — following dimensionless
+   *  variables (minus totals/remainders) are declared shares */
+  shareBlock: boolean;
+}
+
+/** Declared-share variable names: share/portion/حصة/نصيب/فرض as a name
+ *  component. Totals, estates, remainders and amounts are never shares. */
+const SHARE_NAME_RE = /(?:^|_)(?:shares?|portions?|حص[ةص]|نصيب|فرض)(?:_|$)/iu;
+const NON_SHARE_NAME_RE = /total|estate|remainder|amount|sum|التركة|الباقي|مبلغ|المجموع|الإجمالي/iu;
+export function isDeclaredShareName(name: string): boolean {
+  return SHARE_NAME_RE.test(name) && !NON_SHARE_NAME_RE.test(name);
 }
 
 function parseStatements(statements: string[], tracer: Tracer): ParsedSystem {
@@ -727,12 +801,13 @@ function parseStatements(statements: string[], tracer: Tracer): ParsedSystem {
   const inequalities: Ineq[] = [];
   const queryVars: string[] = [];
   let declaredShares = false;
+  let shareBlock = false;
   const queue = [...statements];
   while (queue.length) {
     const stmt = queue.shift()!;
-    if (/share|farā|faraid|inherit|حصص|فرائض|ميراث|نصيب/i.test(stmt)) declaredShares = true;
-    const shareHead = stmt.match(/^(?:shares?|حصص|فرائض|ميراث)\s*[:：]\s*(.+)$/iu);
-    if (shareHead) { declaredShares = true; queue.unshift(shareHead[1]); continue; }
+    if (/share|portion|farā|faraid|inherit|حص[ةص]|فرائض|فرض|ميراث|نصيب/i.test(stmt)) declaredShares = true;
+    const shareHead = stmt.match(/^(?:shares?|portions?|حصص|فرائض|ميراث)\s*[:：]\s*(.+)$/iu);
+    if (shareHead) { declaredShares = true; shareBlock = true; queue.unshift(shareHead[1]); continue; }
     const alloc = allocationToEquations(stmt, tracer);
     if (alloc) { queue.unshift(...alloc); continue; }
     const temporal = temporalToInequality(stmt);
@@ -775,7 +850,151 @@ function parseStatements(statements: string[], tracer: Tracer): ParsedSystem {
     queue.unshift(`result = ${stmt}`);
     queryVars.push('result');
   }
-  return { equations, nonlinear, inequalities, queryVars, declaredShares };
+  return { equations, nonlinear, inequalities, queryVars, declaredShares, explicitShareVars: new Set(), shareBlock };
+}
+
+
+/**
+ * Exact Bellman-Ford negative-cycle detection over difference constraints.
+ *
+ * Every 2-variable inequality/equality of the form a·u − a·v OP c and every
+ * 1-variable bound is normalised to an edge  v -> u  with exact rational
+ * weight w meaning u − v <= w (strict edges mean u − v < w). Distances start
+ * at 0 for every node (a virtual zero source), so an impossible cycle is
+ * detected even when no variable is pinned to an anchor: summing the edges
+ * around a cycle gives 0 <= (cycle sum), a contradiction when the sum is
+ * negative, or zero with any strict edge. Returns the contradiction string
+ * with the exact cycle chain and sum, or null.
+ */
+interface DiffEdge { from: string; to: string; weight: Rational; strict: boolean; raw: string }
+const ZERO_NODE = '\u0000zero';
+
+function differenceEdges(parsed: ParsedSystem): DiffEdge[] {
+  const edges: DiffEdge[] = [];
+  // form OP 0  ->  edges. coeffs: {u:a, v:-a} or {u:a}.
+  const addForm = (form: LinearForm, op: '>=' | '<=' | '>' | '<' | '=', raw: string) => {
+    const entries = [...form.coeffs.entries()].filter(([, c]) => !isZeroRational(c));
+    const c = form.constant.value;
+    if (entries.length === 1) {
+      const [u, a] = entries[0];
+      // a·u + c OP 0  =>  u OP' -c/a (flip when a<0)
+      const bound = divRational(negRational(c), a);
+      const neg = cmpRational(a, R_ZERO) < 0;
+      const eff = neg ? ({ '>=': '<=', '<=': '>=', '>': '<', '<': '>', '=': '=' } as const)[op] : op;
+      if (eff === '<=' || eff === '<' || eff === '=') {
+        edges.push({ from: ZERO_NODE, to: u, weight: bound, strict: eff === '<', raw });
+      }
+      if (eff === '>=' || eff === '>' || eff === '=') {
+        edges.push({ from: u, to: ZERO_NODE, weight: negRational(bound), strict: eff === '>', raw });
+      }
+      return;
+    }
+    if (entries.length !== 2) return;
+    const [[u, a], [v, b]] = entries;
+    if (!eqRational(a, negRational(b))) return; // not a difference constraint
+    // a·(u − v) + c OP 0  =>  u − v OP' -c/a (flip when a<0)
+    const bound = divRational(negRational(c), a);
+    const neg = cmpRational(a, R_ZERO) < 0;
+    const eff = neg ? ({ '>=': '<=', '<=': '>=', '>': '<', '<': '>', '=': '=' } as const)[op] : op;
+    if (eff === '<=' || eff === '<' || eff === '=') {
+      edges.push({ from: v, to: u, weight: bound, strict: eff === '<', raw });
+    }
+    if (eff === '>=' || eff === '>' || eff === '=') {
+      edges.push({ from: u, to: v, weight: negRational(bound), strict: eff === '>', raw });
+    }
+  };
+  for (const ineq of parsed.inequalities) addForm(ineq.form, ineq.op, ineq.raw);
+  for (const eq of parsed.equations) addForm(eq.form, '=', eq.raw);
+  return edges;
+}
+
+export function differenceCycleContradiction(parsed: {
+  equations: Array<{ form: LinearForm; raw: string }>;
+  inequalities: Ineq[];
+}): string | null {
+  const edges = differenceEdges(parsed as ParsedSystem);
+  if (!edges.length) return null;
+  const nodes = [...new Set(edges.flatMap((e) => [e.from, e.to]))];
+  const dist = new Map<string, Rational>(nodes.map((n) => [n, R_ZERO]));
+  const pred = new Map<string, DiffEdge>();
+  let relaxedOnLast: string | null = null;
+  for (let i = 0; i < nodes.length; i++) {
+    relaxedOnLast = null;
+    for (const e of edges) {
+      const cand = addRational(dist.get(e.from)!, e.weight);
+      if (cmpRational(cand, dist.get(e.to)!) < 0) {
+        dist.set(e.to, cand);
+        pred.set(e.to, e);
+        relaxedOnLast = e.to;
+      }
+    }
+    if (!relaxedOnLast) break;
+  }
+  const name = (n: string) => (n === ZERO_NODE ? '0' : n);
+  const cycleFrom = (start: string): DiffEdge[] | null => {
+    // walk predecessors |V| times to land inside the cycle, then collect it
+    let cur = start;
+    for (let i = 0; i < nodes.length; i++) {
+      const e = pred.get(cur);
+      if (!e) return null;
+      cur = e.from;
+    }
+    const cycle: DiffEdge[] = [];
+    let node = cur;
+    do {
+      const e = pred.get(node);
+      if (!e) return null;
+      cycle.push(e);
+      node = e.from;
+    } while (node !== cur && cycle.length <= nodes.length);
+    return node === cur ? cycle.reverse() : null;
+  };
+  const report = (cycle: DiffEdge[]): string => {
+    const sum = cycle.reduce((acc, e) => addRational(acc, e.weight), R_ZERO);
+    const strict = cycle.some((e) => e.strict);
+    const chain = [...cycle.map((e) => name(e.from)), name(cycle[cycle.length - 1].to)].join(' -> ');
+    return `exact contradiction: impossible difference/temporal cycle ${chain} `
+      + `(constraints: ${cycle.map((e) => `"${e.raw}"`).join('; ')}) — cycle offsets sum to exactly `
+      + `${rationalToString(sum)}${strict ? ' with a strict step' : ''}, so 0 ${strict ? '<' : '<='} ${rationalToString(sum)} is false`;
+  };
+  if (relaxedOnLast) {
+    const cycle = cycleFrom(relaxedOnLast);
+    if (cycle) return report(cycle);
+    return 'exact contradiction: impossible difference/temporal cycle (negative cycle in difference constraints)';
+  }
+  // Zero-sum cycle containing a strict edge: tight edges (dist[to] ==
+  // dist[from] + weight) form zero cycles; a strict tight edge inside a
+  // strongly connected component of the tight graph closes such a cycle.
+  const tight = edges.filter((e) => eqRational(dist.get(e.to)!, addRational(dist.get(e.from)!, e.weight)));
+  const reach = new Map<string, Set<string>>();
+  for (const n of nodes) {
+    const seen = new Set<string>([n]);
+    const stack = [n];
+    while (stack.length) {
+      const cur = stack.pop()!;
+      for (const e of tight) if (e.from === cur && !seen.has(e.to)) { seen.add(e.to); stack.push(e.to); }
+    }
+    reach.set(n, seen);
+  }
+  for (const e of tight) {
+    if (e.strict && reach.get(e.to)!.has(e.from)) {
+      // reconstruct a tight path e.to -> ... -> e.from for the report
+      const prev = new Map<string, DiffEdge>();
+      const queue = [e.to];
+      const seen = new Set([e.to]);
+      while (queue.length && !seen.has(e.from)) {
+        const cur = queue.shift()!;
+        for (const t of tight) {
+          if (t.from === cur && !seen.has(t.to)) { seen.add(t.to); prev.set(t.to, t); queue.push(t.to); }
+        }
+      }
+      const path: DiffEdge[] = [];
+      let node = e.from;
+      while (node !== e.to && prev.has(node)) { const t = prev.get(node)!; path.push(t); node = t.from; }
+      return report([e, ...path.reverse()]);
+    }
+  }
+  return null;
 }
 
 function solveParsed(parsed: ParsedSystem, tracer: Tracer): ExactSolveResult {
@@ -788,6 +1007,10 @@ function solveParsed(parsed: ParsedSystem, tracer: Tracer): ExactSolveResult {
     for (const tok of tokenizeExpr(normalizeNumerals(n.rhs))) if (tok.kind === 'ident' && (vars.has(tok.text) || !isUnitToken(tok.text))) vars.add(tok.text);
   }
   const varList = [...vars];
+
+  // --- unanchored difference/temporal cycles: exact Bellman-Ford
+  const cycleContradiction = differenceCycleContradiction(parsed);
+  if (cycleContradiction) contradictions.push(cycleContradiction);
 
   // --- dimension assignment: union-find over variables linked by a form;
   // a component's dimension comes from any nonzero constant in its forms.
@@ -806,6 +1029,7 @@ function solveParsed(parsed: ParsedSystem, tracer: Tracer): ExactSolveResult {
   parsed.inequalities.forEach((i) => linkForm(i.form));
   const compDim = new Map<string, DimVector>();
   const compUnit = new Map<string, string>();
+  const compCurrency = new Map<string, string>();
   const noteDim = (f: LinearForm, raw: string) => {
     if (isZeroRational(f.constant.value) && f.coeffs.size > 0) return;
     const vs = [...f.coeffs.keys()];
@@ -818,12 +1042,20 @@ function solveParsed(parsed: ParsedSystem, tracer: Tracer): ExactSolveResult {
     } else {
       compDim.set(root, f.constant.dim);
       if (f.constant.unit && !compUnit.has(root)) compUnit.set(root, f.constant.unit);
+      if (f.constant.currencyCode) {
+        const existingCode = compCurrency.get(root);
+        if (existingCode && existingCode !== f.constant.currencyCode) {
+          contradictions.push(
+            `currency contradiction in "${raw}": ${f.constant.currencyCode} vs ${existingCode} for the same variables — distinct currencies are not combined`);
+        } else compCurrency.set(root, f.constant.currencyCode);
+      }
     }
   };
   parsed.equations.forEach((e) => noteDim(e.form, e.raw));
   parsed.inequalities.forEach((i) => noteDim(i.form, i.raw));
   const varDim = (v: string): DimVector => compDim.get(find(v)) ?? DIMLESS;
   const varUnit = (v: string): string | null => compUnit.get(find(v)) ?? null;
+  const varCurrency = (v: string): string | null => compCurrency.get(find(v)) ?? null;
 
   // --- exact Gaussian elimination over rationals: A x = b
   // equation form: sum(coeff * var) + constant = 0  =>  sum = -constant
@@ -899,7 +1131,7 @@ function solveParsed(parsed: ParsedSystem, tracer: Tracer): ExactSolveResult {
       } else {
         constant = quantity(
           addRational(constant.value, mulRational(coeff, expr.constant)),
-          constant.dim, constant.unit);
+          constant.dim, constant.unit, constant.currencyCode);
         for (const [fv, fc] of expr.free) {
           coeffs.set(fv, addRational(coeffs.get(fv) ?? R_ZERO, mulRational(coeff, fc)));
         }
@@ -1000,7 +1232,7 @@ function solveParsed(parsed: ParsedSystem, tracer: Tracer): ExactSolveResult {
 
   // --- deferred non-linear monomials, evaluated exactly once determined
   const determinedQuantity = (v: string): Quantity =>
-    quantity(particular.get(v)!, varDim(v), varUnit(v) ?? undefined);
+    quantity(particular.get(v)!, varDim(v), varUnit(v) ?? undefined, varCurrency(v) ?? undefined);
   for (let pass = 0; pass < 10; pass++) {
     let progressed = false;
     for (const n of parsed.nonlinear) {
@@ -1031,6 +1263,7 @@ function solveParsed(parsed: ParsedSystem, tracer: Tracer): ExactSolveResult {
       // record dimension for the newly determined variable
       compDim.set(find(n.lhs), q.dim);
       if (q.unit) compUnit.set(find(n.lhs), q.unit);
+      if (q.currencyCode) compCurrency.set(find(n.lhs), q.currencyCode);
       const b = boundOf(n.lhs); b.lo = q.value; b.hi = q.value;
       tracer.add('div', `Non-linear step: ${n.raw} = ${quantityToString(q)} (exact).`,
         `خطوة غير خطية: ${n.raw} = ${quantityToString(q)} (بالضبط).`);
@@ -1052,8 +1285,11 @@ function solveParsed(parsed: ParsedSystem, tracer: Tracer): ExactSolveResult {
 
   // --- declared shares: exact sum check (farāʾiḍ / proportional)
   if (parsed.declaredShares && determined.size > 0) {
-    const shareVars = [...determined].filter((v) => dimEq(varDim(v), DIMLESS));
-    if (shareVars.length >= 2) {
+    const shareVars = [...determined].filter((v) =>
+      dimEq(varDim(v), DIMLESS)
+      && !NON_SHARE_NAME_RE.test(v)
+      && (parsed.explicitShareVars.has(v) || parsed.shareBlock || isDeclaredShareName(v)));
+    if (shareVars.length >= 1) {
       const sum = shareVars.reduce((acc, v) => addRational(acc, particular.get(v)!), R_ZERO);
       tracer.add('share',
         `Declared shares ${shareVars.map((v) => `${v}=${rationalToString(particular.get(v)!)}`).join(', ')} sum to exactly ${rationalToString(sum)}.`,
@@ -1078,11 +1314,11 @@ function solveParsed(parsed: ParsedSystem, tracer: Tracer): ExactSolveResult {
     const val = particular.get(v)!;
     const dim = varDim(v);
     const unit = varUnit(v);
-    const q = quantity(val, dim, unit ?? undefined);
+    const q = quantity(val, dim, unit ?? undefined, varCurrency(v) ?? undefined);
     values[v] = {
       rational: rationalToString(val),
       decimal: rationalToExactDecimal(val),
-      dim, unit,
+      dim, unit, currencyCode: varCurrency(v),
       quantity: quantityToString(q),
     };
     tracer.add('solve',
@@ -1159,7 +1395,7 @@ function tryConversion(text: string, tracer: Tracer): ExactSolveResult | null {
   const value: ExactValue = {
     rational: rationalToString(converted.value),
     decimal: rationalToExactDecimal(inTarget),
-    dim: converted.dim, unit: target,
+    dim: converted.dim, unit: target, currencyCode: converted.currencyCode ?? null,
     quantity: `${rationalToString(inTarget)} ${target}`,
   };
   return {
@@ -1199,6 +1435,7 @@ export function solveExactSystem(input: string | ExactSystemInput): ExactSolveRe
       statements.pop();
       const parsed = parseStatements(statements, tracer);
       parsed.declaredShares = true;
+      for (const name of Object.keys(input.shares)) parsed.explicitShareVars.add(name);
       if (input.query) parsed.queryVars.push(input.query);
       return solveParsed(parsed, tracer);
     }
@@ -1273,7 +1510,8 @@ export function evalQuantityExpression(
         let v = R_ONE;
         for (let i = 0; i < Math.abs(k); i++) v = mulRational(v, left.value);
         if (k < 0) v = divRational(R_ONE, v);
-        left = quantity(v, dimScale(left.dim, k));
+        left = quantity(v, dimScale(left.dim, k), undefined,
+          currencyCodeOf(new Map([...currencyExponentsOf(left.currencyCode)].map(([c, e]) => [c, e * k]))));
       }
       else if (peek()?.text === '*') { pos++; left = mulQuantity(left, factor()); }
       else if (peek()?.text === '/') { pos++; left = divQuantity(left, factor()); }
@@ -1285,7 +1523,7 @@ export function evalQuantityExpression(
   const factor = (): Quantity => {
     const t = peek();
     if (!t) throw new ExactHalt(`unexpected end of expression "${raw}" (HALT)`);
-    if (t.text === '-') { pos++; const q = factor(); return quantity(negRational(q.value), q.dim, q.unit); }
+    if (t.text === '-') { pos++; const q = factor(); return quantity(negRational(q.value), q.dim, q.unit, q.currencyCode); }
     if (t.text === '+') { pos++; return factor(); }
     if (t.text === '(') {
       pos++;
@@ -1301,7 +1539,7 @@ export function evalQuantityExpression(
       if (u) {
         pos = u.next;
         const def = parseUnit(u.text)!;
-        return quantity(mulRational(v, def.factor), def.dim, u.text);
+        return quantity(mulRational(v, def.factor), def.dim, u.text, def.currencyCode);
       }
       return quantity(v);
     }

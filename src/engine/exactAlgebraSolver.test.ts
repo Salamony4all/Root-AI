@@ -29,8 +29,9 @@ test('smoke: exact BigInt rationals, zero floating-point drift', () => {
 test('smoke: dimensional algebra, compound + Arabic units, mismatch HALT', () => {
   assert.deepEqual(parseUnit('km/h')!.dim, [0, 1, -1, 0, 0]);
   assert.deepEqual(parseUnit('كم/ساعة')!.dim, [0, 1, -1, 0, 0]);
-  assert.deepEqual(parseUnit('kg/m^3')!.dim, [1, 0, 0, -1, 0]);
-  assert.deepEqual(parseUnit('كجم/م3')!.dim, [1, 0, 0, -1, 0]);
+  assert.deepEqual(parseUnit('kg/m^3')!.dim, [1, -3, 0, 0, 0]); // volume unified into L^3
+  assert.deepEqual(parseUnit('كجم/م3')!.dim, [1, -3, 0, 0, 0]);
+  assert.deepEqual(parseUnit('L')!.dim, [0, 3, 0, 0, 0]);
   assert.equal(quantityToString(convertQuantity(parseQuantity('90 km/h'), 'm/s')), '25 m/s');
   const ar = solveExactSystem('حوّل ٩٠ كم/ساعة إلى م/ث');
   assert.equal(ar.status, 'SOLVED');
@@ -93,4 +94,29 @@ test('smoke: query detection conservative; trace bilingual root-tagged', () => {
   assert.ok(r.trace.length > 0);
   assert.ok(r.trace.every((t) => t.root.includes('-') && t.ar.length > 0 && t.en.length > 0));
   assert.equal(r.verified, false);
+});
+
+test('spent-trap regression: volume L^3, currency identity, unanchored cycle, awl', () => {
+  // External sealed traps on 48ad27b, now spent/curriculum regression only.
+  const vol = solveExactSystem('w = 2 m; l = 3 m; h = 50 cm; vol = w * l * h; tank = 3000 L; diff = tank - vol');
+  assert.equal(vol.status, 'SOLVED');
+  assert.equal(vol.values.vol.rational, '3'); // 3 m^3 base == 3000 L
+  assert.equal(vol.values.diff.rational, '0');
+  assert.throws(() => addQuantity(parseQuantity('100 USD'), parseQuantity('50 EUR')), ExactHalt);
+  assert.throws(() => convertQuantity(parseQuantity('100 USD'), 'EUR'), ExactHalt);
+  assert.equal(quantityToString(addQuantity(parseQuantity('100 USD'), parseQuantity('50 USD'))), '150 USD');
+  const cyc = solveExactSystem(
+    'phaseA before phaseB by >= 12 min; phaseB before phaseC by >= 18 min; '
+    + 'phaseC before phaseD by >= 7 min; phaseD before phaseA by >= 5 min');
+  assert.equal(cyc.status, 'CONTRADICTION');
+  assert.ok(cyc.contradictions.some((c) => c.includes('-2520')));
+  const estate = solveExactSystem(
+    'التركة = 24000 ريال; نصيب_الزوج = ربع; نصيب_الأم = سدس; نصيب_البنت = نصف; '
+    + 'الباقي = 1 - نصيب_الزوج - نصيب_الأم - نصيب_البنت; مبلغ_الباقي = التركة * الباقي');
+  assert.equal(estate.status, 'SOLVED');
+  assert.equal(estate.values['الباقي'].rational, '1/12');
+  assert.equal(estate.values['مبلغ_الباقي'].quantity, '2000 ريال');
+  const awl = solveExactSystem('حصة_أ = نصف; حصة_ب = ثلثان; حصة_ج = سدس');
+  assert.equal(awl.status, 'CONTRADICTION');
+  assert.ok(awl.contradictions.some((c) => c.includes('4/3 > 1')));
 });
