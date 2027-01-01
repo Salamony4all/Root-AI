@@ -89,6 +89,28 @@ export function compileSoilClaims(
         attr: { name: normalizeSoilKey(attr), value: Number(val), unit } }));
       continue;
     }
+    // Temporal ordering: "X happened before Y" / "X before Y" / Arabic قبل/بعد
+    if ((m = claim.match(/^(.+?)(?:\s+(?:happened|occurred|came|was|took place))?\s+(before|after)\s+(.+)$/i))
+        && !/\b(?:is|are)\s+(?:less|more)\b/i.test(claim)) {
+      const pred = m[2].toLowerCase();
+      out.push(atom({ root: pred === 'before' ? 'ق-ب-ل' : 'ب-ع-د', wazn: 'FORM_I_ACTION', predicate: pred,
+        args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[3])], polarity: 'POSITIVE', provenance: prov(raw) }));
+      continue;
+    }
+    if ((m = claim.match(/^(.+?)(?:\s+(?:حدث|وقع|كان|كانت))?\s+(قبل|بعد)\s+(.+)$/))) {
+      const pred = m[2] === 'قبل' ? 'before' : 'after';
+      out.push(atom({ root: pred === 'before' ? 'ق-ب-ل' : 'ب-ع-د', wazn: 'FORM_I_ACTION', predicate: pred,
+        args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[3])], polarity: 'POSITIVE', provenance: prov(raw) }));
+      continue;
+    }
+    // Numeric value with optional unit: "The pipe diameter is 500 (seconds)"
+    // — unitless stays unitless (Tabayyun flags it), never a numeric predicate.
+    if ((m = claim.match(/^(?:the\s+)?([a-z][a-z ]*?)\s+is\s+(?:about\s+|approximately\s+)?(-?\d+(?:\.\d+)?)\s*([a-z%][a-z0-9/%^]*)?$/i))) {
+      out.push(atom({ root: soilRootOf(m[1], corpus), wazn: 'ATTR_VALUE', predicate: 'value',
+        args: [normalizeSoilKey(m[1])], polarity: 'POSITIVE', provenance: prov(raw),
+        attr: { name: 'value', value: Number(m[2]), unit: m[3] ?? '' } }));
+      continue;
+    }
     // Comparative handled per causal part below
     const comparativeMatch = claim.match(/^(.+?)\s+is\s+(less|more)\s+([a-z]+)\s+than\s+(.+)$/i);
     if (comparativeMatch && (false as boolean)) {
@@ -110,6 +132,9 @@ export function compileSoilClaims(
       } else if ((m = part.match(/^(.+?)\s+(?:is|are|was|were)\s+(not\s+)?(?:a\s+|an\s+|the\s+)?(?:part|member|component|element)\s+of\s+(.+)$/i))) {
         out.push(atom({ root: 'ج-ز-ء', wazn: 'IS_A', predicate: 'part_of',
           args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[3])], polarity: m[2] ? 'NEGATIVE' : 'POSITIVE', provenance: prov(raw) }));
+      } else if ((m = part.match(/^(.+?)\s+(?:does not|do not|did not|cannot|can not|never)\s+causes?\s+(.+)$/i))) {
+        out.push(atom({ root: 'س-ب-ب', wazn: 'FORM_IV_CAUSATIVE', predicate: 'causes',
+          args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[2])], polarity: 'NEGATIVE', provenance: prov(raw) }));
       } else if ((m = part.match(/^(.+?)\s+(?:causes?|leads to|results in|produces?|makes?)\s+(.+)$/i))) {
         out.push(atom({ root: 'س-ب-ب', wazn: 'FORM_IV_CAUSATIVE', predicate: 'causes',
           args: [normalizeSoilKey(m[1]), normalizeSoilKey(m[2])], polarity: 'POSITIVE', provenance: prov(raw) }));

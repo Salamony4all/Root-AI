@@ -811,7 +811,7 @@ export function parseArabicClause(clause:string,prov:SoilAtom['provenance'],topi
     {const nt=name.split('_');if(nt.length>2&&!nt.some(x=>/^ال/.test(x)))name=nt[0];} // شحنة كهربية موجبة مقدارها -> شحنة
     if(!lahuEntity&&/^لل[\u0621-\u064a]{2,}$/.test(toks[0]))lahuEntity=clean('ال'+toks[0].slice(2)); // للبروتون شحنة مقدارها
     if(!lahuEntity&&toks.some((t,idx)=>idx<numI&&/^(له|لها|لهم)$/.test(t)))lahuEntity=topic||'';
-    const attrEntity=lahuEntity||(/^(قطر|محيط)_ال/.test(name)?name.split('_').slice(1).join('_'):(modalSubj||topic||name));
+    const attrEntity=lahuEntity||(/^(طول|عرض|ارتفاع|قطر|محيط|سرعة|عمق|مسافة)_ال/.test(name)?name.split('_').slice(1).join('_'):(modalSubj||topic||name));
     if(name) emit(soilRootOf(name),'ATTR_VALUE',name,[attrEntity],{name,value:parseFloat(toks[numI]),unit:/^و\d+$/.test(toks[numI+1])?(toks[numI+2]??''): (/^(منها|منه|فيها|فيه|هذا|هذه|ذلك|تلك|عنها|عنه|عليها|عليه)$/.test(toks[numI+1])?'':toks[numI+1])});
     const num2=toks.findIndex((t,idx)=>idx>numI+2&&/^-?\d+(\.\d+)?(-\d+(\.\d+)?)?$/.test(t));
     if(num2>0&&toks[num2+1]){let st2=num2;while(st2>0&&/^(نحو|حوالي|في|من|بين)$/.test(toks[st2-1]))st2--;let nm2=clean(toks.slice(Math.max(numI+2,st2-3),st2).join(' ').replace(/^و(?=ال)/,''));if(/يعادل|يقابل/.test(nm2))nm2=toks[num2+1]==='%'?'نسبة':(topic||'قيمة');if(/^(يتراوح|تتراوح)$/.test(toks[0]))nm2=name;if(nm2)emit(soilRootOf(nm2),'ATTR_VALUE',nm2,[topic||nm2],{name:nm2,value:parseFloat(toks[num2]),unit:toks[num2+1]});}

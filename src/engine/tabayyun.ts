@@ -95,6 +95,18 @@ export function normalizeUnitValue(value: number, unitName: string): { value: nu
   return u ? { value: value * u.factor, base: u.base } : null;
 }
 
+const DIMENSION_KIND: Array<[RegExp, string, string]> = [
+  [/(length|diameter|span|height|distance|width|depth|radius|طول|قطر|عرض|ارتفاع|مسافة|عمق|محيط)/, 'm', 'length'],
+  [/(mass|weight|وزن|كتلة)/, 'kg', 'mass'],
+  [/(duration|elapsed|مدة)/, 's', 'time'],
+  [/(volume|حجم)/, 'l', 'volume'],
+];
+export function expectedDimension(entity: string, attrName: string): { base: string; kind: string } | null {
+  const hay = `${entity} ${attrName}`;
+  for (const [re, base, kind] of DIMENSION_KIND) if (re.test(hay)) return { base, kind };
+  return null;
+}
+
 function furqan(kind: TabayyunContradiction['kind'], a: SoilAtom[], b: SoilAtom[], detail: string): Furqan {
   const all = [...a, ...b];
   const sources = [...new Set(all.map((x) => x.provenance.source))];
@@ -122,7 +134,11 @@ function furqan(kind: TabayyunContradiction['kind'], a: SoilAtom[], b: SoilAtom[
 }
 
 export function analyzeTabayyun(atoms: readonly SoilAtom[]): TabayyunReport {
-  const list = [...atoms];
+  const normClaim = (x: string) => x.toLowerCase().replace(/[^a-z0-9\u0621-\u064a]+/g, ' ').trim();
+  const structuredKeys = new Set(atoms.filter((a) => !a.id.startsWith('CLAUSE-'))
+    .map((a) => `${a.provenance.source}|${normClaim(a.provenance.claim)}`));
+  const list = atoms.filter((a) => !(a.id.startsWith('CLAUSE-') &&
+    structuredKeys.has(`${a.provenance.source}|${normClaim(a.provenance.claim)}`)));
   const canons = list.map(canon);
   const contradictions: TabayyunContradiction[] = [];
   const conflicted = new Set<number>();
@@ -183,7 +199,12 @@ export function analyzeTabayyun(atoms: readonly SoilAtom[]): TabayyunReport {
     const na = normalizeUnitValue(A.a.attr!.value, A.a.attr!.unit);
     const nb = normalizeUnitValue(B.a.attr!.value, B.a.attr!.unit);
     const va = na?.value ?? A.a.attr!.value, vb = nb?.value ?? B.a.attr!.value;
-    if (na && nb && na.base !== nb.base) continue;
+    if ((na && nb && na.base !== nb.base) || (!A.a.attr!.unit !== !B.a.attr!.unit)) {
+      add('numeric', [A.i], [B.i],
+        `${entA}.${nameA}: incompatible unit dimensions ${A.a.attr!.value} ${A.a.attr!.unit || '(unitless)'} vs ${B.a.attr!.value} ${B.a.attr!.unit || '(unitless)'}` +
+        (na && nb ? ` (${na.base} vs ${nb.base})` : ' (unitless vs stated unit)'));
+      continue;
+    }
     const tol = Math.max(0.01 * Math.max(Math.abs(va), Math.abs(vb)), 1e-9);
     if (Math.abs(va - vb) > tol) {
       const temporal = /date|year|time|تاريخ|سنة|عام/.test(nameA) || /^\d{4}$/.test(String(A.a.attr!.value));
@@ -220,6 +241,35 @@ export function analyzeTabayyun(atoms: readonly SoilAtom[]): TabayyunReport {
     });
   }
 
+  // 5 strict-order cycles: before/part_of directed cycle = contradiction
+  for (const pred of ['before', 'part_of']) {
+    const edges = canons.map((c, i) => ({ c, i })).filter(({ c }) => c.pred === pred && c.polarity === 'POSITIVE' && c.args.length >= 2);
+    const adj = new Map<string, Array<{ to: string; i: number }>>();
+    edges.forEach(({ c, i }) => adj.set(c.args[0], [...(adj.get(c.args[0]) ?? []), { to: c.args[1], i }]));
+    const seenCycles = new Set<string>();
+    for (const start of adj.keys()) {
+      const stack: Array<{ node: string; path: number[]; nodes: string[] }> = [{ node: start, path: [], nodes: [start] }];
+      while (stack.length) {
+        const cur = stack.pop()!;
+        for (const e of adj.get(cur.node) ?? []) {
+          if (e.to === start && cur.path.length + 1 >= 2) {
+            const cyc = [...cur.path, e.i];
+            const sig = [...cyc].sort((x, y) => x - y).join(',');
+            if (!seenCycles.has(sig)) {
+              seenCycles.add(sig);
+              const nodes = [...cur.nodes, start];
+              add(pred === 'before' ? 'temporal' : 'multihop', cyc.slice(0, -1), [cyc[cyc.length - 1]],
+                `${pred} cycle: ${nodes.join(' -> ')}`,
+                cyc.map((k) => `${canons[k].args[0]} -${pred}-> ${canons[k].args[1]}`));
+            }
+          } else if (!cur.nodes.includes(e.to) && cur.path.length < 8) {
+            stack.push({ node: e.to, path: [...cur.path, e.i], nodes: [...cur.nodes, e.to] });
+          }
+        }
+      }
+    }
+  }
+
   // partition remaining claims
   const muhkam: TabayyunClaim[] = []; const mutashabih: TabayyunClaim[] = [];
   for (const [key, idxs] of groups) {
@@ -234,6 +284,12 @@ export function analyzeTabayyun(atoms: readonly SoilAtom[]): TabayyunReport {
     if (attrAtoms.some((i) => !list[i].attr!.unit)) reasons.push('numeric value without unit');
     if (attrAtoms.some((i) => list[i].attr!.unit && !normalizeUnitValue(1, list[i].attr!.unit) && !/^(count|عدد)$/.test(canonEntity(list[i].attr!.name))))
       reasons.push(`unrecognised unit: ${attrAtoms.map((i) => list[i].attr!.unit).join(', ')}`);
+    for (const i of attrAtoms) {
+      const exp = expectedDimension(c.args[0] ?? '', canonEntity(list[i].attr!.name));
+      const got = list[i].attr!.unit ? normalizeUnitValue(1, list[i].attr!.unit) : null;
+      if (exp && got && got.base !== exp.base)
+        reasons.push(`dimension mismatch: ${exp.kind} quantity measured in ${list[i].attr!.unit} (${got.base}), expected ${exp.base}`);
+    }
     const claimText = live.map((i) => list[i].provenance.claim).join(' ');
     if (/\b(current|currently|now|today|latest)\b|حاليا|حالياً|الآن|اليوم/.test(claimText) && !/\d{4}/.test(claimText))
       reasons.push('temporal anchor missing for time-sensitive claim');

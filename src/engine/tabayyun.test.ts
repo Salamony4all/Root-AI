@@ -58,3 +58,32 @@ test('smoke: multi-source text entry keeps provenance, verified false', () => {
   assert.equal(r.verified, false);
   assert.ok(r.reportAr.includes('التَّبَيُّنُ'));
 });
+
+test('spent-trap regression: temporal cycle, negated causal multihop, Arabic attr entity, dimension clash', () => {
+  const t1 = analyzeTabayyunSources([
+    { source: 'Archive-1', text: 'Treaty Alpha happened before Treaty Beta. Treaty Beta happened before Treaty Gamma.' },
+    { source: 'Archive-2', text: 'Treaty Gamma happened before Treaty Alpha.' },
+  ]);
+  assert.ok(t1.taarud.some((c) => c.kind === 'temporal' && c.detail.includes('cycle')), t1.reportEn);
+  const t3 = analyzeTabayyunSources([
+    { source: 'Marine-1', text: 'Salinity causes coral bleaching.' },
+    { source: 'Marine-2', text: 'Coral bleaching causes reef collapse.' },
+    { source: 'Marine-3', text: 'Salinity does not cause reef collapse.' },
+  ]);
+  assert.ok(t3.taarud.some((c) => c.kind === 'multihop'), t3.reportEn);
+  assert.ok(!JSON.stringify(t3).includes('does_not'));
+  const t4 = analyzeTabayyunSources([
+    { source: 'تقرير الأرصاد', text: 'الرياح الموسمية تسبب ارتفاع الأمواج. طول السد 200 متر. الميناء مفتوح.' },
+    { source: 'هيئة الموانئ', text: 'الرياح الموسمية لا تسبب ارتفاع الأمواج. طول السد 500 متر. الميناء مفتوح.' },
+  ]);
+  assert.equal(t4.muhkam.length, 1, t4.reportEn);
+  assert.equal(t4.taarud.length, 2, t4.reportEn);
+  assert.ok(t4.taarud.some((c) => c.kind === 'numeric' && c.detail.includes('سد')), t4.reportEn);
+  const t5 = analyzeTabayyunSources([
+    { source: 'Field-1', text: 'The reservoir level is currently low. The pipe diameter is 500.' },
+    { source: 'Field-2', text: 'The pipe diameter is 500 seconds.' },
+  ]);
+  assert.equal(t5.muhkam.length, 0, t5.reportEn);
+  assert.ok(t5.taarud.some((c) => c.kind === 'numeric' && c.detail.includes('incompatible')), t5.reportEn);
+  assert.ok(t5.mutashabih.some((c) => c.reasons.some((r) => r.includes('temporal anchor'))), t5.reportEn);
+});
