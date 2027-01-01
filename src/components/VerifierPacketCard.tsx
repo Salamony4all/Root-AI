@@ -287,6 +287,18 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
             </div>
           )}
 
+          {packet.tabayyun && (packet.tabayyun.counts.taarud > 0 || packet.tabayyun.counts.muhkam > 0 || packet.tabayyun.counts.mutashabih > 0) && (
+            <div className="space-y-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              <p>التَّبَيُّن Tabayyun (unverified): مُحْكَم {packet.tabayyun.counts.muhkam} · مُتَشَابِه {packet.tabayyun.counts.mutashabih} · تَعَارُض {packet.tabayyun.counts.taarud} · {packet.tabayyun.counts.sources} source(s)</p>
+              {packet.tabayyun.taarud.map((c, i) => (
+                <p key={i}>تَعَارُض {c.kind}: {c.detail} — الْفُرْقَان: {c.furqan.questionEn} / {c.furqan.questionAr} (weakest tier {c.furqan.weakestTier ?? 'none'}; sources: {c.furqan.sources.join('; ')})</p>
+              ))}
+              {packet.tabayyun.mutashabih.map((c) => (
+                <p key={c.key}>مُتَشَابِه {c.predicate}({c.args.join(', ')}): {c.reasons.join('; ')}</p>
+              ))}
+            </div>
+          )}
+
           {(packet.reasoning || packet.schema || packet.revision || packet.plan) && (
             <div className="space-y-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
               {packet.reasoning && <p>Turn-2 reasoning: {packet.reasoning.status}{packet.reasoning.inheritedTier ? ` · inherited tier ${packet.reasoning.inheritedTier} (weakest premise)` : ''} — derived from soil, still unverified; you verify.</p>}

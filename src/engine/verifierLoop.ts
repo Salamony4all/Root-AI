@@ -4,6 +4,7 @@ import { generateRootFamily, parseRootSeed, type RootFamilyEntry } from './rootF
 import { growOpenWorldAnswer, type GroundedGrowth, type SoilFetcher } from './groundedGrowth';
 import { compileSoilClaims, parseSoilGoal, solveSoilGoal, type SoilAtom, type SoilSolveResult } from './soilIr';
 import { parseDocumentClaims } from './clauseParser';
+import { analyzeTabayyun, type TabayyunReport } from './tabayyun';
 import { atomsFromClauseProof } from './beamAtoms';
 import { buildApprovalCard, type ApprovalCard } from './omnideskVerifier';
 import { compressSchema, instantiateSchema, planToGoal, reviseBeliefs, type RevisionReport, type Schema, type Transition } from './awzanAlgebra';
@@ -72,6 +73,8 @@ export interface VerifierPacket {
   adaptSource?: { existingFiles: EmittedFile[]; rulesSpec: string } | null;
   /** Pure algorithmic Arabic-core fluent text generation bundle (5 Balagha registers, AR + EN). */
   algebraicText?: AlgebraicTextBundle | null;
+  /** Tabayyun multi-source partition of soil atoms (unverified). */
+  tabayyun?: TabayyunReport | null;
   unresolved: string[];
   choices: VerifierChoice[];
   /** Soil/growth never marks anything verified. */
@@ -255,6 +258,7 @@ export async function buildVerifierPacket(
     specCode,
     systemCode,
     algebraicText,
+    tabayyun: soilAtoms.length ? analyzeTabayyun(soilAtoms) : null,
     unresolved,
     choices,
     verified: false,
