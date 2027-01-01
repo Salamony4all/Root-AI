@@ -613,7 +613,7 @@ const UNIVERSAL_CATEGORY_AR: ReadonlyArray<{
   { enPattern: /\bcity\b|\bcapital\b/i, enLabel: 'city', arSurface: 'مَدِينَة', root: 'م-د-ن' },
   { enPattern: /\bcountry\b|\bnation\b|\bsovereign\s+state\b/i, enLabel: 'country', arSurface: 'دَوْلَة', root: 'د-و-ل' },
   { enPattern: /\b(?:scientific\s+|academic\s+)?discipline\b|\bbranch\s+of\s+(?:knowledge|science|philosophy|mathematics)\b|\bscience\b/i, enLabel: 'science', arSurface: 'عِلْم', root: 'ع-ل-م' },
-  { enPattern: /\blanguage\b/i, enLabel: 'language', arSurface: 'لُغَة', root: 'ل-غ-و' },
+  { enPattern: /(?<!-)\blanguage\b(?!\s+(?:form|forms|version|versions|name|names|edition|term|word)\b)/i, enLabel: 'language', arSurface: 'لُغَة', root: 'ل-غ-و' },
   { enPattern: /\borgan\b|\btissue\b/i, enLabel: 'organ', arSurface: 'عُضْو', root: 'ع-ض-و' },
   { enPattern: /\bscientist\b|\bphysicist\b|\bmathematician\b|\bpolymath\b/i, enLabel: 'scholar', arSurface: 'عَالِم', root: 'ع-ل-م' },
   { enPattern: /\bphilosopher\b/i, enLabel: 'philosopher', arSurface: 'فَيْلَسُوف', root: 'ف-ل-س' },

@@ -181,8 +181,8 @@ async function fetchBroadCached(
     return hit.res;
   }
   let res = await fetchAllowlistedUrl(url);
-  if (!res.ok && res.httpStatus === 429) {
-    await new Promise((resolve) => setTimeout(resolve, 900));
+  if (!res.ok && (res.httpStatus === 429 || res.httpStatus >= 500 || res.httpStatus === 0)) {
+    await new Promise((resolve) => setTimeout(resolve, 750));
     res = await fetchAllowlistedUrl(url);
   }
   if (res.ok && res.bodyText) {
@@ -849,6 +849,17 @@ export async function performBroadWebSearch(params: {
       const hits = (Array.isArray(wdJson.search) ? wdJson.search : []).filter((h) =>
         isStrictQid(h?.id)
       );
+      const substantiveHit = hits.slice(0, 4).find((h) => {
+        const desc = (h.description ?? '').toLowerCase();
+        return (
+          desc.length > 0 &&
+          !desc.includes('family name') &&
+          !desc.includes('given name') &&
+          !desc.includes('surname') &&
+          !desc.includes('disambiguation')
+        );
+      });
+      if (substantiveHit?.id) topWikidataQid = substantiveHit.id;
       for (const h of hits.slice(0, 3)) {
         const qid = h.id!;
         if (!topWikidataQid) topWikidataQid = qid;
@@ -885,6 +896,8 @@ export async function performBroadWebSearch(params: {
     const claims = await fetchEntityRelationalClaims(topWikidataQid, [
       'P17',
       'P131',
+      'P159',
+      'P452',
       'P30',
       'P37',
       'P36',

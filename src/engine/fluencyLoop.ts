@@ -724,7 +724,7 @@ export function cleanGroundedExtract(extract: string | undefined, maxSentences =
   let charBudget = 0;
   for (const s of sentences) {
     if (chosen.length >= maxSentences) break;
-    if (chosen.length > 0 && charBudget + s.length > 290) break;
+    if (chosen.length > 0 && charBudget + s.length > 560) break;
     chosen.push(s);
     charBudget += s.length;
   }
@@ -1173,12 +1173,17 @@ function composeConceptProseEn(ctx: FluencySourceContext, includeDepth: boolean,
         ? 'More broadly,'
         : 'Specifically,'
       : 'In essence,';
-    const rootPhrase = `linked to the Arabic root (${c.root})`;
+    const hasRealRoot = Boolean(c.root && c.root.includes('-') && c.root !== 'UNGROUNDED');
+    const rootPhrase = hasRealRoot ? `linked to the Arabic root (${c.root})` : '';
 
     if (clauses.length > 0) {
       const verbChain = clauses.join(' and ');
-      parts.push(`${connective} ${pron.subj} ${verbChain}, ${rootPhrase}.`);
-    } else if (c.root && !lead.includes(c.root)) {
+      parts.push(
+        rootPhrase
+          ? `${connective} ${pron.subj} ${verbChain}, ${rootPhrase}.`
+          : `${connective} ${pron.subj} ${verbChain}.`
+      );
+    } else if (hasRealRoot && !lead.includes(c.root)) {
       parts.push(`${connective} ${pron.subj} connects semantically to the Arabic root (${c.root}).`);
     }
   }
