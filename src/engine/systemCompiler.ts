@@ -29,8 +29,10 @@ import { AWZAN, mkAtom, planToGoal, type VerbForm } from './awzanAlgebra';
 import type { AuditFinding, SpecAudit, SpecValue } from './specCompiler';
 
 export interface SysField { name: string;
-  type: 'number'|'string'|'boolean'|'enum'|'ref'|'collection';
-  min?: number; max?: number; values?: string[]; target?: string }
+  type: 'number'|'string'|'boolean'|'enum'|'ref'|'collection'|'date';
+  min?: number; max?: number; values?: string[]; target?: string;
+  pattern?: string; minLen?: number; maxLen?: number;
+  dateMin?: string; dateMax?: string }
 export interface SysEntity { name: string; fields: SysField[] }
 export interface SysRelation { from: string; field: string;
   kind: 'contains'|'part_of'|'references'; to: string }
@@ -56,11 +58,83 @@ const KW: Record<string, string> = { 'كيان':'Entity','فعل':'Action','مم
   'أولوية':'Override','عندما':'when','ثم':'then','أبدا':'never','أبداً':'never','صيغة':'Form','جذر':'root',
   'تجاوز':'bypass','أسبقية':'precedence','علاقة':'Relation','يحتوي':'contains',
   'يشير':'references','جزء':'part_of','رقم':'number','نص':'string','منطقي':'boolean',
-  'قائمة':'enum','تعداد':'enum','مرجع':'ref','مجموعة':'collection','صحيح':'true','خطأ':'false' };
+  'قائمة':'enum','تعداد':'enum','مرجع':'ref','مجموعة':'collection','صحيح':'true','خطأ':'false','تاريخ':'date' };
 const normalizeKw = (s: string) => s.replace(/[\u0621-\u0652]+/g, w => KW[w] ?? w);
+
+export const isIsoDate = (v: unknown): boolean =>
+  typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) &&
+  !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) &&
+  new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
+export const addDays = (iso: string, days: number): string => {
+  const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+/** Sample string for the common regex subset (anchors, literals, classes,
+ *  \d\w\s, {n} {n,m} plus/star/question, groups, first alternation branch). Returns
+ *  null when the pattern is outside the subset or the sample fails it —
+ *  never fakes a satisfying value. */
+export function samplePattern(pattern: string): string | null {
+  let i = 0;
+  const parseAlt = (stop: string): string | null => {
+    let out = '';
+    while (i < pattern.length && !stop.includes(pattern[i])) {
+      if (pattern[i] === '|') { // keep first branch, skip rest of group
+        let depth = 0;
+        while (i < pattern.length && (depth > 0 || !stop.includes(pattern[i]))) {
+          if (pattern[i] === '(') depth++; if (pattern[i] === ')') depth--; i++; }
+        break;
+      }
+      const atom = parseAtom(); if (atom === null) return null;
+      let count = 1;
+      const q = pattern.slice(i).match(/^\{(\d+)(?:,(\d*))?\}/);
+      if (q) { count = Number(q[1]); i += q[0].length; }
+      else if (pattern[i] === '+') { count = 1; i++; }
+      else if (pattern[i] === '*') { count = 0; i++; }
+      else if (pattern[i] === '?') { count = 0; i++; }
+      if (pattern[i] === '?') i++; // lazy marker
+      out += atom.repeat(count);
+    }
+    return out;
+  };
+  const parseAtom = (): string | null => {
+    const c = pattern[i++];
+    if (c === '^' || c === '$') return '';
+    if (c === '.') return 'x';
+    if (c === '(') {
+      if (pattern.startsWith('?:', i)) i += 2;
+      else if (pattern.startsWith('?=', i) || pattern.startsWith('?!', i) ||
+               pattern.startsWith('?<=', i) || pattern.startsWith('?<!', i)) return null;
+      const inner = parseAlt(')');
+      if (pattern[i] !== ')') return null; i++;
+      return inner;
+    }
+    if (c === '[') {
+      let neg = false; if (pattern[i] === '^') { neg = true; i++; }
+      const chars: string[] = [];
+      while (i < pattern.length && pattern[i] !== ']') {
+        if (pattern[i] === '\\') { const e = pattern[++i]; i++;
+          chars.push(e === 'd' ? '0' : e === 'w' ? 'a' : e === 's' ? ' ' : e); continue; }
+        if (pattern[i + 1] === '-' && pattern[i + 2] && pattern[i + 2] !== ']') {
+          chars.push(pattern[i]); i += 3; continue; }
+        chars.push(pattern[i++]);
+      }
+      if (pattern[i] !== ']') return null; i++;
+      if (!neg) return chars[0] ?? null;
+      return ['x', '0', 'A', '-'].find(ch => !chars.includes(ch)) ?? null;
+    }
+    if (c === '\\') { const e = pattern[i++];
+      return e === 'd' ? '0' : e === 'w' ? 'a' : e === 's' ? ' ' :
+        e === 'D' ? 'x' : e === 'W' ? '-' : e === 'S' ? 'x' : e; }
+    return c;
+  };
+  const sample = parseAlt('');
+  if (sample === null || i < pattern.length) return null;
+  try { return new RegExp(pattern).test(sample) ? sample : null; } catch { return null; }
+}
 
 function parseValue(raw: string): { value: SpecValue; valueRef?: string } {
   const t = raw.trim();
+  if (isIsoDate(t)) return { value: t }; // temporal literal, never a ref
   if (/^-?\d+(\.\d+)?$/.test(t)) return { value: Number(t) };
   if (t === 'true') return { value: true };
   if (t === 'false') return { value: false };
@@ -86,15 +160,39 @@ function parseEffects(raw: string): SysEffect[] {
   });
 }
 function parseFields(raw: string): SysField[] {
-  return raw.split(/[,،](?![^\[]*\])/).map(part => {
+  // Split on top-level commas only: bracket depth tracking keeps enum
+  // values, {2,4} quantifiers and [0-9] classes inside patterns intact.
+  const parts: string[] = []; let depth = 0, cur = '';
+  for (const ch of raw) {
+    if (ch === '[') depth++;
+    if (ch === ']') depth = Math.max(0, depth - 1);
+    if ((ch === ',' || ch === '،') && depth === 0) { parts.push(cur); cur = ''; }
+    else cur += ch;
+  }
+  if (cur.trim()) parts.push(cur);
+  return parts.map(part => {
     const f = part.trim().match(new RegExp(
-      `^(${ID})\\s*:\\s*(number|string|boolean|enum|ref|collection)(?:\\[([^\\]]*)\\])?$`, 'iu'));
+      `^(${ID})\\s*:\\s*(number|string|boolean|enum|ref|collection|date)(?:\\[(.*)\\])?$`, 'iu'));
     if (!f) throw new Error(`unparseable field: ${part}`);
     const field: SysField = { name: f[1], type: f[2].toLowerCase() as SysField['type'] };
     if (field.type === 'number' && f[3]) {
       const b = f[3].match(/^(-?[\d.]+)\.\.(-?[\d.]+)$/);
       if (!b) throw new Error(`unparseable bounds: ${part}`);
       field.min = Number(b[1]); field.max = Number(b[2]);
+    }
+    if (field.type === 'string' && f[3]) {
+      // string[2..40] length, string[pattern:^...$], or both split by ';'
+      for (const part of f[3].split(';')) {
+        const len = part.trim().match(/^(\d+)\.\.(\d+)$/);
+        if (len) { field.minLen = Number(len[1]); field.maxLen = Number(len[2]); }
+        else if (part.trim().startsWith('pattern:')) field.pattern = part.trim().slice(8);
+        else throw new Error(`unparseable string constraint: ${part}`);
+      }
+    }
+    if (field.type === 'date' && f[3]) {
+      const b = f[3].match(/^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/);
+      if (!b) throw new Error(`unparseable date bounds: ${part}`);
+      field.dateMin = b[1]; field.dateMax = b[2];
     }
     if (field.type === 'enum') field.values = (f[3] ?? '').split(/[,،]/).map(v => v.trim()).filter(Boolean);
     if (field.type === 'ref' || field.type === 'collection') field.target = (f[3] ?? '').trim();
@@ -114,7 +212,13 @@ export function freeformToStructured(text: string): string {
       out.push(`Entity ${m[1]}: ${m[2]}:number[${m[3]}..${m[4]}]`);
     else if ((m = line.match(new RegExp(`^(${ID}) has (${ID}) one of (.+)$`, 'iu'))))
       out.push(`Entity ${m[1]}: ${m[2]}:enum[${m[3].split(/\s*(?:,|or)\s*/).join(',')}]`);
-    else if ((m = line.match(new RegExp(`^(${ID}) has (${ID}) (boolean|string|number)$`, 'iu'))))
+    else if ((m = line.match(new RegExp(`^(${ID}) has (${ID}) string matching (.+)$`, 'iu'))))
+      out.push(`Entity ${m[1]}: ${m[2]}:string[pattern:${m[3].trim()}]`);
+    else if ((m = line.match(new RegExp(`^(${ID}) has (${ID}) string length between (\\d+) and (\\d+)$`, 'iu'))))
+      out.push(`Entity ${m[1]}: ${m[2]}:string[${m[3]}..${m[4]}]`);
+    else if ((m = line.match(new RegExp(`^(${ID}) has (${ID}) date between (\\d{4}-\\d{2}-\\d{2}) and (\\d{4}-\\d{2}-\\d{2})$`, 'iu'))))
+      out.push(`Entity ${m[1]}: ${m[2]}:date[${m[3]}..${m[4]}]`);
+    else if ((m = line.match(new RegExp(`^(${ID}) has (${ID}) (boolean|string|number|date)$`, 'iu'))))
       out.push(`Entity ${m[1]}: ${m[2]}:${m[3].toLowerCase()}`);
     else if ((m = line.match(new RegExp(`^(${ID}) references (${ID}) as (${ID})$`, 'iu'))))
       out.push(`Entity ${m[1]}: ${m[3]}:ref[${m[2]}]`);
@@ -124,7 +228,13 @@ export function freeformToStructured(text: string): string {
       out.push(`Entity ${m[1]}: ${m[2]}:number[${m[3]}..${m[4]}]`);
     else if ((m = line.match(new RegExp(`^(${ID}) (?:لها|له|يملك|تملك) (${ID}) (?:واحدة|واحد) من (.+)$`, 'u'))))
       out.push(`Entity ${m[1]}: ${m[2]}:enum[${m[3].split(/\s*(?:،|,|أو)\s*/).join(',')}]`);
-    else if ((m = line.match(new RegExp(`^(${ID}) (?:لها|له|يملك|تملك) (${ID}) (منطقي|نص|رقم)$`, 'u'))))
+    else if ((m = line.match(new RegExp(`^(${ID}) (?:لها|له|يملك|تملك) (${ID}) نص يطابق (.+)$`, 'u'))))
+      out.push(`Entity ${m[1]}: ${m[2]}:string[pattern:${m[3].trim()}]`);
+    else if ((m = line.match(new RegExp(`^(${ID}) (?:لها|له|يملك|تملك) (${ID}) نص طوله من (\\d+) إلى (\\d+)$`, 'u'))))
+      out.push(`Entity ${m[1]}: ${m[2]}:string[${m[3]}..${m[4]}]`);
+    else if ((m = line.match(new RegExp(`^(${ID}) (?:لها|له|يملك|تملك) (${ID}) تاريخ من (\\d{4}-\\d{2}-\\d{2}) إلى (\\d{4}-\\d{2}-\\d{2})$`, 'u'))))
+      out.push(`Entity ${m[1]}: ${m[2]}:date[${m[3]}..${m[4]}]`);
+    else if ((m = line.match(new RegExp(`^(${ID}) (?:لها|له|يملك|تملك) (${ID}) (منطقي|نص|رقم|تاريخ)$`, 'u'))))
       out.push(`Entity ${m[1]}: ${m[2]}:${m[3]}`);
     else if ((m = line.match(new RegExp(`^(${ID}) يشير إلى (${ID}) (?:باسم|عبر) (${ID})$`, 'u'))))
       out.push(`Entity ${m[1]}: ${m[3]}:ref[${m[2]}]`);
@@ -134,6 +244,8 @@ export function freeformToStructured(text: string): string {
       out.push(`Action ${m[1]}${m[2] ?? ''}: when ${m[3]} then ${m[4]}`);
     else if ((m = line.match(new RegExp(`^(${ID})\\s*(\\([^)]*\\))?\\s+(?:يتطلب|تتطلب) (.+?) ثم (.+)$`, 'u'))))
       out.push(`Action ${m[1]}${m[2] ?? ''}: when ${m[3]} then ${m[4]}`);
+    else if ((m = line.match(new RegExp(`^(${ID})\\s*(\\([^)]*\\))?\\s+sets (${ID}(?:\\.${ID})*) to (.+?) when (.+)$`, 'iu'))))
+      out.push(`Action ${m[1]}${m[2] ?? ''}: when ${m[5]} then ${m[3]} = ${m[4]}`);
     else if ((m = line.match(new RegExp(`^never (${ID}) when (.+)$`, 'iu'))))
       out.push(`Forbidden no_${m[1]}: never ${m[1]} when ${m[2]}`);
     else if ((m = line.match(new RegExp(`^(?:ممنوع|أبدا|أبداً) (${ID}) عندما (.+)$`, 'u'))))
@@ -243,7 +355,8 @@ export const looksLikeSystem = (s: string) =>
   /^\s*(Action|فعل)\s+[\p{L}\p{M}\p{N}_]+\s*\([^)]*:/imu.test(s) ||
   /^[\p{L}\p{M}\p{N}_]+ has [\p{L}\p{M}\p{N}_]+ (number between|one of|boolean|string|number)/imu.test(s) ||
   /^[\p{L}\p{M}\p{N}_]+ (?:references|contains) [\p{L}\p{M}\p{N}_]+ as [\p{L}\p{M}\p{N}_]+/imu.test(s) ||
-  /^[\p{L}\p{M}\p{N}_]+ (?:لها|له|يملك|تملك) [\p{L}\p{M}\p{N}_]+ (?:رقم من|(?:واحدة|واحد) من|منطقي|نص|رقم)/mu.test(s);
+  /^[\p{L}\p{M}\p{N}_]+ (?:لها|له|يملك|تملك) [\p{L}\p{M}\p{N}_]+ (?:رقم من|(?:واحدة|واحد) من|منطقي|نص|رقم|تاريخ)/mu.test(s) ||
+  /^[\p{L}\p{M}\p{N}_]+ has [\p{L}\p{M}\p{N}_]+ (?:string matching|string length between|date between)/imu.test(s);
 
 type Args = Record<string, SpecValue | string[] | Record<string, SpecValue | string[]>>;
 const getPath = (args: Args, path: string): SpecValue | undefined => {
@@ -322,6 +435,14 @@ export function evaluateSystem(ir: SystemIR, actionName: string, args: Args):
         return `bound:${prefix}.${f.name}`;
       if (f.type === 'enum' && f.values && typeof v === 'string' && !f.values.includes(v))
         return `enum:${prefix}.${f.name}`;
+      if (f.type === 'string' && typeof v === 'string' &&
+          ((f.pattern && !new RegExp(f.pattern).test(v)) ||
+           (f.minLen !== undefined && v.length < f.minLen) ||
+           (f.maxLen !== undefined && v.length > f.maxLen)))
+        return `pattern:${prefix}.${f.name}`;
+      if (f.type === 'date' && typeof v === 'string' &&
+          (!isIsoDate(v) || (f.dateMin && v < f.dateMin) || (f.dateMax && v > f.dateMax)))
+        return `date:${prefix}.${f.name}`;
       if (f.type === 'ref' && f.target && v && typeof v === 'object') {
         const sub = ir.entities.find(e => e.name === f.target);
         const bad = sub && checkBounds(sub, v as Record<string, unknown>, `${prefix}.${f.name}`, depth + 1);
@@ -351,9 +472,17 @@ export function auditSystem(ir: SystemIR): SpecAudit {
     for (const f of e.fields) {
       if (f.min !== undefined && f.max !== undefined && f.min > f.max)
         contradictions.push({ kind: 'contradiction', rule: e.name, detail: `${f.name} bounds ${f.min}..${f.max} empty` });
+      if (f.pattern) { try { new RegExp(f.pattern); } catch {
+        contradictions.push({ kind: 'contradiction', rule: e.name, detail: `${f.name} pattern is not a valid regex: ${f.pattern}` }); } }
+      if (f.minLen !== undefined && f.maxLen !== undefined && f.minLen > f.maxLen)
+        contradictions.push({ kind: 'contradiction', rule: e.name, detail: `${f.name} length ${f.minLen}..${f.maxLen} empty` });
+      if (f.type === 'date' && ((f.dateMin && !isIsoDate(f.dateMin)) || (f.dateMax && !isIsoDate(f.dateMax)) ||
+          (f.dateMin && f.dateMax && f.dateMin > f.dateMax)))
+        contradictions.push({ kind: 'contradiction', rule: e.name, detail: `${f.name} date bounds ${f.dateMin}..${f.dateMax} invalid/empty` });
       if (f.type === 'enum' && !f.values?.length)
         contradictions.push({ kind: 'contradiction', rule: e.name, detail: `${f.name} enum with no values` });
-      if ((f.type === 'ref' || f.type === 'collection') && !entityNames.has(f.target ?? ''))
+      if (((f.type === 'ref' && !entityNames.has(f.target ?? '')) ||
+           (f.type === 'collection' && f.target && !entityNames.has(f.target))))
         contradictions.push({ kind: 'unknown', rule: e.name, detail: `${f.name} targets unknown entity ${f.target}` });
     }
   }
@@ -365,6 +494,7 @@ export function auditSystem(ir: SystemIR): SpecAudit {
   const checkPaths = (rule: string, action: SysAction | undefined, conds: SysCond[]) => {
     const eq = new Map<string, SpecValue>(), ne = new Map<string, Set<SpecValue>>();
     const lo = new Map<string, { v: number; incl: boolean }>(), hi = new Map<string, { v: number; incl: boolean }>();
+    const dlo = new Map<string, { v: string; incl: boolean }>(), dhi = new Map<string, { v: string; incl: boolean }>();
     for (const c of conds) {
       const segs = c.path.split('.');
       const param = action?.params.find(p => p.name === segs[0]);
@@ -384,6 +514,25 @@ export function auditSystem(ir: SystemIR): SpecAudit {
           contradictions.push({ kind: 'contradiction', rule,
             detail: `${c.path} ${c.op} ${String(c.value)} is not a member of enum [${(fld.values ?? []).join(',')}]` });
       }
+      if (segs.length > 1 && !c.valueRef) {
+        const fld = resolved?.field;
+        if (fld?.type === 'date' && !isIsoDate(c.value))
+          contradictions.push({ kind: 'contradiction', rule, detail: `${c.path} ${c.op} ${String(c.value)} is not an ISO date` });
+        if (fld?.type === 'string' && typeof c.value === 'string' && c.op === '==') {
+          if (fld.pattern && !(new RegExp(fld.pattern).test(c.value)))
+            contradictions.push({ kind: 'contradiction', rule, detail: `${c.path} == ${c.value} violates pattern ${fld.pattern}` });
+          if ((fld.minLen !== undefined && c.value.length < fld.minLen) ||
+              (fld.maxLen !== undefined && c.value.length > fld.maxLen))
+            contradictions.push({ kind: 'contradiction', rule, detail: `${c.path} == ${c.value} violates length ${fld.minLen}..${fld.maxLen}` });
+        }
+        if (fld?.type === 'date' && isIsoDate(c.value)) {
+          if (c.op === '>' || c.op === '>=') { const incl = c.op === '>=';
+            const cur = dlo.get(c.path); if (!cur || (c.value as string) > cur.v) dlo.set(c.path, { v: c.value as string, incl }); }
+          if (c.op === '<' || c.op === '<=') { const incl = c.op === '<=';
+            const cur = dhi.get(c.path); if (!cur || (c.value as string) < cur.v) dhi.set(c.path, { v: c.value as string, incl }); }
+          if (c.op === '==') { dlo.set(c.path, { v: c.value as string, incl: true }); dhi.set(c.path, { v: c.value as string, incl: true }); }
+        }
+      }
       if (typeof c.value === 'number' && !c.valueRef) {
         if (c.op === '>' || c.op === '>=') { const incl = c.op === '>=';
           const cur = lo.get(c.path); if (!cur || c.value > cur.v) lo.set(c.path, { v: c.value, incl }); }
@@ -398,6 +547,9 @@ export function auditSystem(ir: SystemIR): SpecAudit {
           contradictions.push({ kind: 'contradiction', rule, detail: `${c.path} conflicting == ${String(c.value)}` });
         eq.set(c.path, c.value); }
     }
+    for (const [path, l] of dlo) { const h = dhi.get(path);
+      if (h && (l.v > h.v || (l.v === h.v && (!l.incl || !h.incl))))
+        contradictions.push({ kind: 'contradiction', rule, detail: `${path} date interval empty` }); }
     for (const [path, l] of lo) { const h = hi.get(path);
       if (h && (l.v > h.v || (l.v === h.v && (!l.incl || !h.incl))))
         contradictions.push({ kind: 'contradiction', rule, detail: `${path} interval empty` }); }
@@ -415,6 +567,13 @@ export function auditSystem(ir: SystemIR): SpecAudit {
       if (!resolved)
         contradictions.push({ kind: 'unknown', rule: a.name, detail: `effect on unknown path ${e.path}` });
       const fld = resolved?.field;
+      if (fld?.type === 'date' && !e.valueRef && (e.kind !== 'set' || !isIsoDate(e.value)))
+        contradictions.push({ kind: 'contradiction', rule: a.name, detail: `effect ${e.path} = ${String(e.value)} is not an ISO date` });
+      if (fld?.type === 'string' && !e.valueRef && e.kind === 'set' && typeof e.value === 'string' &&
+          ((fld.pattern && !new RegExp(fld.pattern).test(e.value)) ||
+           (fld.minLen !== undefined && e.value.length < fld.minLen) ||
+           (fld.maxLen !== undefined && e.value.length > fld.maxLen)))
+        contradictions.push({ kind: 'contradiction', rule: a.name, detail: `effect ${e.path} = ${e.value} violates string pattern/length` });
       if (fld?.type === 'enum' && !e.valueRef &&
           (e.kind !== 'set' || !(fld.values ?? []).includes(e.value as string)))
         contradictions.push({ kind: 'contradiction', rule: a.name,
@@ -458,7 +617,10 @@ function defaultInstance(ir: SystemIR, ent: SysEntity, depth: number): Record<st
       inst[f.name] = sub ? defaultInstance(ir, sub, depth + 1) : '';
     } else inst[f.name] = f.type === 'number' ? Math.min(f.max ?? 100, Math.max(f.min ?? 0, 50))
       : f.type === 'boolean' ? false : f.type === 'enum' ? (f.values?.[0] ?? '')
-      : f.type === 'collection' ? [] : '';
+      : f.type === 'collection' ? []
+      : f.type === 'date' ? (f.dateMin ?? '2027-01-01')
+      : f.pattern ? (samplePattern(f.pattern) ?? '')
+      : 'x'.repeat(Math.max(f.minLen ?? 0, 0));
   }
   return inst;
 }
@@ -481,12 +643,19 @@ export function satisfyingArgs(ir: SystemIR, action: SysAction, extra: SysCond[]
   };
   for (const c of [...action.preconditions, ...extra]) {
     const w = c.valueRef ? (getPath(args, c.valueRef) ?? 5) : c.value;
+    const fld0 = resolvePathField(ir, action, c.path)?.field;
+    if (fld0?.type === 'date' && isIsoDate(w)) {
+      setPath(c.path, c.op === '==' || c.op === '<=' || c.op === '>=' ? (w as string)
+        : c.op === '<' ? addDays(w as string, -1) : addDays(w as string, 1));
+      continue;
+    }
     if (c.op === '==') setPath(c.path, w);
     else if (c.op === '!=') {
       const fld = resolvePathField(ir, action, c.path)?.field;
       setPath(c.path, typeof w === 'number' ? w + 1
         : fld?.type === 'enum' ? (fld.values?.find(v => v !== w) ?? w)
-        : typeof w === 'boolean' ? !w : 'other');
+        : typeof w === 'boolean' ? !w
+        : fld?.pattern ? (samplePattern(fld.pattern) ?? 'other') : 'other');
     }
     else if (c.op === '<') setPath(c.path, (w as number) - 1);
     else if (c.op === '<=') setPath(c.path, w);
@@ -499,7 +668,8 @@ export function satisfyingArgs(ir: SystemIR, action: SysAction, extra: SysCond[]
 // ---- Target generators (plug-and-play: IR in, files out) ----
 const lit = (v: SpecValue) => JSON.stringify(v);
 const tsType = (f: SysField) => f.type === 'enum' ? (f.values ?? []).map(lit).join(' | ')
-  : f.type === 'ref' ? (f.target || 'string') : f.type === 'collection' ? 'string[]' : f.type;
+  : f.type === 'ref' ? (f.target || 'string') : f.type === 'collection' ? 'string[]'
+  : f.type === 'date' ? 'string' : f.type;
 // read() defeats TS control-flow narrowing (TS2367) when a Forbidden guard
 // and a precondition test the same enum field: each guard re-reads the
 // typed snapshot instead of comparing against a narrowed literal type.
@@ -561,6 +731,11 @@ export const typescriptTarget: TargetGenerator = { name: 'typescript', generate(
         ...(f.type === 'number' && f.min !== undefined ? [`  if (${p.name}Next.${f.name} < ${f.min}) return { ok: false, reason: ${lit(`bound:${p.name}.${f.name}`)} };`] : []),
         ...(f.type === 'number' && f.max !== undefined ? [`  if (${p.name}Next.${f.name} > ${f.max}) return { ok: false, reason: ${lit(`bound:${p.name}.${f.name}`)} };`] : []),
         ...(f.type === 'enum' ? [`  if (!${JSON.stringify(f.values ?? [])}.includes(${p.name}Next.${f.name})) return { ok: false, reason: ${lit(`enum:${p.name}.${f.name}`)} };`] : []),
+        ...(f.pattern ? [`  if (!new RegExp(${lit(f.pattern)}).test(${p.name}Next.${f.name})) return { ok: false, reason: ${lit(`pattern:${p.name}.${f.name}`)} };`] : []),
+        ...(f.minLen !== undefined ? [`  if (${p.name}Next.${f.name}.length < ${f.minLen}) return { ok: false, reason: ${lit(`pattern:${p.name}.${f.name}`)} };`] : []),
+        ...(f.maxLen !== undefined ? [`  if (${p.name}Next.${f.name}.length > ${f.maxLen}) return { ok: false, reason: ${lit(`pattern:${p.name}.${f.name}`)} };`] : []),
+        ...(f.type === 'date' && f.dateMin ? [`  if (${p.name}Next.${f.name} < ${lit(f.dateMin)}) return { ok: false, reason: ${lit(`date:${p.name}.${f.name}`)} };`] : []),
+        ...(f.type === 'date' && f.dateMax ? [`  if (${p.name}Next.${f.name} > ${lit(f.dateMax)}) return { ok: false, reason: ${lit(`date:${p.name}.${f.name}`)} };`] : []),
       ]);
     }).join('\n');
     const op = AWZAN[a.form];
@@ -584,7 +759,7 @@ export const sqlTarget: TargetGenerator = { name: 'sql', generate(ir) {
   for (const e of ir.entities) {
     const cols = [`  ${q('id')} TEXT PRIMARY KEY`];
     for (const f of e.fields) {
-      if (f.type === 'collection') continue;
+      if (f.type === 'collection' && f.target) continue;
       let col = `  ${q(f.name)} ${f.type === 'number' ? 'REAL' : f.type === 'boolean' ? 'INTEGER' : 'TEXT'}`;
       if (f.type === 'ref' && f.target) col += ` REFERENCES ${q(f.target)}(${q('id')})`;
       const checks: string[] = [];
@@ -592,6 +767,10 @@ export const sqlTarget: TargetGenerator = { name: 'sql', generate(ir) {
       if (f.type === 'number' && f.max !== undefined) checks.push(`${q(f.name)} <= ${f.max}`);
       if (f.type === 'enum') checks.push(`${q(f.name)} IN (${(f.values ?? []).map(v => `'${v.replace(/'/g, "''")}'`).join(', ')})`);
       if (f.type === 'boolean') checks.push(`${q(f.name)} IN (0, 1)`);
+      if (f.minLen !== undefined) checks.push(`length(${q(f.name)}) >= ${f.minLen}`);
+      if (f.maxLen !== undefined) checks.push(`length(${q(f.name)}) <= ${f.maxLen}`);
+      if (f.type === 'date' && f.dateMin) checks.push(`${q(f.name)} >= '${f.dateMin}'`);
+      if (f.type === 'date' && f.dateMax) checks.push(`${q(f.name)} <= '${f.dateMax}'`);
       if (checks.length) col += ` CHECK (${checks.join(' AND ')})`;
       cols.push(col);
     }
@@ -629,7 +808,7 @@ function unitTests(ir: SystemIR): string {
   const cases: string[] = [];
   const push = (name: string, action: SysAction, args: Args) => {
     const expected = evaluateSystem(ir, action.name, structuredClone(args));
-    const call = `${action.name}(${action.params.map(p => JSON.stringify(args[p.name])).join(', ')})`;
+    const call = `${action.name}(${action.params.map((p, i) => `${JSON.stringify(args[p.name])} as unknown as Parameters<typeof ${action.name}>[${i}]`).join(', ')})`;
     cases.push(`test(${lit(name)}, () => {\n  const r = ${call};\n  assert.equal(r.ok, ${expected.ok});\n` +
       (expected.ok ? `  if (r.ok) assert.deepEqual(r.state, ${JSON.stringify(
           Object.fromEntries(Object.entries(expected.state).filter(([k]) =>
@@ -645,7 +824,7 @@ function unitTests(ir: SystemIR): string {
       const sum = (src: Args) => params.reduce((s, p) =>
         s + ((src[p.name] as Record<string, SpecValue>)[inv.field] as number ?? 0), 0);
       if (pos.ok) cases.push(`test(${lit(`${a.name}: conservation of ${inv.field}`)}, () => {\n` +
-        `  const r = ${a.name}(${a.params.map(p => JSON.stringify(base[p.name])).join(', ')});\n` +
+        `  const r = ${a.name}(${a.params.map((p, i) => `${JSON.stringify(base[p.name])} as unknown as Parameters<typeof ${a.name}>[${i}]`).join(', ')});\n` +
         `  assert.equal(r.ok, true);\n  if (r.ok) assert.equal(` +
         `${params.map(p => `r.state.${p.name}.${inv.field}`).join(' + ')}, ${sum(base)});\n});`);
     }
@@ -658,6 +837,15 @@ function unitTests(ir: SystemIR): string {
         target[segs[segs.length - 1]] = v;
         push(`${a.name}: boundary ${c.path}=${v}`, a, args);
       }
+    for (const c of a.preconditions.filter(c => isIsoDate(c.value) && !c.valueRef))
+      for (const v of [addDays(c.value as string, -1), c.value as string, addDays(c.value as string, 1)]) {
+        const args = structuredClone(base);
+        const segs = c.path.split('.');
+        let target = args as Record<string, unknown>;
+        for (const seg of segs.slice(0, -1)) target = target[seg] as Record<string, unknown>;
+        target[segs[segs.length - 1]] = v;
+        push(`${a.name}: date boundary ${c.path}=${v}`, a, args);
+      }
     for (const p of a.params) {
       const ent = ir.entities.find(e => e.name === p.type);
       for (const f of ent?.fields.filter(f => f.type === 'number') ?? [])
@@ -666,6 +854,13 @@ function unitTests(ir: SystemIR): string {
             const args = structuredClone(base);
             (args[p.name] as Record<string, SpecValue>)[f.name] = v;
             push(`${a.name}: bound ${p.name}.${f.name}=${v}`, a, args);
+          }
+      for (const f of ent?.fields.filter(f => f.type === 'date') ?? [])
+        for (const bound of [f.dateMin, f.dateMax]) if (bound)
+          for (const v of [addDays(bound, -1), bound, addDays(bound, 1)]) {
+            const args = structuredClone(base);
+            (args[p.name] as Record<string, SpecValue>)[f.name] = v;
+            push(`${a.name}: date bound ${p.name}.${f.name}=${v}`, a, args);
           }
     }
   }
@@ -741,7 +936,7 @@ function workflowTests(ir: SystemIR): string {
       for (const p of a.params) if (pool.has(p.type)) args[p.name] = structuredClone(pool.get(p.type)!);
       const r = evaluateSystem(ir, name, structuredClone(args));
       if (!r.ok) { ok = false; return; }
-      lines.push(`  const r${i} = ${name}(${a.params.map(p => JSON.stringify(args[p.name])).join(', ')});`);
+      lines.push(`  const r${i} = ${name}(${a.params.map((p, j) => `${JSON.stringify(args[p.name])} as unknown as Parameters<typeof ${name}>[${j}]`).join(', ')});`);
       lines.push(`  assert.equal(r${i}.ok, true);`);
       for (const p of a.params) if (ir.entities.some(e => e.name === p.type))
         pool.set(p.type, (r.state[p.name] as Record<string, SpecValue>));
@@ -773,6 +968,13 @@ const jsonSchemaOf = (f: SysField): Record<string, unknown> =>
   : f.type === 'number' ? { type: 'number', ...(f.min !== undefined ? { minimum: f.min } : {}),
       ...(f.max !== undefined ? { maximum: f.max } : {}) }
   : f.type === 'boolean' ? { type: 'boolean' }
+  : f.type === 'date' ? { type: 'string', format: 'date',
+      ...(f.dateMin ? { 'x-min-date': f.dateMin } : {}),
+      ...(f.dateMax ? { 'x-max-date': f.dateMax } : {}) }
+  : f.type === 'string' && (f.pattern || f.minLen !== undefined || f.maxLen !== undefined)
+    ? { type: 'string', ...(f.pattern ? { pattern: f.pattern } : {}),
+        ...(f.minLen !== undefined ? { minLength: f.minLen } : {}),
+        ...(f.maxLen !== undefined ? { maxLength: f.maxLen } : {}) }
   : f.type === 'collection' ? { type: 'array',
       items: f.target ? { $ref: `#/components/schemas/${f.target}` } : { type: 'string' } }
   : f.type === 'ref' && f.target ? { $ref: `#/components/schemas/${f.target}` }
@@ -805,54 +1007,118 @@ export const openApiTarget: TargetGenerator = { name: 'openapi', generate(ir) {
 } };
 
 /** Ingest OpenAPI 3.1 JSON -> partial IR (entities + action signatures).
- *  Real-world shapes: integer, property $ref, items.$ref, and
- *  get/put/patch/delete operations beside post. */
+ *  Foreign shapes: integer, $ref, items.$ref, allOf/anyOf/oneOf,
+ *  nullable type arrays (["string","null"]), formats (date/date-time ->
+ *  date, uuid/email/uri -> string), pattern/minLength/maxLength, inline
+ *  nested objects (synthetic entity), path-level parameters, requestBody
+ *  $ref, and get/put/patch/delete beside post. */
 export function ingestOpenApi(json: string): SystemIR {
-  type Schema = { type?: string; enum?: string[]; minimum?: number; maximum?: number;
-    $ref?: string; items?: Schema };
+  type Schema = { type?: string | string[]; enum?: string[]; minimum?: number;
+    maximum?: number; $ref?: string; items?: Schema; format?: string;
+    pattern?: string; minLength?: number; maxLength?: number;
+    properties?: Record<string, Schema>; allOf?: Schema[]; anyOf?: Schema[];
+    oneOf?: Schema[]; 'x-min-date'?: string; 'x-max-date'?: string };
   type Op = { operationId?: string;
-    parameters?: { name: string; schema?: Schema }[];
-    requestBody?: { content?: { 'application/json'?: { schema?: {
-      properties?: Record<string, Schema> } } } } };
-  const doc = JSON.parse(json) as { components?: { schemas?: Record<string, {
-      properties?: Record<string, Schema> }> };
-    paths?: Record<string, Record<string, Op>> };
+    parameters?: { name: string; schema?: Schema; $ref?: string }[];
+    requestBody?: { $ref?: string; content?: { 'application/json'?: { schema?: Schema } } } };
+  const doc = JSON.parse(json) as { components?: {
+      schemas?: Record<string, Schema>;
+      parameters?: Record<string, { name: string; schema?: Schema }>;
+      requestBodies?: Record<string, { content?: { 'application/json'?: { schema?: Schema } } }> };
+    paths?: Record<string, Record<string, Op> & { parameters?: Op['parameters'] }> };
   const refName = (r?: string) => r?.split('/').pop();
   const scalar = (t?: string) => t === 'number' || t === 'integer' ? 'number'
     : t === 'boolean' ? 'boolean' : 'string';
   const entities: SysEntity[] = [], relations: SysRelation[] = [];
-  for (const [name, sch] of Object.entries(doc.components?.schemas ?? {})) {
-    const fields: SysField[] = [];
-    for (const [fname, f] of Object.entries(sch.properties ?? {})) {
-      if (f.enum) fields.push({ name: fname, type: 'enum', values: f.enum });
-      else if (f.$ref) { const to = refName(f.$ref)!;
-        fields.push({ name: fname, type: 'ref', target: to });
-        relations.push({ from: name, field: fname, kind: 'references', to }); }
-      else if (f.type === 'array' && f.items?.$ref) { const to = refName(f.items.$ref)!;
-        fields.push({ name: fname, type: 'collection', target: to });
-        relations.push({ from: name, field: fname, kind: 'contains', to }); }
-      else if (f.type === 'number' || f.type === 'integer')
-        fields.push({ name: fname, type: 'number', min: f.minimum, max: f.maximum });
-      else if (f.type === 'boolean') fields.push({ name: fname, type: 'boolean' });
-      else if (f.type === 'array') fields.push({ name: fname, type: 'collection' });
-      else fields.push({ name: fname, type: 'string' });
+  const deref = (sch: Schema, depth = 0): Schema => {
+    if (depth > 6) return sch;
+    if (sch.$ref) {
+      const target = doc.components?.schemas?.[refName(sch.$ref)!];
+      return target ? deref(target, depth + 1) : sch;
     }
-    entities.push({ name, fields });
+    const branches = sch.allOf ?? sch.anyOf ?? sch.oneOf;
+    if (branches?.length) {
+      // allOf merges every branch; anyOf/oneOf take the first non-null
+      // branch merged with sibling properties (named lossy boundary).
+      const parts = sch.allOf ? branches.map(b => deref(b, depth + 1))
+        : [deref(branches.find(b => b.type !== 'null') ?? branches[0], depth + 1)];
+      const merged: Schema = { ...sch, type: 'object', properties: {} };
+      delete merged.allOf; delete merged.anyOf; delete merged.oneOf;
+      for (const part of parts) {
+        Object.assign(merged.properties!, part.properties ?? {});
+        if (part.type && part.type !== 'object' && !merged.enum) {
+          const { properties: _p, ...rest } = part; Object.assign(merged, rest);
+        }
+      }
+      Object.assign(merged.properties!, sch.properties ?? {});
+      return merged;
+    }
+    return sch;
+  };
+  const fieldOf = (owner: string, fname: string, raw: Schema): SysField => {
+    const f = deref(raw);
+    const types = Array.isArray(f.type) ? f.type.filter(t => t !== 'null') : [f.type];
+    const type = types[0];
+    if (raw.$ref && !doc.components?.schemas?.[refName(raw.$ref)!]?.properties &&
+        !doc.components?.schemas?.[refName(raw.$ref)!]?.allOf) {
+      // $ref to a scalar/enum schema: inline it, no relation.
+      return fieldOf(owner, fname, f);
+    }
+    if (raw.$ref) { const to = refName(raw.$ref)!;
+      relations.push({ from: owner, field: fname, kind: 'references', to });
+      return { name: fname, type: 'ref', target: to }; }
+    if (f.enum) return { name: fname, type: 'enum', values: f.enum.map(String) };
+    if (type === 'array' && f.items?.$ref) { const to = refName(f.items.$ref)!;
+      relations.push({ from: owner, field: fname, kind: 'contains', to });
+      return { name: fname, type: 'collection', target: to }; }
+    if (type === 'array') return { name: fname, type: 'collection' };
+    if (type === 'object' && f.properties) {
+      const synth = `${owner}_${fname}`;
+      if (!entities.some(e => e.name === synth))
+        entities.push({ name: synth,
+          fields: Object.entries(f.properties).map(([n, sub]) => fieldOf(synth, n, sub)) });
+      relations.push({ from: owner, field: fname, kind: 'references', to: synth });
+      return { name: fname, type: 'ref', target: synth };
+    }
+    if (type === 'number' || type === 'integer')
+      return { name: fname, type: 'number', min: f.minimum, max: f.maximum };
+    if (type === 'boolean') return { name: fname, type: 'boolean' };
+    if (f.format === 'date' || f.format === 'date-time')
+      return { name: fname, type: 'date', dateMin: f['x-min-date'], dateMax: f['x-max-date'] };
+    return { name: fname, type: 'string', pattern: f.pattern,
+      minLen: f.minLength, maxLen: f.maxLength };
+  };
+  for (const [name, sch] of Object.entries(doc.components?.schemas ?? {})) {
+    const resolved = deref(sch);
+    if (!resolved.properties) continue; // scalar/enum alias schema, inlined at use
+    entities.push({ name,
+      fields: Object.entries(resolved.properties).map(([fname, f]) => fieldOf(name, fname, f)) });
   }
   const actions: SysAction[] = [];
   for (const [path, ops] of Object.entries(doc.paths ?? {}))
-    for (const [method, op] of Object.entries(ops)) {
+    for (const [method, rawOp] of Object.entries(ops)) {
+      const op = rawOp as Op;
       if (!['get', 'post', 'put', 'patch', 'delete'].includes(method) || !op) continue;
-      const props = op.requestBody?.content?.['application/json']?.schema?.properties ?? {};
-      const params: SysParam[] = Object.entries(props).map(([name, pr]) => ({ name,
-        type: pr.$ref ? refName(pr.$ref)!
+      const bodyRef = op.requestBody?.$ref
+        ? doc.components?.requestBodies?.[refName(op.requestBody.$ref)!] : op.requestBody;
+      const bodySchema = bodyRef?.content?.['application/json']?.schema;
+      const params: SysParam[] = [];
+      if (bodySchema?.$ref) params.push({ name: 'body', type: refName(bodySchema.$ref)! });
+      else for (const [name, pr] of Object.entries(deref(bodySchema ?? {}).properties ?? {}))
+        params.push({ name, type: pr.$ref ? refName(pr.$ref)!
           : pr.type === 'array' && pr.items?.$ref ? refName(pr.items.$ref)!
-          : scalar(pr.type) }));
-      for (const par of op.parameters ?? [])
-        if (!params.some(x => x.name === par.name))
+          : scalar(Array.isArray(pr.type) ? pr.type.find(t => t !== 'null') : pr.type) });
+      for (const rawPar of [...(ops.parameters ?? []), ...(op.parameters ?? [])]) {
+        const par = rawPar.$ref
+          ? doc.components?.parameters?.[refName(rawPar.$ref)!] : rawPar;
+        if (par && !params.some(x => x.name === par.name))
           params.push({ name: par.name,
-            type: par.schema?.$ref ? refName(par.schema.$ref)! : scalar(par.schema?.type) });
-      actions.push({ name: op.operationId ?? path.split('/').filter(Boolean).pop()!,
+            type: par.schema?.$ref ? refName(par.schema.$ref)!
+              : scalar(Array.isArray(par.schema?.type)
+                  ? par.schema!.type!.find((t: string) => t !== 'null') : par.schema?.type) });
+      }
+      const fallback = `${method}_${path.split('/').filter(x => x && !x.startsWith('{')).join('_')}`;
+      actions.push({ name: op.operationId ?? fallback,
         form: 'IV', root: '—', params, preconditions: [], effects: [] });
     }
   return { entities, relations, actions, forbidden: [], overrides: [],
@@ -871,11 +1137,16 @@ export const prismaTarget: TargetGenerator = { name: 'prisma', generate(ir) {
     blocks.push(`model ${e.name} {`, '  id String @id @default(cuid())');
     for (const f of e.fields) {
       if (f.type === 'collection' && f.target) blocks.push(`  ${f.name} ${f.target}[]`);
+      else if (f.type === 'collection') blocks.push(`  ${f.name} String[]`);
       else if (f.type === 'ref' && f.target) {
         blocks.push(`  ${f.name}Id String?`);
         blocks.push(`  ${f.name} ${f.target}? @relation(fields: [${f.name}Id], references: [id])`);
-      } else blocks.push(`  ${f.name} ${f.type === 'number' ? 'Float'
-        : f.type === 'boolean' ? 'Boolean' : f.type === 'enum' ? `${e.name}_${f.name}` : 'String'}`);
+      } else {
+        if (f.pattern) blocks.push(`  // pattern: ${f.pattern}`);
+        blocks.push(`  ${f.name} ${f.type === 'number' ? 'Float'
+          : f.type === 'boolean' ? 'Boolean' : f.type === 'enum' ? `${e.name}_${f.name}`
+          : f.type === 'date' ? 'DateTime' : 'String'}${f.maxLen ? ` @db.VarChar(${f.maxLen})` : ''}`);
+      }
     }
     // Back-relations so Prisma accepts the schema.
     for (const other of ir.entities) for (const f of other.fields)
@@ -886,32 +1157,44 @@ export const prismaTarget: TargetGenerator = { name: 'prisma', generate(ir) {
   return [{ path: 'targets/db/schema.prisma', content: blocks.join('\n') }];
 } };
 
-/** Ingest Prisma schema -> partial IR (models, enums, relations). */
+/** Ingest Prisma schema -> partial IR (models, enums, relations).
+ *  Foreign shapes: @map/@@map/@@unique/@@index, @default/@updatedAt,
+ *  @db.VarChar(n) -> maxLen, optional ?, scalar lists String[]/Int[],
+ *  named @relation("..."), DateTime -> date, Bytes/Json -> string,
+ *  enum values with @map, /// doc comments, composite `type` blocks
+ *  (treated as entities), Unsupported(...) skipped. Synthetic *_back
+ *  back-relations are emitter scaffolding, never IR fields, so
+ *  IR -> Prisma -> IR -> Prisma stays idempotent. */
 export function ingestPrisma(text: string): SystemIR {
+  const clean = text.replace(/\/\/\/.*$/gm, '').replace(/\/\/.*$/gm, '');
   const enums = new Map<string, string[]>();
-  for (const m of text.matchAll(/enum\s+([\p{L}\p{M}\p{N}_]+)\s*\{([^}]*)\}/gu))
-    enums.set(m[1], m[2].split(/\s+/).filter(Boolean));
+  for (const m of clean.matchAll(/enum\s+([\p{L}\p{M}\p{N}_]+)\s*\{([^}]*)\}/gu))
+    enums.set(m[1], m[2].replace(/@@\w+(\([^)]*\))?/g, ' ')
+      .replace(/@map\("[^"]*"\)/g, ' ').split(/\s+/).filter(Boolean));
   const entities: SysEntity[] = [], relations: SysRelation[] = [];
-  const modelNames = [...text.matchAll(/model\s+([\p{L}\p{M}\p{N}_]+)\s*\{/gu)].map(m => m[1]);
-  for (const m of text.matchAll(/model\s+([\p{L}\p{M}\p{N}_]+)\s*\{([^}]*)\}/gu)) {
+  const modelNames = [...clean.matchAll(/(?:model|type)\s+([\p{L}\p{M}\p{N}_]+)\s*\{/gu)].map(m => m[1]);
+  for (const m of clean.matchAll(/(?:model|type)\s+([\p{L}\p{M}\p{N}_]+)\s*\{([^}]*)\}/gu)) {
     const fields: SysField[] = [];
     for (const line of m[2].split('\n')) {
       const f = line.trim().match(/^([\p{L}\p{M}\p{N}_]+)\s+([\p{L}\p{M}\p{N}_]+)(\[\]|\?)?/u);
-      // Synthetic back-relations are emitter scaffolding, never IR fields:
-      // ignoring *_back keeps IR -> Prisma -> IR -> Prisma idempotent
-      // (no *_back_back growth).
       if (!f || f[1] === 'id' || f[1].endsWith('_back') || line.trim().startsWith('@@')) continue;
       const [, fname, ftype, suffix] = f;
+      if (ftype === 'Unsupported') continue;
+      const varchar = line.match(/@db\.(?:VarChar|Char|NVarChar)\((\d+)\)/);
       if (enums.has(ftype)) fields.push({ name: fname, type: 'enum', values: enums.get(ftype) });
       else if (modelNames.includes(ftype)) {
         const kind = suffix === '[]' ? 'collection' : 'ref';
         fields.push({ name: fname, type: kind, target: ftype });
         relations.push({ from: m[1], field: fname,
           kind: kind === 'collection' ? 'contains' : 'references', to: ftype });
-      } else if (['Float', 'Int', 'Decimal', 'BigInt'].includes(ftype)) fields.push({ name: fname, type: 'number' });
+      } else if (suffix === '[]') fields.push({ name: fname, type: 'collection' });
+      else if (['Float', 'Int', 'Decimal', 'BigInt'].includes(ftype)) fields.push({ name: fname, type: 'number' });
       else if (ftype === 'Boolean') fields.push({ name: fname, type: 'boolean' });
-      else if (['DateTime', 'Json'].includes(ftype)) fields.push({ name: fname, type: 'string' });
-      else if (ftype === 'String' && !fname.endsWith('Id')) fields.push({ name: fname, type: 'string' });
+      else if (ftype === 'DateTime') fields.push({ name: fname, type: 'date' });
+      else if (['Json', 'Bytes'].includes(ftype)) fields.push({ name: fname, type: 'string' });
+      else if (ftype === 'String' && !fname.endsWith('Id'))
+        fields.push({ name: fname, type: 'string',
+          ...(varchar ? { maxLen: Number(varchar[1]) } : {}) });
     }
     entities.push({ name: m[1], fields });
   }
@@ -925,7 +1208,7 @@ export function ingestSql(text: string): SystemIR {
   for (const m of text.matchAll(/CREATE TABLE\s+"?([\p{L}\p{M}\p{N}_]+)"?\s*\(([\s\S]*?)\);/gu)) {
     const fields: SysField[] = [];
     for (const part of m[2].split(/,\n/)) {
-      const f = part.trim().match(/^"?([\p{L}\p{M}\p{N}_]+)"?\s+(TEXT|REAL|INTEGER|NUMERIC|BOOLEAN)/iu);
+      const f = part.trim().match(/^"?([\p{L}\p{M}\p{N}_]+)"?\s+(TEXT|REAL|INTEGER|NUMERIC|BOOLEAN|DATE|TIMESTAMP|VARCHAR|CHAR)(?:\((\d+)\))?/iu);
       if (!f || f[1] === 'id') continue;
       const ref = part.match(/REFERENCES\s+"?([\p{L}\p{M}\p{N}_]+)"?/iu);
       const enumVals = part.match(/IN\s*\(([^)]*)\)/i)?.[1]
@@ -936,7 +1219,10 @@ export function ingestSql(text: string): SystemIR {
       else if (enumVals?.length) fields.push({ name: f[1], type: 'enum', values: enumVals });
       else if (/REAL|NUMERIC/i.test(f[2])) fields.push({ name: f[1], type: 'number',
         min: lo ? Number(lo[1]) : undefined, max: hi ? Number(hi[1]) : undefined });
+      else if (/DATE|TIMESTAMP/i.test(f[2])) fields.push({ name: f[1], type: 'date' });
       else if (/INTEGER|BOOLEAN/i.test(f[2])) fields.push({ name: f[1], type: 'boolean' });
+      else if (/VARCHAR|CHAR/i.test(f[2])) fields.push({ name: f[1], type: 'string',
+        ...(f[3] ? { maxLen: Number(f[3]) } : {}) });
       else fields.push({ name: f[1], type: 'string' });
     }
     entities.push({ name: m[1], fields });
@@ -954,8 +1240,12 @@ export function ingestTypeScriptInterfaces(text: string): SystemIR {
       const f = line.trim().match(/^([\p{L}\p{M}\p{N}_]+)\??:\s*(.+?);?$/u);
       if (!f) continue;
       const t = f[2].replace(/;$/, '').trim();
-      const union = t.split('|').map(v => v.trim().replace(/^['"]|['"]$/g, ''));
+      const union = t.split('|').map(v => v.trim().replace(/^['"]|['"]$/g, ''))
+        .filter(v => v !== 'null' && v !== 'undefined');
       if (union.length > 1) fields.push({ name: f[1], type: 'enum', values: union });
+      else if (union[0] === 'Date') fields.push({ name: f[1], type: 'date' });
+      else if (union[0]?.endsWith('[]') && union[0] !== 'string[]')
+        fields.push({ name: f[1], type: 'collection', target: union[0].slice(0, -2) });
       else if (t === 'number') fields.push({ name: f[1], type: 'number' });
       else if (t === 'boolean') fields.push({ name: f[1], type: 'boolean' });
       else if (t === 'string[]') fields.push({ name: f[1], type: 'collection' });
@@ -1055,7 +1345,12 @@ export function adaptExistingRepo(
     for (const a of part.actions)
       if (!ingestedActions.some(x => x.name === a.name)) ingestedActions.push(a);
   }
-  const serializeField = (f: SysField) => f.type === 'number'
+  const serializeField = (f: SysField) => f.type === 'date'
+    ? `${f.name}:date${f.dateMin && f.dateMax ? `[${f.dateMin}..${f.dateMax}]` : ''}`
+    : f.type === 'string' && (f.pattern || f.minLen !== undefined)
+      ? `${f.name}:string[${[f.minLen !== undefined && f.maxLen !== undefined ? `${f.minLen}..${f.maxLen}` : '',
+          f.pattern ? `pattern:${f.pattern}` : ''].filter(Boolean).join(';')}]`
+    : f.type === 'number'
     ? `${f.name}:number${f.min !== undefined && f.max !== undefined ? `[${f.min}..${f.max}]` : ''}`
     : f.type === 'enum' ? `${f.name}:enum[${(f.values ?? []).join(',')}]`
     : (f.type === 'ref' || f.type === 'collection') && f.target

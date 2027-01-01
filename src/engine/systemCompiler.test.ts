@@ -233,7 +233,7 @@ model Event {
   count Int
 }`);
   assert.deepEqual(foreign.entities[0].fields.map(f => [f.name, f.type]),
-    [['at', 'string'], ['big', 'number'], ['payload', 'string'], ['count', 'number']]);
+    [['at', 'date'], ['big', 'number'], ['payload', 'string'], ['count', 'number']]);
 });
 
 test('adversarial 3: real-world OpenAPI integer/$ref/items.$ref/all methods', () => {
