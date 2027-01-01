@@ -8,7 +8,21 @@ import { atomsFromClauseProof } from './beamAtoms';
 import { buildApprovalCard, type ApprovalCard } from './omnideskVerifier';
 import { compressSchema, instantiateSchema, planToGoal, reviseBeliefs, type RevisionReport, type Schema, type Transition } from './awzanAlgebra';
 import { compileSpec, looksLikeSpec, type CompiledSpec } from './specCompiler';
-import { compileSystem, looksLikeSystem, type CompiledSystem } from './systemCompiler';
+import {
+  adaptExistingRepo,
+  compileSystem,
+  looksLikeSystem,
+  type AdaptedRepo,
+  type CompiledSystem,
+  type EmittedFile,
+} from './systemCompiler';
+import {
+  composeFluentTextFromRoot,
+  composeFluentTextFromSoilAtoms,
+  parseAlgebraicTextRequest,
+  runAlgebraicTextGeneration,
+  type AlgebraicTextBundle,
+} from './algebraicTextGenerator';
 
 /**
  * Verifier loop — bigger-picture transfer of the crossed algebra.
@@ -52,6 +66,12 @@ export interface VerifierPacket {
   specCode: CompiledSpec | null;
   /** Mīzān Coding multi-entity system (project tree in card). */
   systemCode: CompiledSystem | null;
+  /** Mīzān Coding adapted existing repo (Prisma / OpenAPI / TS + merged rules). */
+  adaptedRepo?: AdaptedRepo | null;
+  /** Original schema files + rules for live server-side verification of an adapted repo. */
+  adaptSource?: { existingFiles: EmittedFile[]; rulesSpec: string } | null;
+  /** Pure algorithmic Arabic-core fluent text generation bundle (5 Balagha registers, AR + EN). */
+  algebraicText?: AlgebraicTextBundle | null;
   unresolved: string[];
   choices: VerifierChoice[];
   /** Soil/growth never marks anything verified. */
@@ -65,36 +85,60 @@ export async function buildVerifierPacket(
   soilFetcher?: SoilFetcher,
   priorSoilAtoms: readonly SoilAtom[] = [],
 ): Promise<VerifierPacket> {
-  const root = parseRootSeed(seed) ?? seed.match(/^([\u0621-\u064A])[-ـ]([\u0621-\u064A])[-ـ]([\u0621-\u064A])$/)
-    ? (parseRootSeed(seed) ?? seed.replace(/ـ/g, '-'))
+  const isCodingSeed = looksLikeSystem(seed) || looksLikeSpec(seed);
+  const hasPublicUrl = /https?:\/\/[^\s<>"'`)\]]+/i.test(seed);
+  const isExplicitArabicWebQuery = /^(?:لماذا|ابحث\s+عن|ابحث\s+في\s+الويب|اقرأ\s+الرابط|افتح\s+الرابط)\b/.test(seed.trim());
+  const algebraicTextReq = !isCodingSeed && !hasPublicUrl ? parseAlgebraicTextRequest(seed) : null;
+  const algebraicTextRun = algebraicTextReq ? runAlgebraicTextGeneration(algebraicTextReq, corpus) : null;
+  const root = !isCodingSeed && !hasPublicUrl && (algebraicTextReq?.root ?? parseRootSeed(seed) ?? seed.match(/^([\u0621-\u064A])[-ـ]([\u0621-\u064A])[-ـ]([\u0621-\u064A])$/))
+    ? (algebraicTextReq?.root ?? parseRootSeed(seed) ?? seed.replace(/ـ/g, '-'))
     : null;
   const family = root ? generateRootFamily(root, corpus) : [];
   const wordCount = seed.trim().split(/\s+/).filter(Boolean).length;
-  const isDocument = wordCount >= 60 && !/^---\s*\n[\s\S]*?\n---/.test(seed.trim()) && !seed.trim().endsWith('?') && !seed.trim().endsWith('؟');
-  const isArabicSentence = !isDocument && /[\u0621-\u064A]/.test(seed) && wordCount >= 3 && !root;
+  const isDocument = !isCodingSeed && !hasPublicUrl && !algebraicTextReq && wordCount >= 60 && !/^---\s*\n[\s\S]*?\n---/.test(seed.trim()) && !seed.trim().endsWith('?') && !seed.trim().endsWith('؟');
+  const isArabicSentence = !isCodingSeed && !hasPublicUrl && !algebraicTextReq && !isExplicitArabicWebQuery && !isDocument && /[\u0621-\u064A]/.test(seed) && wordCount >= 3 && !root;
   const partialProof = isArabicSentence ? composeClauseProof(seed, corpus) : null;
-  const soil = soilFetcher ? await growOpenWorldAnswer(seed, soilFetcher) : null;
+  const soil = !isCodingSeed && !algebraicTextReq && soilFetcher ? await growOpenWorldAnswer(seed, soilFetcher) : null;
   const documentAtoms = isDocument ? parseDocumentClaims(seed, 'pasted document', 'STRUCTURED') : [];
   const beamAtoms = partialProof ? atomsFromClauseProof(partialProof, 'beam reading', 'STRUCTURED') : [];
-  const soilAtoms = documentAtoms.length ? documentAtoms : soil?.claims.length
-    ? compileSoilClaims(soil.claims, soil.sources[0] ?? 'web soil', 'WEB_PROSE', corpus) : beamAtoms;
+  const soilAtoms = algebraicTextRun?.atoms.length
+    ? algebraicTextRun.atoms
+    : documentAtoms.length
+      ? documentAtoms
+      : soil?.claims.length
+        ? compileSoilClaims(soil.claims, soil.sources[0] ?? 'web soil', 'WEB_PROSE', corpus)
+        : beamAtoms;
   // compileSpec never throws (malformed spec -> audit error packet);
   // the try/catch is belt-and-braces so a spec seed can never crash a turn.
   let specCode: CompiledSpec | null = null;
   let systemCode: CompiledSystem | null = null;
   if (looksLikeSystem(seed)) { try { systemCode = compileSystem(seed); } catch { systemCode = null; } }
   else if (looksLikeSpec(seed)) { try { specCode = compileSpec(seed); } catch { specCode = null; } }
-  const commandCard0 = buildApprovalCard(seed);
-  const commandCard = ['SPECIFIED','PARTIAL','BLOCKED'].includes(commandCard0.spec.status) ? commandCard0 : null;
-  const goal = parseSoilGoal(seed);
+  const commandCard0 = !isCodingSeed && !algebraicTextReq ? buildApprovalCard(seed) : null;
+  const commandCard = commandCard0 && ['SPECIFIED','PARTIAL','BLOCKED'].includes(commandCard0.spec.status) ? commandCard0 : null;
+  const goal = !isCodingSeed && !algebraicTextReq ? parseSoilGoal(seed) : null;
   const reasoning = goal && priorSoilAtoms.length ? solveSoilGoal(goal, priorSoilAtoms) : null;
+  const algebraicText: AlgebraicTextBundle | null =
+    algebraicTextRun?.bundle ??
+    (root
+      ? composeFluentTextFromRoot(root, corpus, { preferredLanguage: 'bilingual', preferredRegister: 'neutral' })
+      : !isCodingSeed && soilAtoms.length > 0
+        ? composeFluentTextFromSoilAtoms(soilAtoms, {
+            reasoning,
+            corpus,
+            mode: 'SOIL_DISCOURSE',
+            preferredLanguage: /[\u0600-\u06FF]/.test(seed) ? 'ar' : 'en',
+          })
+        : null);
   // Live wiring: revision of prior beliefs by new soil, planning to the
   // goal's resultant state, schema transfer to seed-named entities.
-  const revision = priorSoilAtoms.length && soilAtoms.length ? reviseBeliefs(priorSoilAtoms, soilAtoms) : null;
+  const revision = !isCodingSeed && priorSoilAtoms.length && soilAtoms.length ? reviseBeliefs(priorSoilAtoms, soilAtoms) : null;
   const plan = goal && priorSoilAtoms.length
     ? planToGoal(priorSoilAtoms, `resultant(${goal.args[goal.args.length - 1]})`) : null;
-  const schema0 = soilAtoms.length ? compressSchema(soilAtoms) : (priorSoilAtoms.length ? compressSchema(priorSoilAtoms) : null);
-  const transfer = seed.match(/apply (?:the )?schema to ([a-z]+)(?: and ([a-z]+))?/i);
+  const schema0 = !isCodingSeed
+    ? (soilAtoms.length ? compressSchema(soilAtoms) : (priorSoilAtoms.length ? compressSchema(priorSoilAtoms) : null))
+    : null;
+  const transfer = !isCodingSeed ? seed.match(/apply (?:the )?schema to ([a-z]+)(?: and ([a-z]+))?/i) : null;
   const schemaInstance = schema0 && transfer
     ? instantiateSchema(schema0, { '?x1': transfer[1].toLowerCase(), '?x2': (transfer[2] ?? transfer[1]).toLowerCase() }) : [];
 
@@ -132,7 +176,7 @@ export async function buildVerifierPacket(
   for (const f of family.filter((x) => x.attested).slice(0, 2)) {
     choices.push({ id: `family:${f.word}`, label: `Seed sentence from ${f.word}`, nextSeed: f.word });
   }
-  if (!choices.length) {
+  if (!choices.length && !isCodingSeed) {
     choices.push({ id: 'reseed', label: 'Seed a root (e.g. ك-ت-ب) or a why-question for web soil', nextSeed: seed });
   }
 
@@ -142,13 +186,17 @@ export async function buildVerifierPacket(
   const proseParts: string[] = [];
   if (systemCode) proseParts.push(systemCode.prose);
   if (specCode) proseParts.push(specCode.prose);
-  if (family.length) {
+  if (algebraicTextRun) {
+    proseParts.push(algebraicTextRun.prose);
+  } else if (family.length) {
     const attested = family.filter((f) => f.attested).length;
+    const sample = algebraicText?.registers[algebraicText.defaultRegister];
     proseParts.push(
       `From the root ${root}, the pattern family grows ${family.length} forms: ` +
         `${family.slice(0, 15).map((f) => f.word).join('، ')}.\n\n` +
         `${attested} of these are attested in the lexicon; the rest are regular ` +
-        `derivations from the same root-and-pattern rules.`,
+        `derivations from the same root-and-pattern rules.` +
+        (sample ? `\n\n${sample.arabicText}\n${sample.englishText}` : ''),
     );
   }
   if (partialProof) {
@@ -203,6 +251,7 @@ export async function buildVerifierPacket(
     commandCard,
     specCode,
     systemCode,
+    algebraicText,
     unresolved,
     choices,
     verified: false,
@@ -213,4 +262,36 @@ export async function buildVerifierPacket(
 /** Verifier choice -> next seed. Choice seeds growth; it verifies nothing. */
 export function applyVerifierChoice(packet: VerifierPacket, choiceId: string): string | null {
   return packet.choices.find((c) => c.id === choiceId)?.nextSeed ?? null;
+}
+
+/** Build a VerifierPacket for an existing-repo adaptation turn (Prisma / OpenAPI / TS + rules). */
+export function buildAdaptedRepoPacket(
+  existingFiles: EmittedFile[],
+  rulesSpec: string,
+  label = 'Adapt existing schema'
+): VerifierPacket {
+  const adapted = adaptExistingRepo(existingFiles, rulesSpec);
+  return {
+    seed: label,
+    prose: adapted.prose,
+    growth: `Adapted existing schema (${adapted.ingested.join(', ') || 'none'}): ${adapted.added.length} added, ${adapted.kept.length} kept, ${adapted.conflicts.length} conflict(s).`,
+    partialProof: null,
+    family: [],
+    soil: null,
+    soilAtoms: [],
+    reasoning: null,
+    schema: null,
+    revision: null,
+    plan: null,
+    schemaInstance: [],
+    commandCard: null,
+    specCode: null,
+    systemCode: null,
+    adaptedRepo: adapted,
+    adaptSource: { existingFiles, rulesSpec },
+    unresolved: [],
+    choices: [],
+    verified: false,
+    sources: [],
+  };
 }

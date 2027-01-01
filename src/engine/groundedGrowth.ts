@@ -1,5 +1,13 @@
 import type { WebSotFetchResponse } from './webSot';
 import { parseOpenExplanatoryQuestion } from './openCausalSynthesis';
+import { mizanApiFetch } from './apiSession';
+
+const PUBLIC_URL_RE = /https?:\/\/[^\s<>"'`)\]]+/gi;
+
+export function extractPublicUrlsFromText(text: string): string[] {
+  const matches = text.match(PUBLIC_URL_RE) ?? [];
+  return [...new Set(matches.map((u) => u.replace(/[.,;:!?]+$/, '')))];
+}
 
 /**
  * Grounded search as soil: web proposes claims, algebra checks structure
@@ -178,6 +186,45 @@ export async function wikipediaSoilFetcher(query: string): Promise<WebSotFetchRe
   }
 }
 
+/**
+ * Full open-web soil fetcher calling Mīzān's server-side `/api/web-sot/open-soil`
+ * endpoint — supports ANY public HTTP/HTTPS URL as well as multi-domain open web
+ * search (publisher articles, news, Wikipedia EN/AR, OpenAlex, arXiv, StackExchange, HN).
+ * Falls back to `wikipediaSoilFetcher` when executed outside a browser/server context.
+ */
+export async function openWebSoilFetcher(query: string): Promise<WebSotFetchResponse> {
+  const trimmed = query.trim();
+  if (!trimmed) return { ok: false, error: 'Empty web query' };
+
+  const urls = extractPublicUrlsFromText(trimmed);
+  const body = urls.length > 0
+    ? { url: urls[0], query: trimmed }
+    : { query: trimmed, lang: /[\u0600-\u06FF]/.test(trimmed) ? 'ar' : 'en' };
+
+  try {
+    if (typeof window !== 'undefined') {
+      const res = await mizanApiFetch('/api/web-sot/open-soil', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json()) as WebSotFetchResponse;
+      if (data && typeof data === 'object' && 'ok' in data) {
+        return data;
+      }
+    }
+  } catch (err) {
+    if (urls.length > 0) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to reach open web fetcher.',
+      };
+    }
+  }
+
+  return wikipediaSoilFetcher(trimmed);
+}
+
 export interface GroundedGrowth {
   text: string;
   claims: string[];
@@ -223,29 +270,129 @@ export function extractSoilClaims(extract: string, terms: readonly string[]): st
   return ordered.slice(0, 3).map((x) => x.s);
 }
 
+function extractOpenWebQueryTerms(input: string): string[] {
+  const withoutUrls = input.replace(PUBLIC_URL_RE, ' ');
+  const cleaned = withoutUrls
+    .replace(/^(?:search(?:\s+the\s+web)?(?:\s+for)?|browse|look\s+up|find\s+on\s+(?:the\s+)?web|web\s+search|read\s+url|fetch\s+url|read|fetch|summarize|open|ابحث\s+عن|ابحث\s+في\s+الويب\s+عن|اقرأ\s+الرابط|اقرأ|افتح\s+الرابط|لماذا)\s+/i, '')
+    .trim();
+  const stop = new Set([
+    'the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'why', 'how', 'does', 'is', 'are',
+    'can', 'about', 'into', 'on', 'in', 'of', 'to', 'a', 'an',
+    'من', 'في', 'على', 'إلى', 'عن', 'هل', 'ما', 'هذا', 'هذه', 'التي', 'الذي',
+  ]);
+  return cleaned
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 2 && !stop.has(w.toLowerCase()));
+}
+
+function extractSentencesForDirectOrArabicSoil(extract: string, terms: readonly string[]): string[] {
+  const rawSentences = extract
+    .replace(/={2,}[^=\n]+={2,}/g, ' ')
+    .split(/(?<=[.!؟?])\s+|\n+/)
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter((s) => s.length >= 25 && s.length <= 600);
+
+  if (!rawSentences.length) {
+    const trimmed = extract.replace(/\s+/g, ' ').trim();
+    return trimmed ? [trimmed.slice(0, 500)] : [];
+  }
+
+  if (!terms.length) {
+    return rawSentences.slice(0, 4);
+  }
+
+  const loweredTerms = terms.map((t) => stemSoilTerm(t.toLowerCase())).filter(Boolean);
+  const scored = rawSentences.map((s, idx) => {
+    const low = s.toLowerCase();
+    const hits = loweredTerms.reduce((acc, t) => acc + (low.includes(t) ? 2 : 0), 0);
+    const causal = CAUSAL_MARKER_RE.test(low) || /(?:بسبب|لأن|نتيجة|يؤدي إلى|ينتج عن)/.test(s) ? 2 : 0;
+    return { s, idx, score: hits + causal };
+  });
+  scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  const top = scored.filter((x) => x.score > 0).slice(0, 3);
+  return (top.length ? top : scored.slice(0, 3)).map((x) => x.s);
+}
+
 export async function growOpenWorldAnswer(
   input: string,
-  fetcher: SoilFetcher = wikipediaSoilFetcher,
+  fetcher: SoilFetcher = openWebSoilFetcher,
 ): Promise<GroundedGrowth | null> {
+  const urls = extractPublicUrlsFromText(input);
+  if (urls.length > 0) {
+    const targetUrl = urls[0];
+    const terms = extractOpenWebQueryTerms(input);
+    const doc = await fetcher(targetUrl);
+    if (!doc.ok) {
+      return {
+        text: `Growth (unverified, for your verification): could not fetch ${targetUrl} (${doc.error}).`,
+        claims: [],
+        sources: [targetUrl],
+        unresolved: terms.length ? terms : [targetUrl],
+      };
+    }
+    const claims = extractSentencesForDirectOrArabicSoil(doc.extract, terms);
+    const allSources = [
+      doc.sourceUrl,
+      ...(doc.extraSources?.map((s) => s.url) ?? []),
+    ].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+    const unresolved = terms.filter(
+      (t) => !claims.some((c) => c.toLowerCase().includes(stemSoilTerm(t))),
+    );
+    const text = [
+      `Growth from live web page (unverified — you are the verifier):`,
+      ...claims.map((c) => `- ${c}`),
+      `Source: ${doc.title} — ${doc.sourceUrl}`,
+      unresolved.length ? `Unresolved terms: ${unresolved.join(', ')}` : `Live page read cleanly from ${doc.sourceHost}.`,
+    ].join('\n');
+    return { text, claims, sources: allSources, unresolved };
+  }
+
   const parsed = parseOpenExplanatoryQuestion(input);
-  if (!parsed) return null;
-  const expanded = expandSoilTerms(parsed.contentTerms).join(' ');
-  const doc = await fetcher(expanded);
+  const explicitWebQuery = /^(?:search(?:\s+the\s+web)?|browse|look\s+up|find\s+on\s+(?:the\s+)?web|web\s+search|لماذا|ابحث\s+عن|ابحث\s+في\s+الويب)\b/i.test(
+    input.trim()
+  );
+
+  if (!parsed && !explicitWebQuery) return null;
+
+  const contentTerms = parsed ? [...parsed.contentTerms] : extractOpenWebQueryTerms(input);
+  const isArabic = /[\u0600-\u06FF]/.test(input);
+  const queryText = parsed
+    ? (fetcher === openWebSoilFetcher ? parsed.searchQuery : expandSoilTerms(parsed.contentTerms).join(' '))
+    : contentTerms.join(' ') || input.trim();
+
+  const doc = await fetcher(queryText);
   if (!doc.ok) {
     return {
-      text: `Growth (unverified, for your verification): no soil retrieved for "${parsed.searchQuery}" (${doc.error}). Seed terms: ${parsed.contentTerms.join(', ')}.`,
-      claims: [], sources: [], unresolved: [...parsed.contentTerms],
+      text: `Growth (unverified, for your verification): no soil retrieved for "${queryText}" (${doc.error}). Seed terms: ${contentTerms.join(', ')}.`,
+      claims: [], sources: [], unresolved: [...contentTerms],
     };
   }
-  const claims = extractSoilClaims(doc.extract, parsed.contentTerms);
-  const unresolved = parsed.contentTerms.filter(
+
+  const claims = isArabic
+    ? extractSentencesForDirectOrArabicSoil(doc.extract, contentTerms)
+    : (() => {
+        const primaryClaims = extractSoilClaims(doc.extract, contentTerms);
+        return primaryClaims.length ? primaryClaims : extractSentencesForDirectOrArabicSoil(doc.extract, contentTerms);
+      })();
+
+  const unresolved = contentTerms.filter(
     (t) => !claims.some((c) => c.toLowerCase().includes(stemSoilTerm(t))),
   );
+  const allSources = [
+    doc.sourceUrl,
+    ...(doc.extraSources?.map((s) => s.url) ?? []),
+  ].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+
   const text = [
-    `Growth from soil (unverified — you are the verifier):`,
+    `Growth from open web soil (unverified — you are the verifier):`,
     ...claims.map((c) => `- ${c}`),
     `Source: ${doc.title} — ${doc.sourceUrl}`,
+    allSources.length > 1 ? `Additional web sources: ${allSources.slice(1).join(' · ')}` : '',
     unresolved.length ? `Unresolved terms: ${unresolved.join(', ')}` : `All seed terms grounded in source claims.`,
-  ].join('\n');
-  return { text, claims, sources: [doc.sourceUrl], unresolved };
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return { text, claims, sources: allSources, unresolved };
 }

@@ -8,7 +8,8 @@ import { DEFAULT_LEXICON, LexiconCorpus } from './engine/lexicon';
 import { buildDictionaryEnrichedCorpus } from './engine/dictionary';
 import { validateAndImportBulkRootPack } from './engine/lexiconIndex';
 import { BULK_ROM_MIN_ROOTS, loadFullSoilCorpus, loadV6RomCorpus, selectTurnCorpus } from './engine/rollout';
-import { wikipediaSoilFetcher } from './engine/groundedGrowth';
+import { openWebSoilFetcher } from './engine/groundedGrowth';
+import { parseAlgebraicTextRequest } from './engine/algebraicTextGenerator';
 import { PipelineRunResult, ProofCache, runVerificationPipeline } from './engine/proof';
 import { VerifiedFact, VerifiedFactStore, WebSotProvenance } from './engine/factStore';
 import {
@@ -56,6 +57,8 @@ import {
   saveAutoResearchPreference,
   savePersistedSkillMemory,
 } from './engine/skillPersistence';
+import { buildAdaptedRepoPacket } from './engine/verifierLoop';
+import type { EmittedFile } from './engine/systemCompiler';
 
 const LazyTestsKbDrawer = lazy(() =>
   import('./components/TestsKbDrawer').then((mod) => ({ default: mod.TestsKbDrawer }))
@@ -585,8 +588,11 @@ export default function App() {
     ) => {
       const turnStartedAt = Date.now();
       const packetTurn =
+        Boolean(parseAlgebraicTextRequest(text)) ||
         /(?:root|جذر)\s*[:：]?\s*[\u0621-\u064A]\s*[-ـ]\s*[\u0621-\u064A]\s*[-ـ]\s*[\u0621-\u064A]/i.test(text) ||
-        /^why (does|is|are)\b/i.test(text.trim()) ||
+        /https?:\/\/[^\s<>"'`)\]]+/i.test(text) ||
+        /^(?:why (?:does|do|is|are|did|can|would)|search(?:\s+the\s+web)?|browse|look\s+up|find\s+on\s+(?:the\s+)?web|web\s+search)\b/i.test(text.trim()) ||
+        /^(?:لماذا|ابحث\s+عن|ابحث\s+في\s+الويب|اقرأ\s+الرابط|افتح\s+الرابط)\b/.test(text.trim()) ||
         (text.trim().split(/\s+/).length >= 12 && /[\u0621-\u064A]/.test(text));
       setPendingTurn({
         prompt: text,
@@ -648,7 +654,7 @@ export default function App() {
           attachedFile,
           jsonOutputMode: false,
           autoResearchGaps: autoResearchEnabledRef.current,
-          webSotFetcher: autoResearchEnabledRef.current ? wikipediaSoilFetcher : undefined,
+          webSotFetcher: autoResearchEnabledRef.current ? openWebSoilFetcher : undefined,
           onProgress: (steps, headline) => {
             setPendingTurn({
               prompt: text,
@@ -902,6 +908,37 @@ export default function App() {
     setDrawerOpen(true);
   }, []);
 
+  const handleAdaptExistingRepo = useCallback(
+    async (existingFiles: EmittedFile[], rulesSpec: string, label: string) => {
+      const now = Date.now();
+      const started = performance.now();
+      const packet = buildAdaptedRepoPacket(existingFiles, rulesSpec, label);
+      const turnNum = chatMessagesRef.current.length + 1;
+      const userMsg: DialogueMessage = {
+        id: `U-${turnNum}-${now}`,
+        role: 'user',
+        text: `${label}\n${rulesSpec}`,
+        speechAct: 'QUERY',
+        status: 'OK',
+        timestamp: now,
+      };
+      const assistantMsg: DialogueMessage = {
+        id: `A-${turnNum}-${now}`,
+        role: 'assistant',
+        text: packet.prose,
+        speechAct: 'QUERY',
+        status: 'OK',
+        verifierPacket: packet,
+        durationMs: Math.max(1, Math.round(performance.now() - started)),
+        timestamp: Date.now(),
+      };
+      dirtyForPersistRef.current = true;
+      chatMessagesRef.current = [...chatMessagesRef.current, userMsg, assistantMsg];
+      setChatMessages((prev) => [...prev, userMsg, assistantMsg]);
+    },
+    []
+  );
+
   const handleUploadSkillFilesInChat = useCallback(
     async (files: FileList | null) => {
       if (!files || files.length === 0) return;
@@ -1000,6 +1037,7 @@ export default function App() {
             await handleSendChatTurn(t);
           }}
           onUploadSkillFiles={handleUploadSkillFilesInChat}
+          onAdaptExistingRepo={handleAdaptExistingRepo}
         />
       </main>
 

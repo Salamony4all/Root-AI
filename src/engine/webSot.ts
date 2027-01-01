@@ -23,6 +23,8 @@ export interface WebSotDocument {
   extract: string;
   sectionTitle?: string;
   aspectMatched?: string;
+  extraSources?: ReadonlyArray<{ title: string; url: string; host: string; snippet?: string }>;
+  rawText?: string;
   httpStatus: number;
   fetchedAt: string;
   sourceSha256: string;

@@ -53,10 +53,11 @@ export interface TargetGenerator { name: string; generate: (ir: SystemIR) => Emi
 
 const ID = '[\\p{L}\\p{N}_]+';
 const KW: Record<string, string> = { 'كيان':'Entity','فعل':'Action','ممنوع':'Forbidden',
-  'أولوية':'Override','عندما':'when','ثم':'then','أبدا':'never','صيغة':'Form','جذر':'root',
+  'أولوية':'Override','عندما':'when','ثم':'then','أبدا':'never','أبداً':'never','صيغة':'Form','جذر':'root',
   'تجاوز':'bypass','أسبقية':'precedence','علاقة':'Relation','يحتوي':'contains',
-  'يشير':'references','جزء':'part_of','رقم':'number','نص':'string','منطقي':'boolean' };
-const normalizeKw = (s: string) => s.replace(/[\u0621-\u064A]+/g, w => KW[w] ?? w);
+  'يشير':'references','جزء':'part_of','رقم':'number','نص':'string','منطقي':'boolean',
+  'قائمة':'enum','تعداد':'enum','مرجع':'ref','مجموعة':'collection','صحيح':'true','خطأ':'false' };
+const normalizeKw = (s: string) => s.replace(/[\u0621-\u0652]+/g, w => KW[w] ?? w);
 
 function parseValue(raw: string): { value: SpecValue; valueRef?: string } {
   const t = raw.trim();
@@ -77,7 +78,7 @@ function parseConds(raw: string): SysCond[] {
 }
 function parseEffects(raw: string): SysEffect[] {
   if (!raw.trim()) return [];
-  return raw.split(',').map(part => {
+  return raw.split(/[,،]/).map(part => {
     const m = part.trim().match(new RegExp(`^(${ID}(?:\\.${ID})?)\\s*(\\+=|-=|=)\\s*(.+)$`, 'u'));
     if (!m) throw new Error(`unparseable effect: ${part}`);
     return { path: m[1], kind: m[2] === '=' ? 'set' : m[2] === '+=' ? 'add' : 'sub',
@@ -95,7 +96,7 @@ function parseFields(raw: string): SysField[] {
       if (!b) throw new Error(`unparseable bounds: ${part}`);
       field.min = Number(b[1]); field.max = Number(b[2]);
     }
-    if (field.type === 'enum') field.values = (f[3] ?? '').split(',').map(v => v.trim()).filter(Boolean);
+    if (field.type === 'enum') field.values = (f[3] ?? '').split(/[,،]/).map(v => v.trim()).filter(Boolean);
     if (field.type === 'ref' || field.type === 'collection') field.target = (f[3] ?? '').trim();
     return field;
   });
@@ -106,21 +107,37 @@ function parseFields(raw: string): SysField[] {
 export function freeformToStructured(text: string): string {
   const out: string[] = [];
   for (const raw of text.split(/\n|(?<=[.。])\s+/)) {
-    const line = raw.trim().replace(/\.$/, '');
+    const line = raw.trim().replace(/[.。]$/, '');
     if (!line) continue;
     let m: RegExpMatchArray | null;
     if ((m = line.match(new RegExp(`^(${ID}) has (${ID}) number between (-?[\\d.]+) and (-?[\\d.]+)$`, 'iu'))))
       out.push(`Entity ${m[1]}: ${m[2]}:number[${m[3]}..${m[4]}]`);
     else if ((m = line.match(new RegExp(`^(${ID}) has (${ID}) one of (.+)$`, 'iu'))))
       out.push(`Entity ${m[1]}: ${m[2]}:enum[${m[3].split(/\s*(?:,|or)\s*/).join(',')}]`);
-    else if ((m = line.match(new RegExp(`^(${ID}) لها (${ID}) رقم من (-?[\\d.]+) إلى (-?[\\d.]+)$`, 'u'))))
+    else if ((m = line.match(new RegExp(`^(${ID}) has (${ID}) (boolean|string|number)$`, 'iu'))))
+      out.push(`Entity ${m[1]}: ${m[2]}:${m[3].toLowerCase()}`);
+    else if ((m = line.match(new RegExp(`^(${ID}) references (${ID}) as (${ID})$`, 'iu'))))
+      out.push(`Entity ${m[1]}: ${m[3]}:ref[${m[2]}]`);
+    else if ((m = line.match(new RegExp(`^(${ID}) contains (${ID}) as (${ID})$`, 'iu'))))
+      out.push(`Entity ${m[1]}: ${m[3]}:collection[${m[2]}]`);
+    else if ((m = line.match(new RegExp(`^(${ID}) (?:لها|له|يملك|تملك) (${ID}) رقم من (-?[\\d.]+) إلى (-?[\\d.]+)$`, 'u'))))
       out.push(`Entity ${m[1]}: ${m[2]}:number[${m[3]}..${m[4]}]`);
-    else if ((m = line.match(new RegExp(`^(${ID}) لها (${ID}) واحدة من (.+)$`, 'u'))))
-      out.push(`Entity ${m[1]}: ${m[2]}:enum[${m[3].split(/\s*(?:،|أو)\s*/).join(',')}]`);
-    else if ((m = line.match(new RegExp(`^(${ID}) requires (.+?) then (.+)$`, 'iu'))))
-      out.push(`Action ${m[1]}: when ${m[2]} then ${m[3]}`);
+    else if ((m = line.match(new RegExp(`^(${ID}) (?:لها|له|يملك|تملك) (${ID}) (?:واحدة|واحد) من (.+)$`, 'u'))))
+      out.push(`Entity ${m[1]}: ${m[2]}:enum[${m[3].split(/\s*(?:،|,|أو)\s*/).join(',')}]`);
+    else if ((m = line.match(new RegExp(`^(${ID}) (?:لها|له|يملك|تملك) (${ID}) (منطقي|نص|رقم)$`, 'u'))))
+      out.push(`Entity ${m[1]}: ${m[2]}:${m[3]}`);
+    else if ((m = line.match(new RegExp(`^(${ID}) يشير إلى (${ID}) (?:باسم|عبر) (${ID})$`, 'u'))))
+      out.push(`Entity ${m[1]}: ${m[3]}:ref[${m[2]}]`);
+    else if ((m = line.match(new RegExp(`^(${ID}) يحتوي على (${ID}) (?:باسم|عبر) (${ID})$`, 'u'))))
+      out.push(`Entity ${m[1]}: ${m[3]}:collection[${m[2]}]`);
+    else if ((m = line.match(new RegExp(`^(${ID})\\s*(\\([^)]*\\))?\\s+requires (.+?) then (.+)$`, 'iu'))))
+      out.push(`Action ${m[1]}${m[2] ?? ''}: when ${m[3]} then ${m[4]}`);
+    else if ((m = line.match(new RegExp(`^(${ID})\\s*(\\([^)]*\\))?\\s+(?:يتطلب|تتطلب) (.+?) ثم (.+)$`, 'u'))))
+      out.push(`Action ${m[1]}${m[2] ?? ''}: when ${m[3]} then ${m[4]}`);
     else if ((m = line.match(new RegExp(`^never (${ID}) when (.+)$`, 'iu'))))
       out.push(`Forbidden no_${m[1]}: never ${m[1]} when ${m[2]}`);
+    else if ((m = line.match(new RegExp(`^(?:ممنوع|أبدا|أبداً) (${ID}) عندما (.+)$`, 'u'))))
+      out.push(`Forbidden منع_${m[1]}: never ${m[1]} when ${m[2]}`);
     else out.push(raw.trim());
   }
   // Merge repeated Entity lines (free-form declares one field per sentence).
@@ -224,8 +241,9 @@ export const looksLikeSystem = (s: string) =>
   (s.match(/^\s*(Entity|كيان)\s+[\p{L}\p{N}_]+\s*:/gimu) ?? []).length >= 2 ||
   /^\s*(Relation|علاقة)\s+/imu.test(s) ||
   /^\s*(Action|فعل)\s+[\p{L}\p{N}_]+\s*\([^)]*:/imu.test(s) ||
-  /^[\p{L}\p{N}_]+ has [\p{L}\p{N}_]+ (number between|one of)/imu.test(s) ||
-  /^[\p{L}\p{N}_]+ لها [\p{L}\p{N}_]+ (رقم من|واحدة من)/mu.test(s);
+  /^[\p{L}\p{N}_]+ has [\p{L}\p{N}_]+ (number between|one of|boolean|string|number)/imu.test(s) ||
+  /^[\p{L}\p{N}_]+ (?:references|contains) [\p{L}\p{N}_]+ as [\p{L}\p{N}_]+/imu.test(s) ||
+  /^[\p{L}\p{N}_]+ (?:لها|له|يملك|تملك) [\p{L}\p{N}_]+ (?:رقم من|(?:واحدة|واحد) من|منطقي|نص|رقم)/mu.test(s);
 
 type Args = Record<string, SpecValue | string[] | Record<string, SpecValue | string[]>>;
 const getPath = (args: Args, path: string): SpecValue | undefined => {

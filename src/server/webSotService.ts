@@ -1,13 +1,18 @@
 import {
   computeServerSha256,
+  extractReadableArticleText,
   sanitizeTopicQuery,
   stripHtmlToPlainText,
+  validatePublicWebUrl,
   validateTrustedSotUrl,
+  verifyPublicHostDns,
 } from './webSotGuard';
 
-const MAX_RESPONSE_BYTES = 262_144; // 256 KB hard cap
+const MAX_RESPONSE_BYTES = 262_144; // 256 KB cap for structured API calls
+const MAX_PUBLIC_PAGE_BYTES = 524_288; // 512 KB cap for arbitrary open-web pages
 const FETCH_TIMEOUT_MS = 8_000;
-const USER_AGENT = 'MizanSymbolicVerifier/1.0 (+deterministic-web-sot)';
+const PUBLIC_FETCH_TIMEOUT_MS = 10_000;
+const USER_AGENT = 'Mozilla/5.0 (compatible; MizanSymbolicVerifier/2.0; +open-web-research)';
 
 export interface SafeFetchOutcome {
   ok: boolean;
@@ -183,6 +188,145 @@ const ASPECT_INQUIRY_AXES: ReadonlyArray<{
 
 const BOILERPLATE_SECTION_RE =
   /^(?:references|citations|sources|external\s+links|see\s+also|gallery|notes|further\s+reading|bibliography|footnotes|انظر\s+أيضا|انظر\s+أيضاً|مراجع|المراجع|روابط\s+خارجية|وصلات\s+خارجية|مصادر|المصادر|معرض\s+الصور)$/i;
+
+export async function fetchPublicWebUrl(
+  rawUrl: string,
+  options?: { maxRedirects?: number; maxBytes?: number; timeoutMs?: number }
+): Promise<SafeFetchOutcome> {
+  const maxRedirects = options?.maxRedirects ?? 4;
+  const maxBytes = options?.maxBytes ?? MAX_PUBLIC_PAGE_BYTES;
+  const timeoutMs = options?.timeoutMs ?? PUBLIC_FETCH_TIMEOUT_MS;
+  let currentUrl = rawUrl;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const check = validatePublicWebUrl(currentUrl);
+    if (!check.valid || !check.normalizedUrl || !check.host) {
+      return {
+        ok: false,
+        httpStatus: 403,
+        finalUrl: rawUrl,
+        host: check.host ?? '',
+        contentType: '',
+        bodyText: '',
+        error: check.reason ?? 'Blocked URL.',
+      };
+    }
+
+    const dnsCheck = await verifyPublicHostDns(check.host);
+    if (!dnsCheck.ok) {
+      return {
+        ok: false,
+        httpStatus: 403,
+        finalUrl: check.normalizedUrl,
+        host: check.host,
+        contentType: '',
+        bodyText: '',
+        error: dnsCheck.reason ?? 'Blocked private DNS target.',
+      };
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const response = await fetch(check.normalizedUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.9,text/plain;q=0.8,*/*;q=0.5',
+          'Accept-Language': 'en-US,en;q=0.9,ar;q=0.8',
+          'User-Agent': USER_AGENT,
+        },
+      });
+
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        if (!location || hop === maxRedirects) {
+          return {
+            ok: false,
+            httpStatus: response.status,
+            finalUrl: check.normalizedUrl,
+            host: check.host,
+            contentType: '',
+            bodyText: '',
+            error: 'Redirect limit exceeded or missing redirect target.',
+          };
+        }
+        currentUrl = new URL(location, check.normalizedUrl).toString();
+        continue;
+      }
+
+      const contentType = response.headers.get('content-type') ?? 'text/plain';
+      const reader = response.body?.getReader();
+      let received = 0;
+      const chunks: Uint8Array[] = [];
+
+      if (reader) {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            received += value.byteLength;
+            if (received > maxBytes) {
+              const allowed = value.slice(0, value.byteLength - (received - maxBytes));
+              if (allowed.byteLength > 0) chunks.push(allowed);
+              await reader.cancel();
+              break;
+            }
+            chunks.push(value);
+          }
+        }
+      }
+
+      const combined = new Uint8Array(chunks.reduce((acc, c) => acc + c.byteLength, 0));
+      let offset = 0;
+      for (const c of chunks) {
+        combined.set(c, offset);
+        offset += c.byteLength;
+      }
+      const bodyText = new TextDecoder('utf-8').decode(combined);
+
+      return {
+        ok: response.ok,
+        httpStatus: response.status,
+        finalUrl: check.normalizedUrl,
+        host: check.host,
+        contentType,
+        bodyText,
+        error: response.ok ? undefined : `Upstream returned HTTP ${response.status}.`,
+      };
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.name === 'AbortError'
+          ? `Web request timed out after ${Math.round(timeoutMs / 1000)} seconds.`
+          : err instanceof Error
+            ? err.message
+            : 'Network error fetching public web URL.';
+      return {
+        ok: false,
+        httpStatus: 502,
+        finalUrl: check.normalizedUrl,
+        host: check.host,
+        contentType: '',
+        bodyText: '',
+        error: msg,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return {
+    ok: false,
+    httpStatus: 502,
+    finalUrl: rawUrl,
+    host: '',
+    contentType: '',
+    bodyText: '',
+    error: 'Too many redirects.',
+  };
+}
 
 export async function fetchAllowlistedUrl(rawUrl: string, maxRedirects = 2): Promise<SafeFetchOutcome> {
   let currentUrl = rawUrl;
@@ -377,8 +521,8 @@ export function parseSotDocument(outcome: SafeFetchOutcome): ParsedSotDocument {
       }
       return {
         title: outcome.host,
-        description: 'Structured JSON Source of Truth',
-        extract: JSON.stringify(data).slice(0, 1500),
+        description: 'Structured JSON Document',
+        extract: JSON.stringify(data, null, 2).slice(0, 14000),
         canonicalUrl: outcome.finalUrl,
         pageType: 'json',
       };
@@ -387,12 +531,32 @@ export function parseSotDocument(outcome: SafeFetchOutcome): ParsedSotDocument {
     }
   }
 
-  const plain = stripHtmlToPlainText(outcome.bodyText, 2000);
-  const titleMatch = outcome.bodyText.match(/<title[^>]*>([^<]+)<\/title>/i);
+  const lowerCt = outcome.contentType.toLowerCase();
+  const isPlainTextOrCode =
+    lowerCt.includes('text/plain') ||
+    lowerCt.includes('text/markdown') ||
+    lowerCt.includes('application/yaml') ||
+    lowerCt.includes('text/yaml') ||
+    lowerCt.includes('application/typescript') ||
+    /\.(?:prisma|ts|tsx|js|json|sql|md|txt|yaml|yml|graphql)$/i.test(outcome.finalUrl);
+
+  if (isPlainTextOrCode && !/<html\b/i.test(outcome.bodyText.slice(0, 400))) {
+    const urlParts = outcome.finalUrl.split('/');
+    const fileLabel = urlParts[urlParts.length - 1] || outcome.host;
+    return {
+      title: fileLabel,
+      description: `Live text from ${outcome.host}`,
+      extract: outcome.bodyText.slice(0, 32000),
+      canonicalUrl: outcome.finalUrl,
+      pageType: 'text',
+    };
+  }
+
+  const extracted = extractReadableArticleText(outcome.bodyText, 14000);
   return {
-    title: titleMatch ? stripHtmlToPlainText(titleMatch[1], 120) : outcome.host,
-    description: 'Web Source of Truth Document',
-    extract: plain,
+    title: extracted.title || outcome.host,
+    description: extracted.description || `Web page from ${outcome.host}`,
+    extract: extracted.text,
     canonicalUrl: outcome.finalUrl,
     pageType: 'html',
   };

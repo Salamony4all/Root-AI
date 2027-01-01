@@ -65,3 +65,39 @@ test('malformed spec seed: clean audit error packet, never throws', async () => 
   assert.match(p.prose, /couldn't parse/);
   assert.equal(p.verified, false);
 });
+
+test('long multi-entity spec & pure Arabic coding spec stay clean (no document/clause/soil leakage)', async () => {
+  const longBanking = [
+    'Entity Account: balance:number[0..100000], status:enum[open,frozen]',
+    'Entity Order: buyer:ref[Account], total:number[1..10000], status:enum[pending,paid,shipped]',
+    'Action transfer(from: Account, to: Account, amount: number): when from.status == open and to.status == open and from.balance >= amount and amount > 0 then from.balance -= amount, to.balance += amount',
+    'Action pay(order: Order, acc: Account): when order.status == pending and acc.status == open and acc.balance >= order.total then acc.balance -= order.total, order.status = paid',
+    'Action ship(order: Order): when order.status == paid then order.status = shipped',
+    'Forbidden noFrozenTransfer: never transfer when from.status == frozen',
+  ].join('\n');
+  const pEn = await buildVerifierPacket(longBanking, corpus, fixtureFetcher);
+  assert.ok(pEn.systemCode && pEn.systemCode.ir);
+  assert.equal(pEn.soilAtoms.length, 0);
+  assert.equal(pEn.partialProof, null);
+  assert.equal(pEn.schema, null);
+  assert.equal(pEn.soil, null);
+  assert.equal(pEn.choices.length, 0);
+  assert.doesNotMatch(pEn.prose, /absorbed your document/i);
+
+  const arSpec = [
+    'محفظة لها رصيد رقم من 0 إلى 1000',
+    'محفظة لها حالة واحدة من مفتوحة أو مجمدة',
+    'طلب له مبلغ رقم من 1 إلى 500',
+    'طلب يشير إلى محفظة باسم مالك',
+    'نقل(من: محفظة, إلى: محفظة, مقدار: رقم) يتطلب من.حالة == مفتوحة و إلى.حالة == مفتوحة و من.رصيد >= مقدار و مقدار > 0 ثم من.رصيد -= مقدار، إلى.رصيد += مقدار',
+    'ممنوع نقل عندما من.حالة == مجمدة',
+  ].join('\n');
+  const pAr = await buildVerifierPacket(arSpec, corpus, fixtureFetcher);
+  assert.ok(pAr.systemCode && pAr.systemCode.ir);
+  assert.equal(pAr.soilAtoms.length, 0);
+  assert.equal(pAr.partialProof, null);
+  assert.equal(pAr.schema, null);
+  assert.equal(pAr.choices.length, 0);
+  assert.doesNotMatch(pAr.prose, /Here's my reading/i);
+});
+

@@ -4,11 +4,13 @@ import {
   Check,
   Copy,
   CornerDownRight,
+  FolderGit2,
   Globe,
   Paperclip,
   Search,
 } from 'lucide-react';
 import { DialogueMessage, DiscourseState } from '../engine/dialogue';
+import type { EmittedFile } from '../engine/systemCompiler';
 import { shouldShowArabicSurfaceHeader } from '../engine/crossLingual';
 import { CraftArtifactCard } from './CraftArtifactCard';
 import { CraftPlanReportCard } from './CraftPlanReportCard';
@@ -24,6 +26,7 @@ import {
 } from './AbductiveHypothesesCard';
 import { UnmappedSpansDisclosure } from './UnmappedSpansDisclosure';
 import { VerifierPacketCard } from './VerifierPacketCard';
+import { SchemaAdapterPanel } from './SchemaAdapterPanel';
 import {
   LivePendingTurnState,
   ProgressiveThinkingThrobber,
@@ -38,6 +41,11 @@ interface MinimalChatViewProps {
   onToggleAutoResearch?: () => void;
   onSendTurn: (text: string) => Promise<void>;
   onUploadSkillFiles: (files: FileList | null) => Promise<void>;
+  onAdaptExistingRepo?: (
+    existingFiles: EmittedFile[],
+    rulesSpec: string,
+    label: string
+  ) => Promise<void>;
 }
 
 const INLINE_ARABIC_ROOT_RE =
@@ -75,9 +83,30 @@ interface EmptySuggestion {
 
 const EMPTY_SUGGESTIONS: readonly EmptySuggestion[] = [
   {
+    id: 'sug-coding-banking',
+    label: 'Compile Banking system (multi-entity)',
+    prompt: `Entity Account: balance:number[0..100000], status:enum[open,frozen]
+Entity Order: buyer:ref[Account], total:number[1..10000], status:enum[pending,paid,shipped]
+Action transfer(from: Account, to: Account, amount: number): when from.status == open and to.status == open and from.balance >= amount and amount > 0 then from.balance -= amount, to.balance += amount
+Action pay(order: Order, acc: Account): when order.status == pending and acc.status == open and acc.balance >= order.total then acc.balance -= order.total, order.status = paid
+Action ship(order: Order): when order.status == paid then order.status = shipped
+Forbidden noFrozenTransfer: never transfer when from.status == frozen`,
+  },
+  {
+    id: 'sug-coding-arabic',
+    label: 'بناء نظام محفظة وطلبات (عربي خالص)',
+    prompt: `محفظة لها رصيد رقم من 0 إلى 1000
+محفظة لها حالة واحدة من مفتوحة أو مجمدة
+طلب له مبلغ رقم من 1 إلى 500
+طلب يشير إلى محفظة باسم مالك
+نقل(من: محفظة, إلى: محفظة, مقدار: رقم) يتطلب من.حالة == مفتوحة و إلى.حالة == مفتوحة و من.رصيد >= مقدار و مقدار > 0 ثم من.رصيد -= مقدار، إلى.رصيد += مقدار
+ممنوع نقل عندما من.حالة == مجمدة`,
+    isArabic: true,
+  },
+  {
     id: 'sug-root-seed',
-    label: 'Seed root ك-ت-ب',
-    prompt: 'Generate words from root ك-ت-ب',
+    label: 'Compose fluent text from root ك-ت-ب',
+    prompt: 'Compose fluent Arabic and English text from root ك-ت-ب',
   },
   {
     id: 'sug-why-soil',
@@ -91,30 +120,9 @@ const EMPTY_SUGGESTIONS: readonly EmptySuggestion[] = [
       'أعلنت الشركة اليوم عن أرباح قياسية في السوق المحلية وقال المدير إن النمو سيستمر خلال العام المقبل رغم التحديات الاقتصادية الكبيرة',
   },
   {
-    id: 'sug-water',
-    label: 'What is water?',
-    prompt: 'What is water?',
-  },
-  {
-    id: 'sug-combine',
-    label: 'Combine water and iron',
-    prompt: 'Combine water and iron',
-  },
-  {
-    id: 'sug-design',
-    label: 'Design a system from light and water',
-    prompt: 'Design a system from light and water',
-  },
-  {
     id: 'sug-arabic',
     label: 'استنتج القوانين الجبرية العربية',
     prompt: 'استنتج القوانين: علّم المعلم الطالب. تعلّم الطالب. درّب القائد الجندي. تدرّب الجندي.',
-    isArabic: true,
-  },
-  {
-    id: 'sug-arabic-4pillars',
-    label: 'جاء الطالب مبتسماً وقرأ الدرس قراءةً عميقةً…',
-    prompt: 'جاء الطالب مبتسماً وقرأ الدرس قراءةً عميقةً وهو أكثر الناس علماً.',
     isArabic: true,
   },
 ];
@@ -127,10 +135,12 @@ export function MinimalChatView({
   onToggleAutoResearch,
   onSendTurn,
   onUploadSkillFiles,
+  onAdaptExistingRepo,
 }: MinimalChatViewProps) {
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [adaptOpen, setAdaptOpen] = useState(false);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -238,13 +248,13 @@ export function MinimalChatView({
               aria-pressed={autoResearchEnabled}
               aria-label={
                 autoResearchEnabled
-                  ? 'Web search on. Click to disable'
-                  : 'Web search off. Click to enable'
+                  ? 'Open web access on (all public sites). Click to disable'
+                  : 'Open web access off (local only). Click to enable'
               }
               title={
                 autoResearchEnabled
-                  ? 'Web search ON'
-                  : 'Web search OFF (local only)'
+                  ? 'Open web access ON — search or paste any public URL'
+                  : 'Open web access OFF (local only)'
               }
               onClick={onToggleAutoResearch}
               className={`inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 ${
@@ -255,6 +265,19 @@ export function MinimalChatView({
             >
               <Globe className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden sm:inline">Search</span>
+            </button>
+          )}
+
+          {onAdaptExistingRepo && (
+            <button
+              type="button"
+              onClick={() => setAdaptOpen(true)}
+              aria-label="Adapt existing schema"
+              title="Ingest Prisma, OpenAPI 3.1, or TypeScript schema and layer verified rules"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+            >
+              <FolderGit2 className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">Adapt schema</span>
             </button>
           )}
         </div>
@@ -308,6 +331,13 @@ export function MinimalChatView({
             ))}
           </div>
         </div>
+        {onAdaptExistingRepo && (
+          <SchemaAdapterPanel
+            open={adaptOpen}
+            onClose={() => setAdaptOpen(false)}
+            onSubmitAdapt={onAdaptExistingRepo}
+          />
+        )}
       </div>
     );
   }
@@ -890,6 +920,14 @@ export function MinimalChatView({
       <div className="bg-gradient-to-t from-white via-white to-white/80 pb-4 pt-2 dark:from-[#0B1120] dark:via-[#0B1120] dark:to-[#0B1120]/80">
         <div className="mx-auto max-w-3xl px-4 sm:px-6">{composerElement}</div>
       </div>
+
+      {onAdaptExistingRepo && (
+        <SchemaAdapterPanel
+          open={adaptOpen}
+          onClose={() => setAdaptOpen(false)}
+          onSubmitAdapt={onAdaptExistingRepo}
+        />
+      )}
     </div>
   );
 }

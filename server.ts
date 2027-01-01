@@ -5,7 +5,7 @@ import { createServer as createViteServer } from 'vite';
 import {
   computeServerSha256,
   TRUSTED_SOT_HOSTS,
-  validateTrustedSotUrl,
+  validatePublicWebUrl,
 } from './src/server/webSotGuard';
 import {
   parseAndValidateGithubTarget,
@@ -25,10 +25,14 @@ import {
   writeSessionSnapshot,
 } from './src/server/sessionSnapshotStore';
 import {
-  fetchAllowlistedUrl,
+  fetchPublicWebUrl,
   parseSotDocument,
   performWebSotLookup,
 } from './src/server/webSotService';
+import {
+  fetchOpenWebSoil,
+  searchFullOpenWeb,
+} from './src/server/openWebService';
 import { performLexicalAndKnowledgeResearch } from './src/server/lexicalResearchService';
 import {
   performBroadWebSearch,
@@ -46,6 +50,11 @@ import {
   executeMcpToolCall,
   hydrateCraftWorkspaceFromRpc,
 } from './src/engine/craftRuntime';
+import {
+  runAdaptExistingRepo,
+  runLiveSystemVerification,
+  sanitizeExistingFilesInput,
+} from './src/server/mizanCodingRunner';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -192,10 +201,12 @@ async function startServer() {
     res.status(outcome.ok ? 200 : 400).json(outcome);
   });
 
-  // 1. Return curated allowlisted Web SOT hosts
+  // 1. Return Web research capabilities & structured index hosts (Open Web enabled for all public domains)
   app.get('/api/web-sot/sources', (_req, res) => {
     res.json({
       ok: true,
+      mode: 'open-web',
+      allPublicDomains: true,
       sources: TRUSTED_SOT_HOSTS,
     });
   });
@@ -238,7 +249,7 @@ async function startServer() {
     }
   );
 
-  // 2B-BROAD. Broad Multi-Source Web Knowledge Search (Wikipedia EN/AR + Wikidata + OpenAlex + DuckDuckGo)
+  // 2B-BROAD. Broad Multi-Source Open Web Search (all public web domains + Wikipedia + Wikidata + OpenAlex + arXiv + HN + StackExchange)
   app.get(
     '/api/web-sot/search',
     security.requireSessionAndOrigin,
@@ -246,7 +257,73 @@ async function startServer() {
     async (req, res) => {
       const rawQuery = typeof req.query.q === 'string' ? req.query.q : '';
       const lang = req.query.lang === 'ar' ? 'ar' : req.query.lang === 'en' ? 'en' : undefined;
-      const result = await performBroadWebSearch({ rawQuery, lang });
+      const [broadResult, openWebResult] = await Promise.all([
+        performBroadWebSearch({ rawQuery, lang }),
+        rawQuery.trim()
+          ? searchFullOpenWeb({ rawQuery, lang, limit: 10 })
+          : Promise.resolve(null),
+      ]);
+
+      if (broadResult.status !== 200 || !broadResult.body.ok) {
+        if (openWebResult && openWebResult.results.length > 0) {
+          res.status(200).json({
+            ok: true,
+            query: openWebResult.query,
+            lang: openWebResult.lang,
+            fetchedAt: new Date().toISOString(),
+            sourceSha256: computeServerSha256(JSON.stringify(openWebResult.results)),
+            results: openWebResult.results.map((r) => ({
+              source: r.source,
+              sourceHost: r.sourceHost,
+              title: r.title,
+              snippet: r.snippet,
+              url: r.url,
+            })),
+            equivalences: [],
+            taxonomy: [],
+            relationalTriples: [],
+            sourcesQueried: openWebResult.sourcesQueried,
+          });
+          return;
+        }
+        res.status(broadResult.status).json(broadResult.body);
+        return;
+      }
+
+      const existingUrls = new Set(broadResult.body.results.map((r) => r.url.toLowerCase()));
+      const extraItems = (openWebResult?.results ?? [])
+        .filter((r) => !existingUrls.has(r.url.toLowerCase()))
+        .map((r) => ({
+          source: r.source as 'duckduckgo',
+          sourceHost: r.sourceHost,
+          title: r.title,
+          snippet: r.snippet,
+          url: r.url,
+        }));
+
+      res.status(200).json({
+        ...broadResult.body,
+        results: [...broadResult.body.results, ...extraItems],
+        sourcesQueried: Array.from(
+          new Set([
+            ...broadResult.body.sourcesQueried,
+            ...(openWebResult?.sourcesQueried ?? []),
+          ])
+        ),
+      });
+    }
+  );
+
+  // 2C. Full Open-Web Soil Retrieval (direct public URL fetch OR multi-domain open web search + live page read)
+  app.post(
+    '/api/web-sot/open-soil',
+    security.requireSessionAndOrigin,
+    heavyApiLimiter,
+    async (req, res) => {
+      const rawQuery = typeof req.body?.query === 'string' ? req.body.query : '';
+      const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
+      const lang = req.body?.lang === 'ar' ? 'ar' : req.body?.lang === 'en' ? 'en' : undefined;
+      const result = await fetchOpenWebSoil({ rawQuery, rawUrl, lang });
       res.status(result.status).json(result.body);
     }
   );
@@ -266,30 +343,30 @@ async function startServer() {
     }
   );
 
-  // 3. Direct Allowlisted HTTPS Source-of-Truth URL Fetch
+  // 3. Direct Public Web URL Fetch (all public HTTP/HTTPS domains, DNS private-IP guarded)
   app.post(
     '/api/web-sot/fetch',
     security.requireSessionAndOrigin,
     heavyApiLimiter,
     async (req, res) => {
       const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
-      const check = validateTrustedSotUrl(rawUrl);
+      const check = validatePublicWebUrl(rawUrl);
       if (!check.valid || !check.normalizedUrl) {
         res.status(403).json({
           ok: false,
-          error: check.reason ?? 'URL blocked by Source-of-Truth security allowlist.',
+          error: check.reason ?? 'URL blocked by private-network safety guard.',
         });
         return;
       }
 
-      const outcome = await fetchAllowlistedUrl(check.normalizedUrl);
+      const outcome = await fetchPublicWebUrl(check.normalizedUrl);
       if (!outcome.ok) {
         res.status(outcome.httpStatus >= 400 ? outcome.httpStatus : 502).json({
           ok: false,
           sourceHost: outcome.host,
           sourceUrl: outcome.finalUrl,
           httpStatus: outcome.httpStatus,
-          error: outcome.error ?? 'Failed to fetch Source-of-Truth URL.',
+          error: outcome.error ?? 'Failed to fetch public web URL.',
         });
         return;
       }
@@ -307,13 +384,15 @@ async function startServer() {
 
       res.json({
         ok: true,
-        lang: outcome.host.startsWith('ar.') ? 'ar' : 'en',
+        lang: outcome.host.startsWith('ar.') || /[\u0600-\u06FF]/.test(doc.extract.slice(0, 300)) ? 'ar' : 'en',
         sourceHost: outcome.host,
         sourceUrl: doc.canonicalUrl,
         apiUrl: outcome.finalUrl,
         title: doc.title,
         description: doc.description,
         extract: doc.extract,
+        rawText: outcome.bodyText.slice(0, 64_000),
+        contentType: outcome.contentType,
         httpStatus: outcome.httpStatus,
         fetchedAt,
         sourceSha256,
@@ -560,6 +639,70 @@ async function startServer() {
         sha256: fileSha256,
         fetchedAt: new Date().toISOString(),
       });
+    }
+  );
+
+  // 6. Mīzān Coding Live Compiler & Test Verification Oracle (server-compiled pure TS only)
+  app.post(
+    '/api/mizan/verify-system',
+    security.requireSessionAndOrigin,
+    heavyApiLimiter,
+    express.json({ limit: '512kb' }),
+    async (req, res) => {
+      const kind = req.body?.kind;
+      if (kind !== 'system' && kind !== 'spec' && kind !== 'adapt') {
+        res.status(400).json({ ok: false, error: 'Unsupported verification mode.' });
+        return;
+      }
+      try {
+        const report =
+          kind === 'adapt'
+            ? await runLiveSystemVerification({
+                kind: 'adapt',
+                existingFiles: req.body?.existingFiles,
+                rulesSpec: typeof req.body?.rulesSpec === 'string' ? req.body.rulesSpec : '',
+              })
+            : await runLiveSystemVerification({
+                kind,
+                spec: typeof req.body?.spec === 'string' ? req.body.spec : '',
+              });
+        res.status(200).json(report);
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          verified: false,
+          stage: 'validation',
+          passed: 0,
+          failed: 0,
+          total: 0,
+          durationMs: 0,
+          fileCount: 0,
+          tests: [],
+          error: err instanceof Error ? err.message : 'Live verification failed unexpectedly.',
+        });
+      }
+    }
+  );
+
+  // 7. Mīzān Coding Standards-First Existing Repo Adapter (Prisma / OpenAPI / TS -> Arabic IR)
+  app.post(
+    '/api/mizan/adapt-repo',
+    security.requireSessionAndOrigin,
+    heavyApiLimiter,
+    express.json({ limit: '512kb' }),
+    (req, res) => {
+      const rulesSpec = typeof req.body?.rulesSpec === 'string' ? req.body.rulesSpec : '';
+      const sanitized = sanitizeExistingFilesInput(req.body?.existingFiles);
+      if (!sanitized.ok) {
+        res.status(400).json({ ok: false, error: sanitized.error });
+        return;
+      }
+      if (!rulesSpec.trim()) {
+        res.status(400).json({ ok: false, error: 'Provide rules or actions to apply on top of the schema.' });
+        return;
+      }
+      const adapted = runAdaptExistingRepo(sanitized.files, rulesSpec);
+      res.status(200).json({ ok: true, adapted });
     }
   );
 

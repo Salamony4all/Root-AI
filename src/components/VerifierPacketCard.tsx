@@ -1,5 +1,8 @@
+import { useState } from 'react';
 import { ChevronRight, CornerDownRight } from 'lucide-react';
 import type { VerifierPacket } from '../engine/verifierLoop';
+import { MizanProjectWorkbench, type LiveVerifyResult } from './MizanProjectWorkbench';
+import { AlgebraicTextPanel } from './AlgebraicTextPanel';
 
 /**
  * Mechanism card for a packet turn — collapsed by default.
@@ -7,13 +10,12 @@ import type { VerifierPacket } from '../engine/verifierLoop';
  * The chat shows a clean standard-AI-style prose answer first
  * (packet.prose, rendered as the message body). Everything about
  * HOW it was grown — chunks, coverage, sources, unresolved,
- * verified:false — lives inside this expandable card, with only a
- * small "unverified" marker visible while collapsed.
+ * project tree, live verification runner — lives inside this
+ * expandable card.
  *
  * Honesty styling contract unchanged: growth / partial proof is
- * NEVER styled like VERIFIED (no emerald, no check badge).
- * Amber/neutral only, unresolved and sources named, choices seed
- * the next growth — they verify nothing.
+ * NEVER styled like VERIFIED unless real live tsc + node:test execution
+ * returns 0 failures.
  */
 interface VerifierPacketCardProps {
   packet: VerifierPacket;
@@ -21,54 +23,123 @@ interface VerifierPacketCardProps {
   onChoose: (nextSeed: string) => void;
 }
 
-const CHUNK_PILL: Record<string, string> = {
-  DISAMBIGUATED:
-    'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
-  AMBIGUOUS_TIE:
-    'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
-  HALT: 'bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300',
+const CHUNK_STATUS_TEXT: Record<string, string> = {
+  DISAMBIGUATED: 'text-slate-600 dark:text-slate-300',
+  AMBIGUOUS_TIE: 'text-amber-700 dark:text-amber-300',
+  HALT: 'text-rose-700 dark:text-rose-400',
 };
 
+function safeHttpHref(raw: string): string | null {
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatSourceLabel(raw: string): string {
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.replace(/^www\./i, '');
+    const path = decodeURIComponent(u.pathname).replace(/\/$/, '');
+    const combined = path && path !== '/' ? `${host}${path}` : host;
+    return combined.length > 64 ? `${combined.slice(0, 61)}…` : combined;
+  } catch {
+    return raw.length > 64 ? `${raw.slice(0, 61)}…` : raw;
+  }
+}
+
 export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacketCardProps) {
+  const [liveVerify, setLiveVerify] = useState<LiveVerifyResult | null>(null);
   const proof = packet.partialProof;
+  const safeSources = packet.sources
+    .map((s) => safeHttpHref(s))
+    .filter((s): s is string => s !== null);
   const corrections = proof?.clauses.flatMap((c) => c.soilCorrections) ?? [];
+  const hasCodingWorkbench = Boolean(packet.systemCode || packet.specCode || packet.adaptedRepo);
+  const workbenchFileCount =
+    packet.adaptedRepo?.files.length ??
+    packet.systemCode?.files.length ??
+    (packet.specCode ? 2 : 0);
+
   return (
     <div className="space-y-2">
       <details className="group overflow-hidden rounded-xl border border-slate-200/80 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-900/40">
-        <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-2 text-xs text-slate-500 transition-colors hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 [&::-webkit-details-marker]:hidden">
+        <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-2 text-xs text-slate-500 transition-colors hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 [&::-webkit-details-marker]:hidden">
           <ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90" />
-          <span>How this was grown</span>
-          <span className="rounded-full border border-amber-300/80 px-1.5 py-px text-[10px] font-medium text-amber-700 dark:border-amber-800 dark:text-amber-400">
-            unverified — you verify
+          <span className="font-medium text-slate-700 dark:text-slate-300">
+            How this was grown
           </span>
-          {proof && (
-            <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-              {Math.round(proof.tokenCoverageResolved * 100)}% of tokens resolved
+          <span aria-hidden="true">·</span>
+          {liveVerify?.verified ? (
+            <span className="font-mono text-[11px] font-medium tabular-nums text-emerald-700 dark:text-emerald-400">
+              verified ({liveVerify.passed}/{liveVerify.total} tests passed)
             </span>
+          ) : (
+            <span className="text-[11px] text-amber-700 dark:text-amber-400">
+              unverified — you verify
+            </span>
+          )}
+          {hasCodingWorkbench && workbenchFileCount > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                {workbenchFileCount} files
+              </span>
+            </>
+          )}
+          {proof && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                {Math.round(proof.tokenCoverageResolved * 100)}% tokens resolved
+              </span>
+            </>
+          )}
+          {!hasCodingWorkbench && safeSources.length > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                {safeSources.length} web {safeSources.length === 1 ? 'source' : 'sources'}
+              </span>
+            </>
+          )}
+          {!hasCodingWorkbench && packet.algebraicText && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                Arabic algebra · 5 registers
+              </span>
+            </>
           )}
         </summary>
 
-        <div className="space-y-2.5 border-t border-slate-200/70 px-3.5 py-3 dark:border-slate-800">
-          <p className="font-mono text-[11px] text-amber-700/90 dark:text-amber-400/90">
-            verified: false — you are the verifier
-            {proof && (
-              <>
-                {' · '}
-                {proof.status} · wholeSentenceVerified: false
-              </>
-            )}
-          </p>
+        <div className="space-y-3 border-t border-slate-200/70 px-3.5 py-3 dark:border-slate-800">
+          {!hasCodingWorkbench && (
+            <p className="font-mono text-[11px] text-amber-700/90 dark:text-amber-400/90">
+              verified: false — you are the verifier
+              {proof && (
+                <>
+                  {' · '}
+                  {proof.status} · wholeSentenceVerified: false
+                </>
+              )}
+            </p>
+          )}
+
+          {packet.algebraicText && <AlgebraicTextPanel bundle={packet.algebraicText} />}
 
           {packet.family.length > 0 && (
-            <div dir="rtl" lang="ar" className="flex flex-wrap gap-1.5">
+            <div dir="rtl" lang="ar" className="flex flex-wrap gap-x-3 gap-y-1.5">
               {packet.family.slice(0, 15).map((f) => (
                 <span
                   key={`${f.word}-${f.pattern}`}
                   title={`${f.pattern} · ${f.role}${f.attested ? ' · attested' : ''}`}
-                  className={`rounded-full border px-2.5 py-0.5 font-arabic text-base leading-relaxed ${
+                  className={`font-arabic text-base leading-relaxed ${
                     f.attested
-                      ? 'border-amber-300 bg-white text-slate-900 dark:border-amber-800 dark:bg-slate-900 dark:text-slate-100'
-                      : 'border-slate-200 bg-white/60 text-slate-500 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400'
+                      ? 'font-semibold text-slate-900 dark:text-slate-100'
+                      : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
                   {f.word}
@@ -83,14 +154,14 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
               {proof.clauses.map((c, i) => (
                 <li
                   key={`${c.startToken}-${i}`}
-                  className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-xl bg-white/70 px-3 py-2 dark:bg-slate-900/60"
+                  className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 rounded-lg border border-slate-200/70 bg-white/80 px-3 py-2 dark:border-slate-800 dark:bg-slate-900/60"
                 >
                   <span
-                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
-                      CHUNK_PILL[c.status] ?? CHUNK_PILL.HALT
+                    className={`font-mono text-[11px] font-medium ${
+                      CHUNK_STATUS_TEXT[c.status] ?? CHUNK_STATUS_TEXT.HALT
                     }`}
                   >
-                    {c.status === 'DISAMBIGUATED' ? 'PROVEN CHUNK' : c.status}
+                    {c.status === 'DISAMBIGUATED' ? 'Proven chunk' : c.status}
                     {c.haltCategory ? ` · ${c.haltCategory}` : ''}
                   </span>
                   <span
@@ -113,7 +184,7 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
             </ul>
           )}
 
-          {!packet.family.length && !proof && !packet.soil?.claims.length && (
+          {!hasCodingWorkbench && !packet.family.length && !proof && !packet.soil?.claims.length && (
             <p className="whitespace-pre-line text-sm leading-relaxed text-slate-700 dark:text-slate-300">
               {packet.growth}
             </p>
@@ -153,33 +224,15 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
             </div>
           )}
 
-          {packet.systemCode && (
-            <div className="space-y-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-              <p>System audit: {packet.systemCode.audit.contradictions.length} contradiction(s)
-                {packet.systemCode.audit.contradictions.map((c) => ` · ${c.rule}: ${c.detail}`).join('')}
-                {packet.systemCode.audit.questions.length > 0 && ` · Missing/abduced: ${packet.systemCode.audit.questions.join(' ')}`}
-                {' '}· verified: false until generated tests pass</p>
-              <p>Generated project tree ({packet.systemCode.files.length} files):</p>
-              {packet.systemCode.files.map((f) => (
-                <details key={f.path}>
-                  <summary className="cursor-pointer font-mono text-[11px]">{f.path}</summary>
-                  <pre className="max-h-80 overflow-auto rounded-lg bg-slate-100 p-3 font-mono text-[11px] dark:bg-slate-900">{f.content}</pre>
-                </details>
-              ))}
-            </div>
-          )}
-
-          {packet.specCode && (
-            <div className="space-y-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-              <p>Spec audit: {packet.specCode.audit.contradictions.length} contradiction(s)
-                {packet.specCode.audit.contradictions.map((c) => ` · ${c.rule}: ${c.detail}`).join('')}
-                {packet.specCode.audit.questions.length > 0 && ` · Missing/abduced: ${packet.specCode.audit.questions.join(' ')}`}
-                {' '}· verified: false until generated tests pass</p>
-              <p>Generated TypeScript:</p>
-              <pre className="max-h-80 overflow-auto rounded-lg bg-slate-100 p-3 font-mono text-[11px] dark:bg-slate-900">{packet.specCode.code}</pre>
-              <p>Generated tests (node:test):</p>
-              <pre className="max-h-80 overflow-auto rounded-lg bg-slate-100 p-3 font-mono text-[11px] dark:bg-slate-900">{packet.specCode.tests}</pre>
-            </div>
+          {hasCodingWorkbench && (
+            <MizanProjectWorkbench
+              seed={packet.seed}
+              systemCode={packet.systemCode}
+              specCode={packet.specCode}
+              adaptedRepo={packet.adaptedRepo}
+              adaptSource={packet.adaptSource}
+              onLiveVerifyChange={setLiveVerify}
+            />
           )}
 
           {packet.unresolved.length > 0 && (
@@ -196,17 +249,18 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
             </div>
           )}
 
-          {packet.sources.length > 0 && (
+          {safeSources.length > 0 && (
             <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
-              {packet.sources.map((s) => (
+              {safeSources.map((s) => (
                 <a
                   key={s}
                   href={s}
+                  title={s}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noreferrer noopener"
                   className="break-all text-slate-500 underline decoration-slate-300 underline-offset-2 hover:text-slate-800 dark:text-slate-400 dark:decoration-slate-700 dark:hover:text-slate-200"
                 >
-                  {s}
+                  {formatSourceLabel(s)}
                 </a>
               ))}
             </div>

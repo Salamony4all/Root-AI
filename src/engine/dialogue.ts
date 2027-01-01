@@ -31,6 +31,7 @@ import { VerbFormId } from './phonology';
 import { verifySentence } from './verifier';
 import { parseRootSeed, generateRootFamily } from './rootFamily';
 import { buildVerifierPacket, type VerifierPacket } from './verifierLoop';
+import { parseAlgebraicTextRequest } from './algebraicTextGenerator';
 import { looksLikeSpec } from './specCompiler';
 import { looksLikeSystem } from './systemCompiler';
 import { specifyCommand } from './omnideskVerifier';
@@ -5564,6 +5565,43 @@ async function processDialogueTurnCore(
       };
     }
 
+    // 0.0B-ALGEBRAIC-TEXT: pure algorithmic Arabic-core fluent text generation
+    // (root expression, explicit root=… equation, or proposition graph -> AR + EN across 5 Balagha registers).
+    const algebraicTextReq = parseAlgebraicTextRequest(originalRawInput);
+    if (algebraicTextReq) {
+      const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus);
+      if (verifierPacket.algebraicText) {
+        const activeReg = verifierPacket.algebraicText.registers[verifierPacket.algebraicText.defaultRegister];
+        const proofHash = await sealDialogueTurn({
+          mode: 'ALGEBRAIC_TEXT_GEN',
+          root: verifierPacket.algebraicText.primaryRoot,
+          register: activeReg.register,
+          fasaha: activeReg.fasahaScore,
+        });
+        const nextSoilState = verifierPacket.soilAtoms.length
+          ? { ...nextState, soilAtoms: [...(nextState.soilAtoms ?? []), ...verifierPacket.soilAtoms] }
+          : nextState;
+        return {
+          userMessage,
+          assistantMessage: {
+            id: `A-${turnNum}-${now}`,
+            role: 'assistant',
+            text: verifierPacket.prose,
+            arabicText: activeReg.arabicText,
+            speechAct: 'QUERY',
+            arabicIR: verifierPacket.algebraicText.primaryRoot,
+            proofHash,
+            parentFactHashes,
+            status: 'OK',
+            verifierPacket,
+            durationMs: elapsedMs(),
+            timestamp: Date.now(),
+          },
+          nextState: nextSoilState,
+        };
+      }
+    }
+
     // 0.0B-SEED: user seeds a root, engine grows its pattern family.
     // Calculation/synthesis only; attestation marks lexicalized growths;
     // the user verifies. Never nothing for a triliteral seed.
@@ -5677,9 +5715,16 @@ async function processDialogueTurnCore(
       }
     }
 
-    // 0.0B3-SOIL: open-world why/how with injected soil fetcher.
-    // Web proposes, structure checked, growth returned unverified.
-    if (params.webSotFetcher && /^why (does|is|are)\b/i.test(originalRawInput.trim())) {
+    // 0.0B3-SOIL: open-world web research & direct public URL reading with injected soil fetcher.
+    // Web proposes from any public domain, algebra checks structure, growth returned unverified.
+    const trimmedRawForSoil = originalRawInput.trim();
+    const isDirectPublicUrlTurn = /https?:\/\/[^\s<>"'`)\]]+/i.test(trimmedRawForSoil);
+    const isOpenWebQueryTurn =
+      isDirectPublicUrlTurn ||
+      /^why (?:does|do|is|are|did|can|would)\b/i.test(trimmedRawForSoil) ||
+      /^(?:search(?:\s+the\s+web)?|browse|look\s+up|find\s+on\s+(?:the\s+)?web|web\s+search)\b/i.test(trimmedRawForSoil) ||
+      /^(?:لماذا|ابحث\s+عن|ابحث\s+في\s+الويب|اقرأ\s+الرابط|افتح\s+الرابط)\b/.test(trimmedRawForSoil);
+    if (params.webSotFetcher && isOpenWebQueryTurn) {
       const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus, params.webSotFetcher);
       const growth = verifierPacket.soil;
       if (growth) {
@@ -11068,7 +11113,11 @@ async function processDialogueTurnCore(
           aspectDoc = await params.webSotFetcher(
             `${lookupTopic} ${ellipticalFollowUp.aspectRaw}`
           );
-        } else if (typeof fetch === 'function' && typeof window !== 'undefined') {
+        } else if (
+          params.autoResearchGaps !== false &&
+          typeof fetch === 'function' &&
+          typeof window !== 'undefined'
+        ) {
           aspectDoc = await fetchWebSotLookup(
             lookupTopic,
             lookupLang,
