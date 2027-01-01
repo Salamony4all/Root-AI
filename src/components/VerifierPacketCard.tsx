@@ -153,6 +153,19 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
             </div>
           )}
 
+          {packet.specCode && (
+            <div className="space-y-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              <p>Spec audit: {packet.specCode.audit.contradictions.length} contradiction(s)
+                {packet.specCode.audit.contradictions.map((c) => ` · ${c.rule}: ${c.detail}`).join('')}
+                {packet.specCode.audit.questions.length > 0 && ` · Missing/abduced: ${packet.specCode.audit.questions.join(' ')}`}
+                {' '}· verified: false until generated tests pass</p>
+              <p>Generated TypeScript:</p>
+              <pre className="max-h-80 overflow-auto rounded-lg bg-slate-100 p-3 font-mono text-[11px] dark:bg-slate-900">{packet.specCode.code}</pre>
+              <p>Generated tests (node:test):</p>
+              <pre className="max-h-80 overflow-auto rounded-lg bg-slate-100 p-3 font-mono text-[11px] dark:bg-slate-900">{packet.specCode.tests}</pre>
+            </div>
+          )}
+
           {packet.unresolved.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span className="text-slate-500 dark:text-slate-400">Unresolved:</span>

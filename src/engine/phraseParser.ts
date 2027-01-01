@@ -36,6 +36,7 @@ export interface PhraseNode {
   cost: number;
   isBrokenPlural?: boolean;
   isHuman?: boolean;
+  isConstructBare?: boolean;
   children?: PhraseNode[];
 }
 
@@ -50,7 +51,8 @@ export interface ClausePhraseParse {
     | 'VERBAL_INTRANS'
     | 'PREP_CLAUSE'
     | 'PHRASE_IDAFAH'
-    | 'PHRASE_NAT';
+    | 'PHRASE_NAT'
+    | 'VSO';
   polarity: 'POSITIVE' | 'NEGATIVE';
   negationParticle?: string;
   cost: number;

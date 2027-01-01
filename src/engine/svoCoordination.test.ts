@@ -16,7 +16,7 @@ for (const f of ['v6-roots.pack.json', 'v6-nouns-filtered.pack.json', 'v8-attest
   TRACK = validateAndImportBulkRootPack(
     readFileSync(new URL(`../../public/data/${f}`, import.meta.url), 'utf8'),
     TRACK
-  ).corpus;
+  ).corpus ?? TRACK;
 }
 
 test('SVO verbal clause is not parsed as idafa role clause', async () => {

@@ -42,6 +42,8 @@ export interface BeamTokenCandidate {
   isPassive?: boolean;
   verbForm?: string;
   person?: 1 | 2 | 3;
+  hasTanwin?: boolean;
+  clitics?: { enclitic?: unknown };
 }
 
 export interface TiedReading {
@@ -348,8 +350,8 @@ const CLOSED_CLASS_VOCALIZATIONS: Record<string, BeamTokenCandidate[]> = {
   احيانا: [{ surface: 'أَحْيَانًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ح-ي-ي', pattern: 'ADVERB', morphCost: 0 }],
   أحيانا: [{ surface: 'أَحْيَانًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ح-ي-ي', pattern: 'ADVERB', morphCost: 0 }],
   فورا: [{ surface: 'فَوْرًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ف-و-ر', pattern: 'ADVERB', morphCost: 0 }],
-  ايضا: [{ surface: 'أَيْضًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'أ-ي-ض', pattern: 'ADVERB', morphCost: 0 }],
-  أيضا: [{ surface: 'أَيْضًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'أ-ي-ض', pattern: 'ADVERB', morphCost: 0 }],
+
+
   تماما: [{ surface: 'تَمَامًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ت-م-م', pattern: 'ADVERB', morphCost: 0 }],
   تقريبا: [{ surface: 'تَقْرِيبًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'ق-ر-ب', pattern: 'ADVERB', morphCost: 0 }],
   خصوصا: [{ surface: 'خُصُوصًا', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'خ-ص-ص', pattern: 'ADVERB', morphCost: 0 }],
@@ -459,8 +461,8 @@ const CLOSED_CLASS_VOCALIZATIONS: Record<string, BeamTokenCandidate[]> = {
   مائة: [{ surface: 'مِائَةُ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِائَةَ', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِائَةِ', pos: 'N', case: 'Gen', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
   مئة: [{ surface: 'مِئَةُ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِئَةَ', pos: 'N', case: 'Acc', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِئَةِ', pos: 'N', case: 'Gen', gender: 'F', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
   الف: [{ surface: 'أَلْفُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'أَلْفَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'أَلْفِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
-  مليون: [{ surface: 'مِلْيُونُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِلْيُونَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِلْيُونِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
-  مليار: [{ surface: 'مِلْيَارُ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِلْيَارَ', pos: 'N', case: 'Acc', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }, { surface: 'مِلْيَارِ', pos: 'N', case: 'Gen', gender: 'M', number: 'SG', definite: false, root: 'NUMBER', pattern: 'NUMBER', morphCost: 0, isConstructBare: true }],
+
+
   // Independent pronouns + interrogatives (closed class)
   هو: [{ surface: 'هُوَ', pos: 'N', case: 'Nom', gender: 'M', number: 'SG', definite: true, root: 'PRON', pattern: 'PRON', morphCost: 0 }],
   هي: [{ surface: 'هِيَ', pos: 'N', case: 'Nom', gender: 'F', number: 'SG', definite: true, root: 'PRON', pattern: 'PRON', morphCost: 0 }],
@@ -610,7 +612,7 @@ function deriveProductiveFemininePN(pn: {
   implicit_cases: GrammaticalCase[];
   root?: string;
   gloss?: string;
-  category?: 'proper' | 'location' | 'common';
+  category?: 'proper' | 'location' | 'common' | 'attested' | 'attested-verb';
   diptote?: boolean;
 }) {
   if (pn.category !== 'common' || pn.gender !== 'M') return null;
@@ -2744,9 +2746,9 @@ function isPlausibleSlotCombo(combo: BeamTokenCandidate[]): boolean {
     }
     // 3-token Nominal with Iḍāfah or Naʿt subject: N + N + N(Nom)
     if (a.pos === 'N' && b.pos === 'N' && c.pos === 'N') {
-      const idafahSubj = !a.definite && a.isConstructBare && canTakeCase(a, 'Nom') && canTakeCase(b, 'Gen') && canTakeCase(c, 'Nom');
+      const idafahSubj = !a.definite && !!a.isConstructBare && canTakeCase(a, 'Nom') && canTakeCase(b, 'Gen') && canTakeCase(c, 'Nom');
       const natSubj = canTakeCase(a, 'Nom') && canTakeCase(b, 'Nom') && a.definite === b.definite && canTakeCase(c, 'Nom');
-      const idafahAdj = !a.definite && a.isConstructBare && canTakeCase(a, 'Nom') && canTakeCase(b, 'Gen') && canTakeCase(c, 'Gen');
+      const idafahAdj = !a.definite && !!a.isConstructBare && canTakeCase(a, 'Nom') && canTakeCase(b, 'Gen') && canTakeCase(c, 'Gen');
       return idafahSubj || natSubj || idafahAdj;
     }
     // Complex subject (idafa/na't/badal NP) + intransitive verb:

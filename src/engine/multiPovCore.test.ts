@@ -33,7 +33,7 @@ test('proof: equality symmetry, transport, property inheritance', () => {
   // compileSoilClaims may not type equals; build atom directly if absent
   const eq = pool.find((x) => x.predicate === 'equals');
   const base = eq ? pool : [...pool, {
-    id: 'EQ1', root: 'س-و-ي', wazn: 'IS_A', predicate: 'equals',
+    id: 'EQ1', root: 'س-و-ي', wazn: 'IS_A' as const, predicate: 'equals',
     args: ['zorblax', 'mineral'], polarity: 'POSITIVE' as const, verified: false as const,
     provenance: { tier: 'WEB_PROSE' as const, source: 'test', claim: 'zorblax equals mineral' },
   }];

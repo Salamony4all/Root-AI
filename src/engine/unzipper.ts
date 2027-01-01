@@ -50,6 +50,7 @@ export interface CandidateTuple {
   isBrokenPlural?: boolean;
   /** Humanness feature ([+human] / [-human]) derived from Arabic Ontology IS_A ⊑ إِنْسَان */
   isHuman?: boolean;
+  isPassive?: boolean;
 }
 
 export interface UnzippedToken {
@@ -1127,7 +1128,7 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
   } else if (!definite && (strippedRaw === 'لم' || strippedRaw === 'لا' || strippedRaw === 'لن')) {
     registerCandidate({
       surface: cleanSurface,
-      root: strippedRaw === 'لن' ? 'NOT_FUTURE' : strippedRaw === 'ما' ? 'NOT_PAST' : 'NOT',
+      root: strippedRaw === 'لن' ? 'NOT_FUTURE' : (strippedRaw as string) === 'ما' ? 'NOT_PAST' : 'NOT',
       pattern: 'NEG_PARTICLE',
       pos: 'NEG',
       gender: 'M',
@@ -1140,7 +1141,7 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
           ? 'Jussive negation particle (لَمْ)'
           : strippedRaw === 'لن'
             ? 'Subjunctive future negation particle (لَنْ)'
-            : strippedRaw === 'ما'
+            : (strippedRaw as string) === 'ما'
               ? 'Past-tense negation particle (مَا)'
               : 'Negation particle (لَا)',
     });
@@ -1839,7 +1840,20 @@ export function unzipWord(surface: string, corpus: LexiconCorpus): UnzippedToken
         candidates.push({
           ...c,
           surface: cleanSurface,
-          clitics: { ...(c.clitics ?? {}), proclitic: cleanSurface[0] },
+          clitics: {
+            original: cleanSurface,
+            proclitics: [{ surface: cleanSurface[0], bare: cleanSurface[0], kind: 'CONJ' as const,
+              label: 'conjunction proclitic', forcesGenitive: false, makesDefinite: false },
+              ...(c.clitics?.proclitics ?? [])],
+            stem: c.clitics?.stem ?? rest,
+            enclitic: c.clitics?.enclitic ?? null,
+            hasDefiniteArticle: c.clitics?.hasDefiniteArticle ?? false,
+            hasPrepositionProclitic: c.clitics?.hasPrepositionProclitic ?? false,
+            hasConjunctionProclitic: true,
+            forcesGenitive: c.clitics?.forcesGenitive ?? false,
+            makesDefiniteByPossessive: c.clitics?.makesDefiniteByPossessive ?? false,
+            peelSteps: [...(c.clitics?.peelSteps ?? []), `conjunction proclitic ${cleanSurface[0]}`],
+          },
         });
       }
     }

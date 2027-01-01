@@ -164,7 +164,7 @@ export async function wikipediaSoilFetcher(query: string): Promise<WebSotFetchRe
         && !/organization|foundation|charity|company|history|novel|film|album|song/.test(terms.join(' ')) ? -8 : 0;
       const score = cand.score + coverage + primaryInExtract + descPenalty;
       const doc = {
-        ok: true as const, lang: 'en', sourceHost: 'en.wikipedia.org',
+        ok: true as const, lang: 'en' as const, sourceHost: 'en.wikipedia.org',
         sourceUrl: j.content_urls?.desktop?.page ?? `https://en.wikipedia.org/wiki/${encodeURIComponent(cand.title)}`,
         apiUrl: '', title: j.title ?? cand.title, description: j.description ?? '',
         extract: j.extract, httpStatus: 200, fetchedAt: new Date().toISOString(), sourceSha256: '',

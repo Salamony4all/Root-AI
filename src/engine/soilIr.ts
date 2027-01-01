@@ -90,8 +90,9 @@ export function compileSoilClaims(
       continue;
     }
     // Comparative handled per causal part below
-    if (false && (m = claim.match(/^(.+?)\s+is\s+(less|more)\s+([a-z]+)\s+than\s+(.+)$/i))) {
-      const [, subj, dir, adj, obj] = m;
+    const comparativeMatch = claim.match(/^(.+?)\s+is\s+(less|more)\s+([a-z]+)\s+than\s+(.+)$/i);
+    if (comparativeMatch && (false as boolean)) {
+      const [, subj, dir, adj, obj] = comparativeMatch;
       out.push(atom({ root: soilRootOf(adj, corpus), wazn: 'COMPARATIVE',
         predicate: `${dir.toLowerCase()}_${comparativeAttr(adj)}_than`,
         args: [normalizeSoilKey(subj), normalizeSoilKey(obj)], polarity: 'POSITIVE', provenance: prov(raw) }));

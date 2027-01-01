@@ -7,6 +7,7 @@ import { parseDocumentClaims } from './clauseParser';
 import { atomsFromClauseProof } from './beamAtoms';
 import { buildApprovalCard, type ApprovalCard } from './omnideskVerifier';
 import { compressSchema, instantiateSchema, planToGoal, reviseBeliefs, type RevisionReport, type Schema, type Transition } from './awzanAlgebra';
+import { compileSpec, looksLikeSpec, type CompiledSpec } from './specCompiler';
 
 /**
  * Verifier loop — bigger-picture transfer of the crossed algebra.
@@ -46,6 +47,8 @@ export interface VerifierPacket {
   schemaInstance: SoilAtom[];
   /** OmniDesk command-spec approval card, when the seed is a command. */
   commandCard: ApprovalCard | null;
+  /** Mīzān Coding compiled spec (audit+code+tests in card), when seed is a spec. */
+  specCode: CompiledSpec | null;
   unresolved: string[];
   choices: VerifierChoice[];
   /** Soil/growth never marks anything verified. */
@@ -72,6 +75,7 @@ export async function buildVerifierPacket(
   const beamAtoms = partialProof ? atomsFromClauseProof(partialProof, 'beam reading', 'STRUCTURED') : [];
   const soilAtoms = documentAtoms.length ? documentAtoms : soil?.claims.length
     ? compileSoilClaims(soil.claims, soil.sources[0] ?? 'web soil', 'WEB_PROSE', corpus) : beamAtoms;
+  const specCode = looksLikeSpec(seed) ? compileSpec(seed) : null;
   const commandCard0 = buildApprovalCard(seed);
   const commandCard = ['SPECIFIED','PARTIAL','BLOCKED'].includes(commandCard0.spec.status) ? commandCard0 : null;
   const goal = parseSoilGoal(seed);
@@ -103,6 +107,7 @@ export async function buildVerifierPacket(
   if (soil) growthParts.push(soil.text);
   if (documentAtoms.length) growthParts.push(`Document atoms (unverified): ${documentAtoms.slice(0, 40).map((a) => `${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}]`).join('; ')}`);
   else if (soilAtoms.length) growthParts.push(`Soil atoms (unverified): ${soilAtoms.map((a) => `${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}]`).join('; ')}`);
+  if (specCode) growthParts.push(`Spec audit (unverified): ${specCode.audit.contradictions.length} contradiction(s), ${specCode.audit.questions.length} abduced question(s). Code+tests in card.`);
   if (reasoning) growthParts.push(`Reasoning over soil atoms (unverified): ${reasoning.status} ${reasoning.explanation || reasoning.abduction?.question || ''}`);
   if (!growthParts.length) {
     // Never give nothing: name the seed and what is unresolved.
@@ -126,6 +131,7 @@ export async function buildVerifierPacket(
   // no verified:false, no chunk/coverage/status vocabulary. The
   // collapsed card carries all of that, plus the unverified marker.
   const proseParts: string[] = [];
+  if (specCode) proseParts.push(specCode.prose);
   if (family.length) {
     const attested = family.filter((f) => f.attested).length;
     proseParts.push(
@@ -185,6 +191,7 @@ export async function buildVerifierPacket(
     plan,
     schemaInstance,
     commandCard,
+    specCode,
     unresolved,
     choices,
     verified: false,

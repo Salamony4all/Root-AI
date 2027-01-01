@@ -75,7 +75,7 @@ test('dialogue turn2 reasons over soil atoms stored turn1', async () => {
   const store = new VerifiedFactStore();
   const base = { facts: store.getAll(), rules: DEFAULT_HORN_RULES, corpus: DEFAULT_LEXICON,
     proofCache: new ProofCache(),
-    onCommitVerifiedRun: (run: never) => { const c = store.commit(run); return { committedFact: c.fact, updatedFacts: store.getAll(), contradiction: c.contradiction, contradictionReason: c.reason }; } };
+    onCommitVerifiedRun: (run: Parameters<typeof store.commit>[0]) => { const c = store.commit(run); return { committedFact: c.fact, updatedFacts: store.getAll(), contradiction: c.contradiction, contradictionReason: c.reason }; } };
   const fixture = (async () => ({ ok: true as const, lang: 'en' as const, sourceHost: 'en.wikipedia.org',
     sourceUrl: 'https://en.wikipedia.org/wiki/Ice', apiUrl: '', title: 'Ice', description: '', httpStatus: 200,
     fetchedAt: '2026-12-30T00:00:00Z', sourceSha256: '',
