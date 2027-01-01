@@ -86,7 +86,10 @@ export async function buildVerifierPacket(
   priorSoilAtoms: readonly SoilAtom[] = [],
 ): Promise<VerifierPacket> {
   const isCodingSeed = looksLikeSystem(seed) || looksLikeSpec(seed);
-  const hasPublicUrl = /https?:\/\/[^\s<>"'`)\]]+/i.test(seed);
+  const seedWordCount = seed.trim().split(/\s+/).filter(Boolean).length;
+  // A pasted long document that merely contains a URL is a document,
+  // not a direct-URL fetch turn (builder e2dc0a1 regression: hugeDoc).
+  const hasPublicUrl = seedWordCount < 60 && /https?:\/\/[^\s<>"'`)\]]+/i.test(seed);
   const isExplicitArabicWebQuery = /^(?:لماذا|ابحث\s+عن|ابحث\s+في\s+الويب|اقرأ\s+الرابط|افتح\s+الرابط)\b/.test(seed.trim());
   const algebraicTextReq = !isCodingSeed && !hasPublicUrl ? parseAlgebraicTextRequest(seed) : null;
   const algebraicTextRun = algebraicTextReq ? runAlgebraicTextGeneration(algebraicTextReq, corpus) : null;

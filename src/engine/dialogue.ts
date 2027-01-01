@@ -5718,12 +5718,18 @@ async function processDialogueTurnCore(
     // 0.0B3-SOIL: open-world web research & direct public URL reading with injected soil fetcher.
     // Web proposes from any public domain, algebra checks structure, growth returned unverified.
     const trimmedRawForSoil = originalRawInput.trim();
-    const isDirectPublicUrlTurn = /https?:\/\/[^\s<>"'`)\]]+/i.test(trimmedRawForSoil);
+    const isDirectPublicUrlTurn =
+      trimmedRawForSoil.split(/\s+/).filter(Boolean).length < 60 &&
+      /https?:\/\/[^\s<>"'`)\]]+/i.test(trimmedRawForSoil);
+    // Explicit web commands + direct URLs + original why does/is/are soil
+    // route. Why do/did/can/would and Arabic لماذا stay on the open-language
+    // unlock path (which also uses the fetcher) — builder e2dc0a1 widening
+    // hijacked that contract (UNLOCK-01) and soil growth is never VERIFIED.
     const isOpenWebQueryTurn =
       isDirectPublicUrlTurn ||
-      /^why (?:does|do|is|are|did|can|would)\b/i.test(trimmedRawForSoil) ||
+      /^why (?:does|is|are)\b/i.test(trimmedRawForSoil) ||
       /^(?:search(?:\s+the\s+web)?|browse|look\s+up|find\s+on\s+(?:the\s+)?web|web\s+search)\b/i.test(trimmedRawForSoil) ||
-      /^(?:لماذا|ابحث\s+عن|ابحث\s+في\s+الويب|اقرأ\s+الرابط|افتح\s+الرابط)\b/.test(trimmedRawForSoil);
+      /^(?:ابحث\s+عن|ابحث\s+في\s+الويب|اقرأ\s+الرابط|افتح\s+الرابط)\b/.test(trimmedRawForSoil);
     if (params.webSotFetcher && isOpenWebQueryTurn) {
       const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus, params.webSotFetcher);
       const growth = verifierPacket.soil;

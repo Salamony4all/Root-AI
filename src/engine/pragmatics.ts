@@ -1801,7 +1801,13 @@ export function synthesizeNarrativePragmaticSummary(items: Array<{
  * or flip trailing punctuation.
  */
 export function isolateLatinInRtl(text: string): string {
-  return text.replace(/[A-Za-z][A-Za-z0-9_./:-]*/g, (match) => `\u2066${match}\u2069`);
+  // Sentence-final punctuation stays outside the LTR isolate so RTL line
+  // endings align (VIEW_BUILDER_NOTES BiDi bottleneck).
+  return text.replace(/[A-Za-z][A-Za-z0-9_./:-]*/g, (match) => {
+    const trail = match.match(/[.,;:!?]+$/)?.[0] ?? '';
+    const core = trail ? match.slice(0, -trail.length) : match;
+    return core ? `\u2066${core}\u2069${trail}` : match;
+  });
 }
 
 /**

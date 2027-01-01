@@ -101,3 +101,16 @@ test('long multi-entity spec & pure Arabic coding spec stay clean (no document/c
   assert.doesNotMatch(pAr.prose, /Here's my reading/i);
 });
 
+
+test('builder regression: long pasted document containing a URL is a document, not a URL fetch', async () => {
+  const doc = Array.from({ length: 3 }, () =>
+    'Photosynthesis is a system of biological processes by which plants convert light energy into chemical energy. Most plants perform photosynthesis. Oxygen is released as a waste product. See https://en.wikipedia.org/wiki/Photosynthesis for details and references.').join('\n');
+  const p = await buildVerifierPacket(doc, corpus);
+  assert.ok(p.soilAtoms.length >= 3, `atoms ${p.soilAtoms.length}`);
+  assert.equal(p.verified, false);
+});
+
+test('builder notes BiDi: sentence-final period stays outside LTR isolate', async () => {
+  const { isolateLatinInRtl } = await import('./pragmatics');
+  assert.equal(isolateLatinInRtl('يُسَبِّبُ sunlight evaporation.'), 'يُسَبِّبُ \u2066sunlight\u2069 \u2066evaporation\u2069.');
+});
