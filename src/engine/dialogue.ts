@@ -32,6 +32,7 @@ import { verifySentence } from './verifier';
 import { parseRootSeed, generateRootFamily } from './rootFamily';
 import { buildVerifierPacket, type VerifierPacket } from './verifierLoop';
 import { looksLikeSpec } from './specCompiler';
+import { looksLikeSystem } from './systemCompiler';
 import { specifyCommand } from './omnideskVerifier';
 import { compileSoilClaims, parseSoilGoal, soilGoalRelevant, type SoilAtom } from './soilIr';
 import { buildTemporalPlan, formatTemporalPlan } from './temporalPlanner';
@@ -5604,10 +5605,10 @@ async function processDialogueTurnCore(
 
     // 0.0B0S-SPEC: business/system spec -> Mīzān Coding packet.
     // Audit first, code+tests in collapsed card, short prose, unverified.
-    if (looksLikeSpec(originalRawInput)) {
+    if (looksLikeSpec(originalRawInput) || looksLikeSystem(originalRawInput)) {
       const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus);
-      if (verifierPacket.specCode) {
-        const proofHash = await sealDialogueTurn({ mode: 'SPEC_COMPILER', entity: verifierPacket.specCode.ir?.entity.name ?? 'spec-error', contradictions: verifierPacket.specCode.audit.contradictions.length });
+      if (verifierPacket.systemCode || verifierPacket.specCode) {
+        const proofHash = await sealDialogueTurn({ mode: 'SPEC_COMPILER', entity: verifierPacket.systemCode?.ir?.entities.map((e) => e.name).join('+') ?? verifierPacket.specCode?.ir?.entity.name ?? 'spec-error', contradictions: (verifierPacket.systemCode ?? verifierPacket.specCode)!.audit.contradictions.length });
         return { userMessage, assistantMessage: { id: `A-${turnNum}-${now}`, role: 'assistant', text: verifierPacket.prose, speechAct: 'QUERY', proofHash, parentFactHashes, status: 'OK', verifierPacket, durationMs: elapsedMs(), timestamp: Date.now() }, nextState };
       }
     }

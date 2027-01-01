@@ -8,6 +8,7 @@ import { atomsFromClauseProof } from './beamAtoms';
 import { buildApprovalCard, type ApprovalCard } from './omnideskVerifier';
 import { compressSchema, instantiateSchema, planToGoal, reviseBeliefs, type RevisionReport, type Schema, type Transition } from './awzanAlgebra';
 import { compileSpec, looksLikeSpec, type CompiledSpec } from './specCompiler';
+import { compileSystem, looksLikeSystem, type CompiledSystem } from './systemCompiler';
 
 /**
  * Verifier loop — bigger-picture transfer of the crossed algebra.
@@ -49,6 +50,8 @@ export interface VerifierPacket {
   commandCard: ApprovalCard | null;
   /** Mīzān Coding compiled spec (audit+code+tests in card), when seed is a spec. */
   specCode: CompiledSpec | null;
+  /** Mīzān Coding multi-entity system (project tree in card). */
+  systemCode: CompiledSystem | null;
   unresolved: string[];
   choices: VerifierChoice[];
   /** Soil/growth never marks anything verified. */
@@ -78,7 +81,9 @@ export async function buildVerifierPacket(
   // compileSpec never throws (malformed spec -> audit error packet);
   // the try/catch is belt-and-braces so a spec seed can never crash a turn.
   let specCode: CompiledSpec | null = null;
-  if (looksLikeSpec(seed)) { try { specCode = compileSpec(seed); } catch { specCode = null; } }
+  let systemCode: CompiledSystem | null = null;
+  if (looksLikeSystem(seed)) { try { systemCode = compileSystem(seed); } catch { systemCode = null; } }
+  else if (looksLikeSpec(seed)) { try { specCode = compileSpec(seed); } catch { specCode = null; } }
   const commandCard0 = buildApprovalCard(seed);
   const commandCard = ['SPECIFIED','PARTIAL','BLOCKED'].includes(commandCard0.spec.status) ? commandCard0 : null;
   const goal = parseSoilGoal(seed);
@@ -110,6 +115,7 @@ export async function buildVerifierPacket(
   if (soil) growthParts.push(soil.text);
   if (documentAtoms.length) growthParts.push(`Document atoms (unverified): ${documentAtoms.slice(0, 40).map((a) => `${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}]`).join('; ')}`);
   else if (soilAtoms.length) growthParts.push(`Soil atoms (unverified): ${soilAtoms.map((a) => `${a.predicate}(${a.args.join(', ')}) [${a.root}/${a.wazn}]`).join('; ')}`);
+  if (systemCode) growthParts.push(`System audit (unverified): ${systemCode.audit.contradictions.length} contradiction(s), ${systemCode.files.length} generated file(s). Project tree in card.`);
   if (specCode) growthParts.push(`Spec audit (unverified): ${specCode.audit.contradictions.length} contradiction(s), ${specCode.audit.questions.length} abduced question(s). Code+tests in card.`);
   if (reasoning) growthParts.push(`Reasoning over soil atoms (unverified): ${reasoning.status} ${reasoning.explanation || reasoning.abduction?.question || ''}`);
   if (!growthParts.length) {
@@ -134,6 +140,7 @@ export async function buildVerifierPacket(
   // no verified:false, no chunk/coverage/status vocabulary. The
   // collapsed card carries all of that, plus the unverified marker.
   const proseParts: string[] = [];
+  if (systemCode) proseParts.push(systemCode.prose);
   if (specCode) proseParts.push(specCode.prose);
   if (family.length) {
     const attested = family.filter((f) => f.attested).length;
@@ -195,6 +202,7 @@ export async function buildVerifierPacket(
     schemaInstance,
     commandCard,
     specCode,
+    systemCode,
     unresolved,
     choices,
     verified: false,

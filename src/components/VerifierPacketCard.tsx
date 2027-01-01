@@ -153,6 +153,22 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
             </div>
           )}
 
+          {packet.systemCode && (
+            <div className="space-y-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              <p>System audit: {packet.systemCode.audit.contradictions.length} contradiction(s)
+                {packet.systemCode.audit.contradictions.map((c) => ` · ${c.rule}: ${c.detail}`).join('')}
+                {packet.systemCode.audit.questions.length > 0 && ` · Missing/abduced: ${packet.systemCode.audit.questions.join(' ')}`}
+                {' '}· verified: false until generated tests pass</p>
+              <p>Generated project tree ({packet.systemCode.files.length} files):</p>
+              {packet.systemCode.files.map((f) => (
+                <details key={f.path}>
+                  <summary className="cursor-pointer font-mono text-[11px]">{f.path}</summary>
+                  <pre className="max-h-80 overflow-auto rounded-lg bg-slate-100 p-3 font-mono text-[11px] dark:bg-slate-900">{f.content}</pre>
+                </details>
+              ))}
+            </div>
+          )}
+
           {packet.specCode && (
             <div className="space-y-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
               <p>Spec audit: {packet.specCode.audit.contradictions.length} contradiction(s)

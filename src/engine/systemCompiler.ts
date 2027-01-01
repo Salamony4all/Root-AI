@@ -1,0 +1,901 @@
+/**
+ * Mīzān Coding Milestone 2 — multi-entity systems + plug-and-play
+ * generators + folder-structure mechanism.
+ *
+ * Same pure algebra as specCompiler.ts, lifted to systems: entities are
+ * material, relations (contains/part_of/references) are typed edges,
+ * parameterized Form IV actions mutate several entities at once, and
+ * conservation laws are DERIVED from the effect algebra (equal opposite
+ * deltas on the same field cancel — nothing domain-specific is coded).
+ * One SystemIR feeds every TargetGenerator (LLVM-style): TypeScript,
+ * SQL, REST routes, tests+workflows. emitProjectTree merges them into a
+ * runnable folder tree. verified:false until generated tests pass;
+ * Mohamed is the verifier.
+ *
+ * Grammar (structured; Arabic keyword aliases; free-form below):
+ *   Entity Account: balance:number[0..1000000], status:enum[open,frozen],
+ *                   owner:ref[Customer], items:collection[Item]
+ *   Relation Order.account references Account
+ *   Relation Warehouse.items contains Item
+ *   Action transfer(from: Account, to: Account, amount: number):
+ *     when from.balance >= amount and amount > 0
+ *     then from.balance -= amount, to.balance += amount
+ *   Forbidden noFrozen: never transfer when from.status == frozen
+ *   Override vip precedence 10: transfer when amount > 100 bypass from.balance
+ * Free-form (EN/AR, same IR): "Account has balance number between 0 and 1000."
+ *   "محفظة لها رصيد رقم من 0 إلى 1000" · "transfer requires <conds> then <effects>"
+ */
+import { AWZAN, mkAtom, planToGoal, type VerbForm } from './awzanAlgebra';
+import type { AuditFinding, SpecAudit, SpecValue } from './specCompiler';
+
+export interface SysField { name: string;
+  type: 'number'|'string'|'boolean'|'enum'|'ref'|'collection';
+  min?: number; max?: number; values?: string[]; target?: string }
+export interface SysEntity { name: string; fields: SysField[] }
+export interface SysRelation { from: string; field: string;
+  kind: 'contains'|'part_of'|'references'; to: string }
+export interface SysParam { name: string; type: string } // entity name | number|string|boolean
+export interface SysCond { path: string; op: '=='|'!='|'<'|'<='|'>'|'>=';
+  value: SpecValue; valueRef?: string }
+export interface SysEffect { path: string; kind: 'set'|'add'|'sub';
+  value: SpecValue; valueRef?: string }
+export interface SysAction { name: string; form: VerbForm; root: string;
+  params: SysParam[]; preconditions: SysCond[]; effects: SysEffect[] }
+export interface SysForbidden { name: string; action: string; when: SysCond[] }
+export interface SysOverride { name: string; precedence: number; action: string;
+  when: SysCond[]; bypass: string[] }
+export interface SysInvariant { kind: 'conservation'; action: string; field: string; detail: string }
+export interface SystemIR { entities: SysEntity[]; relations: SysRelation[];
+  actions: SysAction[]; forbidden: SysForbidden[]; overrides: SysOverride[];
+  invariants: SysInvariant[]; verified: false }
+export interface EmittedFile { path: string; content: string }
+export interface TargetGenerator { name: string; generate: (ir: SystemIR) => EmittedFile[] }
+
+const ID = '[\\p{L}\\p{N}_]+';
+const KW: Record<string, string> = { 'كيان':'Entity','فعل':'Action','ممنوع':'Forbidden',
+  'أولوية':'Override','عندما':'when','ثم':'then','أبدا':'never','صيغة':'Form','جذر':'root',
+  'تجاوز':'bypass','أسبقية':'precedence','علاقة':'Relation','يحتوي':'contains',
+  'يشير':'references','جزء':'part_of','رقم':'number','نص':'string','منطقي':'boolean' };
+const normalizeKw = (s: string) => s.replace(/[\u0621-\u064A]+/g, w => KW[w] ?? w);
+
+function parseValue(raw: string): { value: SpecValue; valueRef?: string } {
+  const t = raw.trim();
+  if (/^-?\d+(\.\d+)?$/.test(t)) return { value: Number(t) };
+  if (t === 'true') return { value: true };
+  if (t === 'false') return { value: false };
+  if (new RegExp(`^${ID}(\\.${ID})?$`, 'u').test(t) && !/^['"]/.test(t))
+    return { value: t, valueRef: t }; // param / path reference; audit resolves
+  return { value: t.replace(/^['"]|['"]$/g, '') };
+}
+function parseConds(raw: string): SysCond[] {
+  if (!raw.trim() || raw.trim() === 'always') return [];
+  return raw.split(/\s+(?:and|و)\s+/i).map(part => {
+    const m = part.trim().match(new RegExp(`^(${ID}(?:\\.${ID})?)\\s*(==|!=|<=|>=|<|>)\\s*(.+)$`, 'u'));
+    if (!m) throw new Error(`unparseable condition: ${part}`);
+    return { path: m[1], op: m[2] as SysCond['op'], ...parseValue(m[3]) };
+  });
+}
+function parseEffects(raw: string): SysEffect[] {
+  if (!raw.trim()) return [];
+  return raw.split(',').map(part => {
+    const m = part.trim().match(new RegExp(`^(${ID}(?:\\.${ID})?)\\s*(\\+=|-=|=)\\s*(.+)$`, 'u'));
+    if (!m) throw new Error(`unparseable effect: ${part}`);
+    return { path: m[1], kind: m[2] === '=' ? 'set' : m[2] === '+=' ? 'add' : 'sub',
+      ...parseValue(m[3]) } as SysEffect;
+  });
+}
+function parseFields(raw: string): SysField[] {
+  return raw.split(/,(?![^\[]*\])/).map(part => {
+    const f = part.trim().match(new RegExp(
+      `^(${ID})\\s*:\\s*(number|string|boolean|enum|ref|collection)(?:\\[([^\\]]*)\\])?$`, 'iu'));
+    if (!f) throw new Error(`unparseable field: ${part}`);
+    const field: SysField = { name: f[1], type: f[2].toLowerCase() as SysField['type'] };
+    if (field.type === 'number' && f[3]) {
+      const b = f[3].match(/^(-?[\d.]+)\.\.(-?[\d.]+)$/);
+      if (!b) throw new Error(`unparseable bounds: ${part}`);
+      field.min = Number(b[1]); field.max = Number(b[2]);
+    }
+    if (field.type === 'enum') field.values = (f[3] ?? '').split(',').map(v => v.trim()).filter(Boolean);
+    if (field.type === 'ref' || field.type === 'collection') field.target = (f[3] ?? '').trim();
+    return field;
+  });
+}
+
+/** Free-form surface -> structured lines (same IR). EN + AR patterns only;
+ *  anything unmatched is left for the structured parser to reject loudly. */
+export function freeformToStructured(text: string): string {
+  const out: string[] = [];
+  for (const raw of text.split(/\n|(?<=[.。])\s+/)) {
+    const line = raw.trim().replace(/\.$/, '');
+    if (!line) continue;
+    let m: RegExpMatchArray | null;
+    if ((m = line.match(new RegExp(`^(${ID}) has (${ID}) number between (-?[\\d.]+) and (-?[\\d.]+)$`, 'iu'))))
+      out.push(`Entity ${m[1]}: ${m[2]}:number[${m[3]}..${m[4]}]`);
+    else if ((m = line.match(new RegExp(`^(${ID}) has (${ID}) one of (.+)$`, 'iu'))))
+      out.push(`Entity ${m[1]}: ${m[2]}:enum[${m[3].split(/\s*(?:,|or)\s*/).join(',')}]`);
+    else if ((m = line.match(new RegExp(`^(${ID}) لها (${ID}) رقم من (-?[\\d.]+) إلى (-?[\\d.]+)$`, 'u'))))
+      out.push(`Entity ${m[1]}: ${m[2]}:number[${m[3]}..${m[4]}]`);
+    else if ((m = line.match(new RegExp(`^(${ID}) لها (${ID}) واحدة من (.+)$`, 'u'))))
+      out.push(`Entity ${m[1]}: ${m[2]}:enum[${m[3].split(/\s*(?:،|أو)\s*/).join(',')}]`);
+    else if ((m = line.match(new RegExp(`^(${ID}) requires (.+?) then (.+)$`, 'iu'))))
+      out.push(`Action ${m[1]}: when ${m[2]} then ${m[3]}`);
+    else if ((m = line.match(new RegExp(`^never (${ID}) when (.+)$`, 'iu'))))
+      out.push(`Forbidden no_${m[1]}: never ${m[1]} when ${m[2]}`);
+    else out.push(raw.trim());
+  }
+  // Merge repeated Entity lines (free-form declares one field per sentence).
+  const merged = new Map<string, string[]>(); const rest: string[] = [];
+  for (const l of out) {
+    const e = l.match(new RegExp(`^Entity (${ID}): (.+)$`, 'iu'));
+    if (e) merged.set(e[1], [...(merged.get(e[1]) ?? []), e[2]]);
+    else rest.push(l);
+  }
+  return [...[...merged].map(([n, fs]) => `Entity ${n}: ${fs.join(', ')}`), ...rest].join('\n');
+}
+
+/** Derive conservation invariants from effect algebra: opposite equal
+ *  deltas on the same field across two entity params cancel exactly. */
+export function deriveInvariants(actions: SysAction[]): SysInvariant[] {
+  const out: SysInvariant[] = [];
+  for (const a of actions) {
+    const deltas = a.effects.filter(e => e.kind !== 'set' && e.path.includes('.'));
+    for (const d of deltas.filter(e => e.kind === 'sub')) {
+      const field = d.path.split('.')[1];
+      const match = deltas.find(e => e.kind === 'add' && e.path.split('.')[1] === field &&
+        e.path !== d.path && e.value === d.value && e.valueRef === d.valueRef);
+      if (match && !out.some(i => i.action === a.name && i.field === field))
+        out.push({ kind: 'conservation', action: a.name, field,
+          detail: `${a.name} conserves total ${field}: ${d.path} -= ${String(d.value)} and ${match.path} += ${String(match.value)} cancel` });
+    }
+  }
+  return out;
+}
+
+/** Parse a (possibly multi-entity, parameterized, free-form) spec. */
+export function parseSystem(text: string): SystemIR {
+  const entities: SysEntity[] = [], relations: SysRelation[] = [],
+    actions: SysAction[] = [], forbidden: SysForbidden[] = [], overrides: SysOverride[] = [];
+  for (const rawLine of freeformToStructured(text).split(/\n|;/)) {
+    const line = normalizeKw(rawLine.trim());
+    if (!line || line.startsWith('#') || line.startsWith('//')) continue;
+    let m: RegExpMatchArray | null;
+    if ((m = line.match(new RegExp(`^Entity\\s+(${ID})\\s*:\\s*(.+)$`, 'iu')))) {
+      const fields = parseFields(m[2]);
+      const existing = entities.find(e => e.name === m![1]);
+      if (existing) existing.fields.push(...fields);
+      else entities.push({ name: m[1], fields });
+    } else if ((m = line.match(new RegExp(
+        `^Relation\\s+(${ID})\\.(${ID})\\s+(contains|part_of|references)\\s+(${ID})$`, 'iu')))) {
+      relations.push({ from: m[1], field: m[2], kind: m[3] as SysRelation['kind'], to: m[4] });
+    } else if ((m = line.match(new RegExp(
+        `^Action\\s+(${ID})\\s*(?:\\(([^)]*)\\))?\\s*(?:\\(\\s*Form\\s+(X|IX|VIII|VII|VI|V|IV|III|II|I)\\s*(?:,\\s*root\\s+([^\\s)]+))?\\s*\\))?\\s*:\\s*(?:when\\s+(.+?)\\s+)?then\\s+(.+)$`, 'iu')))) {
+      const params: SysParam[] = (m[2] ?? '').split(',').map(s => s.trim()).filter(Boolean)
+        .map(p => {
+          const pm = p.match(new RegExp(`^(${ID})\\s*:\\s*(${ID})$`, 'u'));
+          if (!pm) throw new Error(`unparseable param: ${p}`);
+          return { name: pm[1], type: pm[2] };
+        });
+      actions.push({ name: m[1], form: (m[3]?.toUpperCase() as VerbForm) ?? 'IV',
+        root: m[4] ?? '—', params, preconditions: parseConds(m[5] ?? ''),
+        effects: parseEffects(m[6]) });
+    } else if ((m = line.match(new RegExp(
+        `^Forbidden\\s+(${ID})\\s*:\\s*never\\s+(${ID})(?:\\s+when\\s+(.+))?$`, 'iu')))) {
+      forbidden.push({ name: m[1], action: m[2], when: parseConds(m[3] ?? '') });
+    } else if ((m = line.match(new RegExp(
+        `^Override\\s+(${ID})\\s+precedence\\s+(-?\\d+)\\s*:\\s*(${ID})\\s+when\\s+(.+?)\\s+bypass\\s+([\\p{L}\\p{N}_.\\s,]+)$`, 'iu')))) {
+      overrides.push({ name: m[1], precedence: Number(m[2]), action: m[3],
+        when: parseConds(m[4]), bypass: m[5].split(',').map(s => s.trim()).filter(Boolean) });
+    } else throw new Error(`unparseable spec line: ${rawLine.trim()}`);
+  }
+  if (!entities.length) throw new Error('spec has no Entity lines');
+  if (!actions.length) throw new Error('spec has no Action lines');
+  // Relations also derive from ref/collection fields (one source of truth).
+  for (const e of entities) for (const f of e.fields)
+    if ((f.type === 'ref' || f.type === 'collection') && f.target &&
+        !relations.some(r => r.from === e.name && r.field === f.name))
+      relations.push({ from: e.name, field: f.name,
+        kind: f.type === 'collection' ? 'contains' : 'references', to: f.target });
+  // Unparameterized actions bind the single entity (backward compatible).
+  for (const a of actions) if (!a.params.length && entities.length === 1) {
+    const p = entities[0].name.charAt(0).toLowerCase() + entities[0].name.slice(1);
+    a.params = [{ name: p, type: entities[0].name }];
+    const fix = (path: string) => path.includes('.') ? path : `${p}.${path}`;
+    a.preconditions.forEach(c => { c.path = fix(c.path); });
+    a.effects.forEach(e => { e.path = fix(e.path); });
+    for (const f of forbidden.filter(f => f.action === a.name)) f.when.forEach(c => { c.path = fix(c.path); });
+    for (const o of overrides.filter(o => o.action === a.name)) {
+      o.when.forEach(c => { c.path = fix(c.path); }); o.bypass = o.bypass.map(fix);
+    }
+  }
+  // A bareword is a value reference only if its head is an action param;
+  // otherwise it is an enum/string literal (open, مفتوحة, ...).
+  const resolveRefs = (a: SysAction, conds: SysCond[]) => conds.forEach(c => {
+    if (c.valueRef && !a.params.some(p => p.name === c.valueRef!.split('.')[0])) delete c.valueRef; });
+  for (const a of actions) { resolveRefs(a, a.preconditions);
+    a.effects.forEach(e => { if (e.valueRef && !a.params.some(p => p.name === e.valueRef!.split('.')[0])) delete e.valueRef; }); }
+  for (const f of forbidden) { const a = actions.find(x => x.name === f.action); if (a) resolveRefs(a, f.when); }
+  for (const o of overrides) { const a = actions.find(x => x.name === o.action); if (a) resolveRefs(a, o.when); }
+  return { entities, relations, actions, forbidden, overrides,
+    invariants: deriveInvariants(actions), verified: false };
+}
+
+export const looksLikeSystem = (s: string) =>
+  (s.match(/^\s*(Entity|كيان)\s+[\p{L}\p{N}_]+\s*:/gimu) ?? []).length >= 2 ||
+  /^\s*(Relation|علاقة)\s+/imu.test(s) ||
+  /^\s*(Action|فعل)\s+[\p{L}\p{N}_]+\s*\([^)]*:/imu.test(s) ||
+  /^[\p{L}\p{N}_]+ has [\p{L}\p{N}_]+ (number between|one of)/imu.test(s) ||
+  /^[\p{L}\p{N}_]+ لها [\p{L}\p{N}_]+ (رقم من|واحدة من)/mu.test(s);
+
+type Args = Record<string, SpecValue | string[] | Record<string, SpecValue | string[]>>;
+const getPath = (args: Args, path: string): SpecValue | undefined => {
+  const [head, field] = path.split('.');
+  const v = args[head];
+  return field ? (v as Record<string, SpecValue> | undefined)?.[field] : (v as SpecValue);
+};
+const condValue = (c: SysCond, args: Args): SpecValue =>
+  c.valueRef && getPath(args, c.valueRef) !== undefined ? getPath(args, c.valueRef)! : c.value;
+const condHolds = (c: SysCond, args: Args): boolean => {
+  const v = getPath(args, c.path), w = condValue(c, args);
+  switch (c.op) { case '==': return v === w; case '!=': return v !== w;
+    case '<': return (v as number) < (w as number);
+    case '<=': return (v as number) <= (w as number);
+    case '>': return (v as number) > (w as number);
+    case '>=': return (v as number) >= (w as number); }
+};
+
+/** IR semantics — single evaluator every target is checked against. */
+export function evaluateSystem(ir: SystemIR, actionName: string, args: Args):
+  { ok: true; state: Args } | { ok: false; reason: string } {
+  const action = ir.actions.find(a => a.name === actionName);
+  if (!action) return { ok: false, reason: `unknown action ${actionName}` };
+  const activeOverride = ir.overrides.filter(o => o.action === actionName &&
+    o.when.every(c => condHolds(c, args))).sort((a, b) => b.precedence - a.precedence)[0];
+  for (const f of ir.forbidden.filter(f => f.action === actionName))
+    if (f.when.every(c => condHolds(c, args)) &&
+        !(activeOverride && f.when.length > 0 && f.when.every(c => activeOverride.bypass.includes(c.path))))
+      return { ok: false, reason: `forbidden:${f.name}` };
+  for (const c of action.preconditions)
+    if (!condHolds(c, args) && !activeOverride?.bypass.includes(c.path))
+      return { ok: false, reason: `precondition:${c.path}${c.op}${String(c.value)}` };
+  const next: Args = {};
+  for (const p of action.params)
+    next[p.name] = typeof args[p.name] === 'object' ? { ...(args[p.name] as object) } : args[p.name];
+  for (const e of action.effects) {
+    const [head, field] = e.path.split('.');
+    const target = next[head] as Record<string, SpecValue>;
+    if (!target || !field) return { ok: false, reason: `effect:${e.path}` };
+    const delta = e.valueRef && getPath(args, e.valueRef) !== undefined
+      ? getPath(args, e.valueRef)! : e.value;
+    target[field] = e.kind === 'set' ? delta
+      : (target[field] as number) + (e.kind === 'add' ? 1 : -1) * (delta as number);
+  }
+  for (const p of action.params) {
+    const ent = ir.entities.find(e => e.name === p.type);
+    if (!ent) continue;
+    const inst = next[p.name] as Record<string, SpecValue>;
+    for (const f of ent.fields) {
+      const v = inst[f.name];
+      if (f.type === 'number' && ((f.min !== undefined && (v as number) < f.min) ||
+          (f.max !== undefined && (v as number) > f.max)))
+        return { ok: false, reason: `bound:${p.name}.${f.name}` };
+      if (f.type === 'enum' && f.values && !f.values.includes(v as string))
+        return { ok: false, reason: `enum:${p.name}.${f.name}` };
+    }
+  }
+  return { ok: true, state: next };
+}
+
+/** Pre-code audit over the system IR (contradictions + abduction). */
+export function auditSystem(ir: SystemIR): SpecAudit {
+  const contradictions: AuditFinding[] = [], missing: AuditFinding[] = [];
+  const entityNames = new Set(ir.entities.map(e => e.name));
+  const dup = (names: string[], kind: string) => names.filter((n, i) => names.indexOf(n) !== i)
+    .forEach(n => contradictions.push({ kind: 'contradiction', rule: n, detail: `duplicate ${kind} name` }));
+  dup(ir.entities.map(e => e.name), 'entity'); dup(ir.actions.map(a => a.name), 'action');
+  for (const e of ir.entities) {
+    dup(e.fields.map(f => f.name), 'field');
+    for (const f of e.fields) {
+      if (f.min !== undefined && f.max !== undefined && f.min > f.max)
+        contradictions.push({ kind: 'contradiction', rule: e.name, detail: `${f.name} bounds ${f.min}..${f.max} empty` });
+      if (f.type === 'enum' && !f.values?.length)
+        contradictions.push({ kind: 'contradiction', rule: e.name, detail: `${f.name} enum with no values` });
+      if ((f.type === 'ref' || f.type === 'collection') && !entityNames.has(f.target ?? ''))
+        contradictions.push({ kind: 'unknown', rule: e.name, detail: `${f.name} targets unknown entity ${f.target}` });
+    }
+  }
+  for (const r of ir.relations) {
+    if (!entityNames.has(r.from) || !entityNames.has(r.to))
+      contradictions.push({ kind: 'unknown', rule: `${r.from}.${r.field}`,
+        detail: `relation ${r.kind} to unknown entity ${entityNames.has(r.from) ? r.to : r.from}` });
+  }
+  const checkPaths = (rule: string, action: SysAction | undefined, conds: SysCond[]) => {
+    const eq = new Map<string, SpecValue>(), ne = new Map<string, Set<SpecValue>>();
+    const lo = new Map<string, { v: number; incl: boolean }>(), hi = new Map<string, { v: number; incl: boolean }>();
+    for (const c of conds) {
+      const [head, field] = c.path.split('.');
+      const param = action?.params.find(p => p.name === head);
+      if (field) {
+        const ent = ir.entities.find(e => e.name === param?.type);
+        if (!param || !ent?.fields.some(f => f.name === field))
+          contradictions.push({ kind: 'unknown', rule, detail: `unknown path ${c.path}` });
+      } else if (!param)
+        contradictions.push({ kind: 'unknown', rule, detail: `unknown param ${c.path}` });
+      if (c.valueRef && !action?.params.some(p => p.name === c.valueRef!.split('.')[0]))
+        contradictions.push({ kind: 'unknown', rule, detail: `unknown value reference ${c.valueRef}` });
+      if (typeof c.value === 'number' && !c.valueRef) {
+        if (c.op === '>' || c.op === '>=') { const incl = c.op === '>=';
+          const cur = lo.get(c.path); if (!cur || c.value > cur.v) lo.set(c.path, { v: c.value, incl }); }
+        if (c.op === '<' || c.op === '<=') { const incl = c.op === '<=';
+          const cur = hi.get(c.path); if (!cur || c.value < cur.v) hi.set(c.path, { v: c.value, incl }); }
+        if (c.op === '==') { lo.set(c.path, { v: c.value, incl: true }); hi.set(c.path, { v: c.value, incl: true }); }
+      }
+      if (c.op === '!=') { if (eq.get(c.path) === c.value)
+          contradictions.push({ kind: 'contradiction', rule, detail: `${c.path} == and != ${String(c.value)}` });
+        if (!ne.has(c.path)) ne.set(c.path, new Set()); ne.get(c.path)!.add(c.value); }
+      if (c.op === '==') { if (ne.get(c.path)?.has(c.value) || (eq.has(c.path) && eq.get(c.path) !== c.value))
+          contradictions.push({ kind: 'contradiction', rule, detail: `${c.path} conflicting == ${String(c.value)}` });
+        eq.set(c.path, c.value); }
+    }
+    for (const [path, l] of lo) { const h = hi.get(path);
+      if (h && (l.v > h.v || (l.v === h.v && (!l.incl || !h.incl))))
+        contradictions.push({ kind: 'contradiction', rule, detail: `${path} interval empty` }); }
+  };
+  for (const a of ir.actions) {
+    checkPaths(a.name, a, a.preconditions);
+    if (!a.preconditions.length)
+      missing.push({ kind: 'missing', rule: a.name, detail: 'action has no precondition (unguarded Form IV)',
+        question: `Should ${a.name} really run in every state, or is a guard missing?` });
+    for (const p of a.params)
+      if (!entityNames.has(p.type) && !['number', 'string', 'boolean'].includes(p.type))
+        contradictions.push({ kind: 'unknown', rule: a.name, detail: `param ${p.name} has unknown type ${p.type}` });
+    for (const e of a.effects) {
+      const [head, field] = e.path.split('.');
+      const param = a.params.find(p => p.name === head);
+      const ent = ir.entities.find(x => x.name === param?.type);
+      if (!field || !ent?.fields.some(f => f.name === field))
+        contradictions.push({ kind: 'unknown', rule: a.name, detail: `effect on unknown path ${e.path}` });
+    }
+  }
+  for (const f of ir.forbidden) {
+    const a = ir.actions.find(x => x.name === f.action);
+    checkPaths(f.name, a, f.when);
+    if (!a) contradictions.push({ kind: 'unknown', rule: f.name, detail: `forbids unknown action ${f.action}` });
+    else if (f.when.every(c => a.preconditions.some(p => p.path === c.path && p.op === c.op && p.value === c.value)) &&
+        (f.when.length === 0 || !ir.overrides.some(o => o.action === f.action)))
+      contradictions.push({ kind: 'contradiction', rule: f.name,
+        detail: f.when.length === 0 ? `unconditional forbidden — ${f.action} can never run`
+          : `forbidden implied by ${f.action} preconditions — can never run, no override` });
+  }
+  for (const o of ir.overrides) {
+    const a = ir.actions.find(x => x.name === o.action);
+    checkPaths(o.name, a, o.when);
+    if (!a) contradictions.push({ kind: 'unknown', rule: o.name, detail: `override on unknown action ${o.action}` });
+  }
+  const reached = new Set(ir.actions.flatMap(a => a.effects.filter(e => e.kind === 'set')
+    .map(e => `${e.path.split('.')[1]}=${String(e.value)}`)));
+  for (const e of ir.entities) for (const f of e.fields)
+    if (f.type === 'enum') for (const v of f.values ?? [])
+      if (!reached.has(`${f.name}=${v}`))
+        missing.push({ kind: 'missing', rule: e.name, detail: `state ${e.name}.${f.name} = ${v} unreachable`,
+          question: `Is ${e.name}.${f.name} = ${v} an initial state, or is the action reaching it missing?` });
+  return { contradictions, missing,
+    questions: missing.map(x => x.question).filter((q): q is string => !!q), verified: false };
+}
+
+/** Args satisfying an action's conditions (defaults + solving, incl. refs). */
+export function satisfyingArgs(ir: SystemIR, action: SysAction, extra: SysCond[] = []): Args {
+  const args: Args = {};
+  for (const p of action.params) {
+    const ent = ir.entities.find(e => e.name === p.type);
+    if (ent) { const inst: Record<string, SpecValue | string[]> = {};
+      for (const f of ent.fields)
+        inst[f.name] = f.type === 'number' ? Math.min(f.max ?? 100, Math.max(f.min ?? 0, 50))
+          : f.type === 'boolean' ? false : f.type === 'enum' ? (f.values?.[0] ?? '')
+          : f.type === 'collection' ? [] : '';
+      args[p.name] = inst;
+    } else args[p.name] = p.type === 'number' ? 5 : p.type === 'boolean' ? false : '';
+  }
+  const setPath = (path: string, v: SpecValue) => {
+    const [head, field] = path.split('.');
+    if (field) (args[head] as Record<string, SpecValue>)[field] = v; else args[head] = v;
+  };
+  for (const c of [...action.preconditions, ...extra]) {
+    const w = c.valueRef ? (getPath(args, c.valueRef) ?? 5) : c.value;
+    if (c.op === '==') setPath(c.path, w);
+    else if (c.op === '!=') setPath(c.path, typeof w === 'number' ? w + 1 : 'other');
+    else if (c.op === '<') setPath(c.path, (w as number) - 1);
+    else if (c.op === '<=') setPath(c.path, w);
+    else if (c.op === '>') setPath(c.path, (w as number) + 1);
+    else if (c.op === '>=') setPath(c.path, Math.max(getPath(args, c.path) as number ?? 0, w as number));
+  }
+  return args;
+}
+
+// ---- Target generators (plug-and-play: IR in, files out) ----
+const lit = (v: SpecValue) => JSON.stringify(v);
+const tsType = (f: SysField) => f.type === 'enum' ? (f.values ?? []).map(lit).join(' | ')
+  : f.type === 'ref' ? 'string' : f.type === 'collection' ? 'string[]' : f.type;
+const condTs = (c: SysCond) =>
+  `${c.path} ${c.op === '==' ? '===' : c.op === '!=' ? '!==' : c.op} ${c.valueRef ?? lit(c.value)}`;
+
+export const typescriptTarget: TargetGenerator = { name: 'typescript', generate(ir) {
+  const files: EmittedFile[] = ir.entities.map(e => ({
+    path: `domain/${e.name}.ts`,
+    content: `// Generated by Mīzān Coding from Awzan IR. verified: false until tests pass; you verify.\n` +
+      `export interface ${e.name} {\n${e.fields.map(f => `  ${f.name}: ${tsType(f)};`).join('\n')}\n}\n` }));
+  files.push({ path: 'domain/index.ts', content:
+    ir.entities.map(e => `export type { ${e.name} } from './${e.name}.js';`).join('\n') +
+    `\nexport type Result<T> = { ok: true; state: T } | { ok: false; reason: string };\n` });
+  files.push({ path: 'policies/rules.ts', content:
+    `// Forbidden/override policy metadata + derived invariants (Awzan IR).\n` +
+    `export const FORBIDDEN = ${JSON.stringify(ir.forbidden.map(f => ({ name: f.name, action: f.action })), null, 2)} as const;\n` +
+    `export const OVERRIDES = ${JSON.stringify(ir.overrides.map(o => ({ name: o.name, precedence: o.precedence, action: o.action, bypass: o.bypass })), null, 2)} as const;\n` +
+    `export const INVARIANTS = ${JSON.stringify(ir.invariants, null, 2)} as const;\n` });
+  for (const a of ir.actions) {
+    const entityParams = a.params.filter(p => ir.entities.some(e => e.name === p.type));
+    const sig = a.params.map(p => `${p.name}: ${p.type}`).join(', ');
+    const outType = `{ ${entityParams.map(p => `${p.name}: ${p.type}`).join('; ')} }`;
+    const imports = [...new Set(entityParams.map(p => p.type))]
+      .map(t => `import type { ${t} } from '../domain/${t}.js';`).join('\n');
+    const hasOverride = ir.overrides.some(o => o.action === a.name);
+    const overrideDecl = hasOverride
+      ? `  const override = OVERRIDE_CHECKS.filter((o) => o.action === ${lit(a.name)} && o.when(${a.params.map(p => p.name).join(', ')}))` +
+        `.sort((x, y) => y.precedence - x.precedence)[0];\n` : '';
+    const overrideDefs = hasOverride
+      ? `const OVERRIDE_CHECKS: { precedence: number; action: string; bypass: string[]; ` +
+        `when: (${sig}) => boolean }[] = [\n` +
+        ir.overrides.filter(o => o.action === a.name).map(o =>
+          `  { precedence: ${o.precedence}, action: ${lit(o.action)}, bypass: ${JSON.stringify(o.bypass)}, when: (${a.params.map(p => p.name).join(', ')}) => ${o.when.map(condTs).join(' && ') || 'true'} },`).join('\n') +
+        `\n];\n` : '';
+    const forb = ir.forbidden.filter(f => f.action === a.name).map(f =>
+      `  if (${f.when.length ? f.when.map(condTs).join(' && ') : 'true'})` +
+      (hasOverride
+        ? ` { if (!(override && ${f.when.length} > 0 && ${JSON.stringify(f.when.map(c => c.path))}.every((f) => override.bypass.includes(f)))) return { ok: false, reason: ${lit('forbidden:' + f.name)} }; }`
+        : ` return { ok: false, reason: ${lit('forbidden:' + f.name)} };`)).join('\n');
+    const pre = a.preconditions.map(c =>
+      `  if (!(${condTs(c)})${hasOverride ? ` && !override?.bypass.includes(${lit(c.path)})` : ''}) ` +
+      `return { ok: false, reason: ${lit(`precondition:${c.path}${c.op}${String(c.value)}`)} };`).join('\n');
+    const copies = entityParams.map(p => `  const ${p.name}Next: ${p.type} = { ...${p.name} };`).join('\n');
+    const eff = a.effects.map(e => {
+      const [head, field] = e.path.split('.');
+      const rhs = e.valueRef ?? lit(e.value);
+      return e.kind === 'set' ? `  ${head}Next.${field} = ${rhs};`
+        : `  ${head}Next.${field} ${e.kind === 'add' ? '+=' : '-='} ${rhs};`;
+    }).join('\n');
+    const bounds = entityParams.flatMap(p => {
+      const ent = ir.entities.find(e => e.name === p.type)!;
+      return ent.fields.flatMap(f => [
+        ...(f.type === 'number' && f.min !== undefined ? [`  if (${p.name}Next.${f.name} < ${f.min}) return { ok: false, reason: ${lit(`bound:${p.name}.${f.name}`)} };`] : []),
+        ...(f.type === 'number' && f.max !== undefined ? [`  if (${p.name}Next.${f.name} > ${f.max}) return { ok: false, reason: ${lit(`bound:${p.name}.${f.name}`)} };`] : []),
+        ...(f.type === 'enum' ? [`  if (!${JSON.stringify(f.values ?? [])}.includes(${p.name}Next.${f.name})) return { ok: false, reason: ${lit(`enum:${p.name}.${f.name}`)} };`] : []),
+      ]);
+    }).join('\n');
+    const op = AWZAN[a.form];
+    files.push({ path: `actions/${a.name}.ts`, content:
+      `// Generated by Mīzān Coding. Form ${a.form} ${op.pattern} root ${a.root} — ${op.role}.\n` +
+      `${imports}\nimport type { Result } from '../domain/index.js';\n${overrideDefs}` +
+      `export function ${a.name}(${sig}): Result<${outType}> {\n` +
+      [overrideDecl.trimEnd(), forb, pre, copies, eff, bounds,
+       `  return { ok: true, state: { ${entityParams.map(p => `${p.name}: ${p.name}Next`).join(', ')} } };`]
+        .filter(Boolean).join('\n') + `\n}\n` });
+  }
+  files.push({ path: 'actions/index.ts', content:
+    ir.actions.map(a => `export { ${a.name} } from './${a.name}.js';`).join('\n') + '\n' });
+  return files;
+} };
+
+export const sqlTarget: TargetGenerator = { name: 'sql', generate(ir) {
+  const q = (s: string) => `"${s.replace(/"/g, '""')}"`;
+  const tables: string[] = [];
+  for (const e of ir.entities) {
+    const cols = [`  ${q('id')} TEXT PRIMARY KEY`];
+    for (const f of e.fields) {
+      if (f.type === 'collection') continue;
+      let col = `  ${q(f.name)} ${f.type === 'number' ? 'REAL' : f.type === 'boolean' ? 'INTEGER' : 'TEXT'}`;
+      if (f.type === 'ref' && f.target) col += ` REFERENCES ${q(f.target)}(${q('id')})`;
+      const checks: string[] = [];
+      if (f.type === 'number' && f.min !== undefined) checks.push(`${q(f.name)} >= ${f.min}`);
+      if (f.type === 'number' && f.max !== undefined) checks.push(`${q(f.name)} <= ${f.max}`);
+      if (f.type === 'enum') checks.push(`${q(f.name)} IN (${(f.values ?? []).map(v => `'${v.replace(/'/g, "''")}'`).join(', ')})`);
+      if (f.type === 'boolean') checks.push(`${q(f.name)} IN (0, 1)`);
+      if (checks.length) col += ` CHECK (${checks.join(' AND ')})`;
+      cols.push(col);
+    }
+    tables.push(`CREATE TABLE ${q(e.name)} (\n${cols.join(',\n')}\n);`);
+    for (const f of e.fields.filter(f => f.type === 'collection' && f.target))
+      tables.push(`CREATE TABLE ${q(`${e.name}_${f.name}`)} (\n  ${q('owner_id')} TEXT REFERENCES ${q(e.name)}(${q('id')}),\n  ${q('item_id')} TEXT REFERENCES ${q(f.target!)}(${q('id')}),\n  PRIMARY KEY (${q('owner_id')}, ${q('item_id')})\n);`);
+  }
+  return [{ path: 'targets/db/schema.sql',
+    content: `-- Generated by Mīzān Coding from Awzan IR (${ir.entities.map(e => e.name).join(', ')}). verified: false; you verify.\n` +
+      tables.join('\n\n') + '\n' }];
+} };
+
+export const restTarget: TargetGenerator = { name: 'rest', generate(ir) {
+  const routes = ir.actions.map(a => {
+    const args = a.params.map(p => `body[${lit(p.name)}] as ${p.type}`).join(', ');
+    const checks = a.params.map(p =>
+      `      if (!(${lit(p.name)} in body)) return { status: 400, body: { ok: false, reason: ${lit('missing:' + p.name)} } };`).join('\n');
+    return `  { method: 'POST', path: ${lit('/actions/' + a.name)},\n` +
+      `    handler: (body: Record<string, unknown>) => {\n${checks}\n` +
+      `      const r = ${a.name}(${args});\n` +
+      `      return r.ok ? { status: 200, body: r } : { status: 422, body: r };\n    } },`;
+  }).join('\n');
+  const typeImports = [...new Set(ir.actions.flatMap(a => a.params.map(p => p.type))
+    .filter(t => ir.entities.some(e => e.name === t)))]
+    .map(t => `import type { ${t} } from '../../domain/${t}.js';`).join('\n');
+  return [{ path: 'targets/api/routes.ts', content:
+    `// Generated by Mīzān Coding: framework-free REST routes over domain actions.\n` +
+    `import { ${ir.actions.map(a => a.name).join(', ')} } from '../../actions/index.js';\n${typeImports}\n` +
+    `export interface Route { method: string; path: string;\n` +
+    `  handler: (body: Record<string, unknown>) => { status: number; body: unknown } }\n` +
+    `export const routes: Route[] = [\n${routes}\n];\n` }];
+} };
+
+function unitTests(ir: SystemIR): string {
+  const cases: string[] = [];
+  const push = (name: string, action: SysAction, args: Args) => {
+    const expected = evaluateSystem(ir, action.name, structuredClone(args));
+    const call = `${action.name}(${action.params.map(p => JSON.stringify(args[p.name])).join(', ')})`;
+    cases.push(`test(${lit(name)}, () => {\n  const r = ${call};\n  assert.equal(r.ok, ${expected.ok});\n` +
+      (expected.ok ? `  if (r.ok) assert.deepEqual(r.state, ${JSON.stringify(
+          Object.fromEntries(Object.entries(expected.state).filter(([k]) =>
+            action.params.some(p => p.name === k && ir.entities.some(e => e.name === p.type)))))});\n`
+                   : `  if (!r.ok) assert.equal(r.reason, ${lit(expected.reason)});\n`) + `});`);
+    return expected;
+  };
+  for (const a of ir.actions) {
+    const base = satisfyingArgs(ir, a);
+    const pos = push(`${a.name}: positive path`, a, base);
+    for (const inv of ir.invariants.filter(i => i.action === a.name)) {
+      const params = a.params.filter(p => ir.entities.some(e => e.name === p.type));
+      const sum = (src: Args) => params.reduce((s, p) =>
+        s + ((src[p.name] as Record<string, SpecValue>)[inv.field] as number ?? 0), 0);
+      if (pos.ok) cases.push(`test(${lit(`${a.name}: conservation of ${inv.field}`)}, () => {\n` +
+        `  const r = ${a.name}(${a.params.map(p => JSON.stringify(base[p.name])).join(', ')});\n` +
+        `  assert.equal(r.ok, true);\n  if (r.ok) assert.equal(` +
+        `${params.map(p => `r.state.${p.name}.${inv.field}`).join(' + ')}, ${sum(base)});\n});`);
+    }
+    for (const c of a.preconditions.filter(c => typeof c.value === 'number' && !c.valueRef))
+      for (const v of [(c.value as number) - 1, c.value as number, (c.value as number) + 1]) {
+        const args = structuredClone(base);
+        const [head, field] = c.path.split('.');
+        if (field) (args[head] as Record<string, SpecValue>)[field] = v; else args[head] = v;
+        push(`${a.name}: boundary ${c.path}=${v}`, a, args);
+      }
+    for (const p of a.params) {
+      const ent = ir.entities.find(e => e.name === p.type);
+      for (const f of ent?.fields.filter(f => f.type === 'number') ?? [])
+        for (const bound of [f.min, f.max]) if (bound !== undefined)
+          for (const v of [bound - 1, bound, bound + 1]) {
+            const args = structuredClone(base);
+            (args[p.name] as Record<string, SpecValue>)[f.name] = v;
+            push(`${a.name}: bound ${p.name}.${f.name}=${v}`, a, args);
+          }
+    }
+  }
+  for (const f of ir.forbidden) {
+    const a = ir.actions.find(x => x.name === f.action);
+    if (a) push(`forbidden ${f.name}: ${f.action} rejected`, a, satisfyingArgs(ir, a, f.when));
+  }
+  for (const o of ir.overrides) {
+    const a = ir.actions.find(x => x.name === o.action);
+    if (a) push(`override ${o.name}: ${o.action}`, a, satisfyingArgs(ir, a, o.when));
+  }
+  return `// Generated by Mīzān Coding. Expected values from IR semantics; execution is the oracle.\n` +
+    `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\n` +
+    `import { ${ir.actions.map(a => a.name).join(', ')} } from '../actions/index.js';\n\n` +
+    cases.join('\n\n') + '\n';
+}
+
+/** Multi-step workflows synthesized via planToGoal over enum-state atoms,
+ *  then simulated against IR semantics; only executable chains emitted. */
+export function synthesizeWorkflows(ir: SystemIR): { actions: string[]; goal: string }[] {
+  const atoms = [];
+  for (const a of ir.actions) {
+    const pre = a.preconditions.filter(c => c.op === '==' && typeof c.value === 'string');
+    const post = a.effects.filter(e => e.kind === 'set' && typeof e.value === 'string');
+    for (const p of post) {
+      const key = (path: string, v: SpecValue) => {
+        const param = a.params.find(x => x.name === path.split('.')[0]);
+        return `${param?.type ?? path.split('.')[0]}.${path.split('.')[1]}=${String(v)}`;
+      };
+      if (pre.length) for (const c of pre)
+        atoms.push(mkAtom('causes', [key(c.path, c.value), key(p.path, p.value)], 'FORM_IV_CAUSATIVE', a.name));
+      else atoms.push(mkAtom('causes', [`start:${a.name}`, key(p.path, p.value)], 'FORM_IV_CAUSATIVE', a.name));
+    }
+  }
+  const goals = [...new Set(atoms.map(a => a.args[1]))];
+  const out: { actions: string[]; goal: string }[] = [];
+  for (const goal of goals) {
+    const plan = planToGoal(atoms, `resultant(${goal})`);
+    if (!plan.reached || !plan.path.length) continue;
+    // Chain by state-edge BFS (planToGoal proves reachability; edges give
+    // the executable order, e.g. pay: pending->paid then ship: paid->shipped).
+    const edges = atoms.map(a => ({ from: a.args[0], to: a.args[1], action: a.root }));
+    const starts = [...new Set(edges.map(e => e.from).filter(f => !edges.some(e => e.to === f)))];
+    let chain: string[] = [];
+    const queue: { state: string; path: string[] }[] =
+      starts.map(state => ({ state, path: [] }));
+    const seen = new Set<string>();
+    while (queue.length) {
+      const cur = queue.shift()!;
+      if (cur.state === goal && cur.path.length) { chain = cur.path; break; }
+      const key = `${cur.state}|${cur.path.join(',')}`;
+      if (seen.has(key) || cur.path.length >= 6) continue;
+      seen.add(key);
+      for (const e of edges.filter(e => e.from === cur.state))
+        queue.push({ state: e.to, path: [...cur.path, e.action] });
+    }
+    if (!chain.length) chain = plan.path.map(t => t.root)
+      .filter(n => ir.actions.some(a => a.name === n));
+    if (chain.length && !out.some(w => w.goal === goal)) out.push({ actions: chain, goal });
+  }
+  return out;
+}
+
+function workflowTests(ir: SystemIR): string {
+  const cases: string[] = [];
+  for (const w of synthesizeWorkflows(ir)) {
+    // Simulate: thread entity-param outputs into later actions by type.
+    let pool = new Map<string, Record<string, SpecValue>>();
+    const lines: string[] = []; let ok = true;
+    w.actions.forEach((name, i) => {
+      const a = ir.actions.find(x => x.name === name)!;
+      const args = satisfyingArgs(ir, a);
+      for (const p of a.params) if (pool.has(p.type)) args[p.name] = structuredClone(pool.get(p.type)!);
+      const r = evaluateSystem(ir, name, structuredClone(args));
+      if (!r.ok) { ok = false; return; }
+      lines.push(`  const r${i} = ${name}(${a.params.map(p => JSON.stringify(args[p.name])).join(', ')});`);
+      lines.push(`  assert.equal(r${i}.ok, true);`);
+      for (const p of a.params) if (ir.entities.some(e => e.name === p.type))
+        pool.set(p.type, (r.state[p.name] as Record<string, SpecValue>));
+    });
+    if (ok && lines.length)
+      cases.push(`test(${lit(`workflow -> ${w.goal} via ${w.actions.join(' then ')}`)}, () => {\n${lines.join('\n')}\n});`);
+  }
+  if (!cases.length)
+    cases.push(`test('workflow: no executable multi-step chain in this spec (abduced, not faked)', () => {\n  assert.ok(true);\n});`);
+  return `// Generated by Mīzān Coding: planToGoal-synthesized workflows, simulated before emission.\n` +
+    `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\n` +
+    `import { ${ir.actions.map(a => a.name).join(', ')} } from '../actions/index.js';\n\n` +
+    cases.join('\n\n') + '\n';
+}
+
+export const testsTarget: TargetGenerator = { name: 'tests', generate: ir => [
+  { path: 'tests/unit.test.ts', content: unitTests(ir) },
+  { path: 'tests/workflows.test.ts', content: workflowTests(ir) },
+] };
+
+
+// ---- Bidirectional plugins: OpenAPI 3.1 / Prisma / SQL / TS interfaces ----
+// Emit reads strictly from IR; ingest parses the external format back into
+// (partial) IR — entities/relations/action signatures round-trip, while
+// preconditions/effects (not expressible in those formats) stay in the IR
+// and are named as the lossy boundary, never invented on ingest.
+const jsonSchemaOf = (f: SysField): Record<string, unknown> =>
+  f.type === 'enum' ? { type: 'string', enum: f.values ?? [] }
+  : f.type === 'number' ? { type: 'number', ...(f.min !== undefined ? { minimum: f.min } : {}),
+      ...(f.max !== undefined ? { maximum: f.max } : {}) }
+  : f.type === 'boolean' ? { type: 'boolean' }
+  : f.type === 'collection' ? { type: 'array', items: { type: 'string' } }
+  : { type: 'string' };
+
+export const openApiTarget: TargetGenerator = { name: 'openapi', generate(ir) {
+  const schemas: Record<string, unknown> = {};
+  for (const e of ir.entities) schemas[e.name] = { type: 'object',
+    properties: Object.fromEntries(e.fields.map(f => [f.name, jsonSchemaOf(f)])),
+    required: e.fields.map(f => f.name), additionalProperties: false };
+  const paths: Record<string, unknown> = {};
+  for (const a of ir.actions) paths[`/actions/${a.name}`] = { post: {
+    operationId: a.name,
+    summary: `Form ${a.form} ${AWZAN[a.form].pattern} root ${a.root}`,
+    requestBody: { required: true, content: { 'application/json': { schema: {
+      type: 'object', additionalProperties: false,
+      properties: Object.fromEntries(a.params.map(p => [p.name,
+        ir.entities.some(e => e.name === p.type)
+          ? { $ref: `#/components/schemas/${p.type}` }
+          : { type: p.type === 'number' ? 'number' : p.type === 'boolean' ? 'boolean' : 'string' }])),
+      required: a.params.map(p => p.name) } } } },
+    responses: { '200': { description: 'transition applied' },
+      '400': { description: 'missing parameter' },
+      '422': { description: 'forbidden / precondition / bound rejection' } } } };
+  return [{ path: 'targets/api/openapi.json', content: JSON.stringify({
+    openapi: '3.1.0',
+    info: { title: 'Mīzān generated system', version: '0.1.0',
+      description: 'Generated from Awzan IR. verified: false until tests pass; you verify.' },
+    paths, components: { schemas } }, null, 2) + '\n' }];
+} };
+
+/** Ingest OpenAPI 3.1 JSON -> partial IR (entities + action signatures). */
+export function ingestOpenApi(json: string): SystemIR {
+  const doc = JSON.parse(json) as { components?: { schemas?: Record<string, {
+      properties?: Record<string, { type?: string; enum?: string[]; minimum?: number; maximum?: number }> }> };
+    paths?: Record<string, { post?: { operationId?: string; requestBody?: { content?: {
+      'application/json'?: { schema?: { properties?: Record<string, { $ref?: string; type?: string }> } } } } } }> };
+  const entities: SysEntity[] = Object.entries(doc.components?.schemas ?? {}).map(([name, sch]) => ({
+    name, fields: Object.entries(sch.properties ?? {}).map(([fname, f]): SysField =>
+      f.enum ? { name: fname, type: 'enum', values: f.enum }
+      : f.type === 'number' ? { name: fname, type: 'number', min: f.minimum, max: f.maximum }
+      : f.type === 'boolean' ? { name: fname, type: 'boolean' }
+      : f.type === 'array' ? { name: fname, type: 'collection' }
+      : { name: fname, type: 'string' }) }));
+  const actions: SysAction[] = [];
+  for (const [path, ops] of Object.entries(doc.paths ?? {})) {
+    const post = ops.post; if (!post) continue;
+    const props = post.requestBody?.content?.['application/json']?.schema?.properties ?? {};
+    actions.push({ name: post.operationId ?? path.split('/').pop()!, form: 'IV', root: '—',
+      params: Object.entries(props).map(([name, p]) => ({ name,
+        type: p.$ref ? p.$ref.split('/').pop()! : p.type === 'number' ? 'number'
+          : p.type === 'boolean' ? 'boolean' : 'string' })),
+      preconditions: [], effects: [] });
+  }
+  return { entities, relations: [], actions, forbidden: [], overrides: [],
+    invariants: [], verified: false };
+}
+
+export const prismaTarget: TargetGenerator = { name: 'prisma', generate(ir) {
+  const blocks: string[] = [
+    '// Generated by Mīzān Coding from Awzan IR. verified: false; you verify.',
+    'generator client {', '  provider = "prisma-client-js"', '}', '',
+    'datasource db {', '  provider = "sqlite"', '  url = env("DATABASE_URL")', '}', ''];
+  for (const e of ir.entities) for (const f of e.fields)
+    if (f.type === 'enum') blocks.push(`enum ${e.name}_${f.name} {`,
+      ...(f.values ?? []).map(v => `  ${v}`), '}', '');
+  for (const e of ir.entities) {
+    blocks.push(`model ${e.name} {`, '  id String @id @default(cuid())');
+    for (const f of e.fields) {
+      if (f.type === 'collection' && f.target) blocks.push(`  ${f.name} ${f.target}[]`);
+      else if (f.type === 'ref' && f.target) {
+        blocks.push(`  ${f.name}Id String?`);
+        blocks.push(`  ${f.name} ${f.target}? @relation(fields: [${f.name}Id], references: [id])`);
+      } else blocks.push(`  ${f.name} ${f.type === 'number' ? 'Float'
+        : f.type === 'boolean' ? 'Boolean' : f.type === 'enum' ? `${e.name}_${f.name}` : 'String'}`);
+    }
+    // Back-relations so Prisma accepts the schema.
+    for (const other of ir.entities) for (const f of other.fields)
+      if ((f.type === 'ref' || f.type === 'collection') && f.target === e.name && other.name !== e.name)
+        blocks.push(`  ${other.name}_${f.name}_back ${other.name}[]`);
+    blocks.push('}', '');
+  }
+  return [{ path: 'targets/db/schema.prisma', content: blocks.join('\n') }];
+} };
+
+/** Ingest Prisma schema -> partial IR (models, enums, relations). */
+export function ingestPrisma(text: string): SystemIR {
+  const enums = new Map<string, string[]>();
+  for (const m of text.matchAll(/enum\s+([\p{L}\p{N}_]+)\s*\{([^}]*)\}/gu))
+    enums.set(m[1], m[2].split(/\s+/).filter(Boolean));
+  const entities: SysEntity[] = [], relations: SysRelation[] = [];
+  const modelNames = [...text.matchAll(/model\s+([\p{L}\p{N}_]+)\s*\{/gu)].map(m => m[1]);
+  for (const m of text.matchAll(/model\s+([\p{L}\p{N}_]+)\s*\{([^}]*)\}/gu)) {
+    const fields: SysField[] = [];
+    for (const line of m[2].split('\n')) {
+      const f = line.trim().match(/^([\p{L}\p{N}_]+)\s+([\p{L}\p{N}_]+)(\[\]|\?)?/u);
+      if (!f || f[1] === 'id' || line.trim().startsWith('@@')) continue;
+      const [, fname, ftype, suffix] = f;
+      if (enums.has(ftype)) fields.push({ name: fname, type: 'enum', values: enums.get(ftype) });
+      else if (modelNames.includes(ftype)) {
+        const kind = suffix === '[]' ? 'collection' : 'ref';
+        fields.push({ name: fname, type: kind, target: ftype });
+        relations.push({ from: m[1], field: fname,
+          kind: kind === 'collection' ? 'contains' : 'references', to: ftype });
+      } else if (['Float', 'Int', 'Decimal'].includes(ftype)) fields.push({ name: fname, type: 'number' });
+      else if (ftype === 'Boolean') fields.push({ name: fname, type: 'boolean' });
+      else if (ftype === 'String' && !fname.endsWith('Id')) fields.push({ name: fname, type: 'string' });
+    }
+    entities.push({ name: m[1], fields });
+  }
+  return { entities, relations, actions: [], forbidden: [], overrides: [],
+    invariants: [], verified: false };
+}
+
+/** Ingest SQL DDL (our emitted shape + plain CREATE TABLE) -> partial IR. */
+export function ingestSql(text: string): SystemIR {
+  const entities: SysEntity[] = [], relations: SysRelation[] = [];
+  for (const m of text.matchAll(/CREATE TABLE\s+"?([\p{L}\p{N}_]+)"?\s*\(([\s\S]*?)\);/gu)) {
+    const fields: SysField[] = [];
+    for (const part of m[2].split(/,\n/)) {
+      const f = part.trim().match(/^"?([\p{L}\p{N}_]+)"?\s+(TEXT|REAL|INTEGER|NUMERIC|BOOLEAN)/iu);
+      if (!f || f[1] === 'id') continue;
+      const ref = part.match(/REFERENCES\s+"?([\p{L}\p{N}_]+)"?/iu);
+      const enumVals = part.match(/IN\s*\(([^)]*)\)/i)?.[1]
+        .split(',').map(v => v.trim().replace(/^'|'$/g, '')).filter(v => v && !/^\d+$/.test(v));
+      const lo = part.match(/>=\s*(-?[\d.]+)/), hi = part.match(/<=\s*(-?[\d.]+)/);
+      if (ref) { fields.push({ name: f[1], type: 'ref', target: ref[1] });
+        relations.push({ from: m[1], field: f[1], kind: 'references', to: ref[1] }); }
+      else if (enumVals?.length) fields.push({ name: f[1], type: 'enum', values: enumVals });
+      else if (/REAL|NUMERIC/i.test(f[2])) fields.push({ name: f[1], type: 'number',
+        min: lo ? Number(lo[1]) : undefined, max: hi ? Number(hi[1]) : undefined });
+      else if (/INTEGER|BOOLEAN/i.test(f[2])) fields.push({ name: f[1], type: 'boolean' });
+      else fields.push({ name: f[1], type: 'string' });
+    }
+    entities.push({ name: m[1], fields });
+  }
+  return { entities, relations, actions: [], forbidden: [], overrides: [],
+    invariants: [], verified: false };
+}
+
+/** Ingest TypeScript interfaces -> partial IR (domain/*.ts round-trips). */
+export function ingestTypeScriptInterfaces(text: string): SystemIR {
+  const entities: SysEntity[] = [];
+  for (const m of text.matchAll(/interface\s+([\p{L}\p{N}_]+)\s*\{([^}]*)\}/gu)) {
+    const fields: SysField[] = [];
+    for (const line of m[2].split('\n')) {
+      const f = line.trim().match(/^([\p{L}\p{N}_]+)\??:\s*(.+?);?$/u);
+      if (!f) continue;
+      const t = f[2].replace(/;$/, '').trim();
+      const union = t.split('|').map(v => v.trim().replace(/^['"]|['"]$/g, ''));
+      if (union.length > 1) fields.push({ name: f[1], type: 'enum', values: union });
+      else if (t === 'number') fields.push({ name: f[1], type: 'number' });
+      else if (t === 'boolean') fields.push({ name: f[1], type: 'boolean' });
+      else if (t === 'string[]') fields.push({ name: f[1], type: 'collection' });
+      else fields.push({ name: f[1], type: 'string' });
+    }
+    if (fields.length) entities.push({ name: m[1], fields });
+  }
+  return { entities, relations: [], actions: [], forbidden: [], overrides: [],
+    invariants: [], verified: false };
+}
+
+/** Adapt into an existing tree non-destructively: existing files are never
+ *  overwritten; a generated file that differs lands beside it as
+ *  `<path>.mizan-new` and is reported as a conflict for Mohamed to merge.
+ *  Greenfield is just emitProjectTree (no existing files). */
+export function adaptProjectTree(existing: EmittedFile[] | Record<string, string>,
+    ir: SystemIR, targets: TargetGenerator[] = TARGETS):
+  { files: EmittedFile[]; added: string[]; kept: string[]; conflicts: string[] } {
+  const have = new Map<string, string>(Array.isArray(existing)
+    ? existing.map(f => [f.path, f.content]) : Object.entries(existing));
+  const files: EmittedFile[] = [...have].map(([path, content]) => ({ path, content }));
+  const added: string[] = [], kept: string[] = [], conflicts: string[] = [];
+  for (const gen of emitProjectTree(ir, targets)) {
+    const cur = have.get(gen.path);
+    if (cur === undefined) { files.push(gen); added.push(gen.path); }
+    else if (cur === gen.content) kept.push(gen.path);
+    else { files.push({ path: `${gen.path}.mizan-new`, content: gen.content });
+      conflicts.push(gen.path); }
+  }
+  return { files: files.sort((a, b) => a.path.localeCompare(b.path)), added, kept, conflicts };
+}
+
+export const TARGETS: TargetGenerator[] = [typescriptTarget, sqlTarget, prismaTarget, restTarget, openApiTarget, testsTarget];
+
+/** Folder-structure mechanism: complete runnable project tree. */
+export function emitProjectTree(ir: SystemIR, targets: TargetGenerator[] = TARGETS): EmittedFile[] {
+  const files = targets.flatMap(t => t.generate(ir));
+  files.push({ path: 'ir/spec.ir.json', content: JSON.stringify(ir, null, 2) + '\n' });
+  files.push({ path: 'package.json', content: JSON.stringify({
+    name: 'mizan-generated-system', private: true, type: 'module',
+    scripts: { build: 'tsc', test: 'tsc && node --test dist/tests/' },
+    devDependencies: { typescript: '^5', '@types/node': '^22' } }, null, 2) + '\n' });
+  files.push({ path: 'tsconfig.json', content: JSON.stringify({
+    compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext',
+      strict: true, outDir: 'dist', rootDir: '.', types: ['node'] },
+    include: ['domain', 'actions', 'policies', 'targets', 'tests'] }, null, 2) + '\n' });
+  return files.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+export interface CompiledSystem { ir: SystemIR | null; audit: SpecAudit;
+  files: EmittedFile[]; prose: string; verified: false; error?: string }
+/** Full pipeline; never throws (malformed spec -> clean audit packet). */
+export function compileSystem(text: string): CompiledSystem {
+  let ir: SystemIR;
+  try { ir = parseSystem(text); } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    return { ir: null, error, files: [], verified: false,
+      audit: { contradictions: [{ kind: 'unknown', rule: 'spec', detail: error }],
+        missing: [], questions: [], verified: false },
+      prose: `I couldn't parse that system spec — ${error}. Fix that line and I'll compile it; the audit detail is in the card.` };
+  }
+  const audit = auditSystem(ir);
+  const files = emitProjectTree(ir);
+  const prose = audit.contradictions.length
+    ? `I found ${audit.contradictions.length} contradiction(s) in your system spec before generating — ` +
+      `${audit.contradictions.map(c => c.detail).join('; ')}. The draft project tree is in the card; fix the spec and I'll recompile.`
+    : `Compiled your ${ir.entities.map(e => e.name).join(' + ')} system into a ${files.length}-file project ` +
+      `(TypeScript, SQL, REST routes, unit + workflow tests)` +
+      `${ir.invariants.length ? `; derived invariant: ${ir.invariants[0].detail}` : ''}.` +
+      (audit.questions.length ? ` One thing to check: ${audit.questions[0]}` : '') +
+      ` The browsable tree is in the card — unverified until its tests pass, and yours to verify.`;
+  return { ir, audit, files, prose, verified: false };
+}
