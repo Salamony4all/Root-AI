@@ -76,6 +76,93 @@ Forbidden neverGo: never go when status == a`);
     assert.equal(evaluateTransition(ir, { ...funded, balance: 0 }, 'release').ok, false);
   });
 
+  await t.test('adversarial: unconditional forbidden cannot be bypassed by override', () => {
+    const spec = `
+Entity Vault: status:enum[sealed,open], admin:boolean
+Action open (Form IV, root ف-ت-ح): when status == sealed then status = open
+Forbidden neverOpen: never open
+Override adminOpen precedence 10: open when admin == true bypass status`;
+    const ir = parseSpec(spec);
+    const r = evaluateTransition(ir, { status: 'sealed', admin: true }, 'open');
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.equal(r.reason, 'forbidden:neverOpen');
+    assert.ok(auditSpec(ir).contradictions.some(c => /unconditional/.test(c.detail)));
+    const compiled = compileSpec(spec, 'spec');
+    assert.match(compiled.code, /0 > 0/); // generated guard requires when.length > 0
+    assert.match(compiled.tests, /forbidden neverOpen/);
+  });
+
+  await t.test('adversarial: pure Arabic identifiers end-to-end', () => {
+    const spec = `
+كيان صيدلية: الحالة:enum[مفتوحة,مغلقة], المخزون:number[0..100], المدير:boolean
+فعل صرف (صيغة IV, جذر ص-ر-ف): عندما الحالة == مفتوحة و المخزون >= 1 ثم المخزون -= 1
+ممنوع منع_الصرف: أبدا صرف عندما المدير == false
+أولوية تجاوز_المدير أسبقية 5: صرف عندما المدير == true تجاوز المخزون`;
+    assert.ok(looksLikeSpec(spec));
+    const ir = parseSpec(spec);
+    assert.equal(ir.entity.name, 'صيدلية');
+    assert.equal(evaluateTransition(ir, { 'الحالة': 'مفتوحة', 'المخزون': 3, 'المدير': true }, 'صرف').ok, true);
+    assert.equal(evaluateTransition(ir, { 'الحالة': 'مفتوحة', 'المخزون': 3, 'المدير': false }, 'صرف').ok, false);
+    const compiled = compileSpec(spec, 'spec');
+    assert.equal(compiled.audit.contradictions.length, 0, JSON.stringify(compiled.audit.contradictions));
+    assert.match(compiled.code, /export function صرف/);
+    assert.match(compiled.code, /المخزون: number/);
+    // Generated Arabic-identifier TS must actually compile + pass its tests.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mizan-arabic-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'spec.ts'), compiled.code);
+      fs.writeFileSync(path.join(dir, 'spec.test.ts'), compiled.tests);
+      const tsc = path.join(process.cwd(), 'node_modules', 'typescript', 'bin', 'tsc');
+      execFileSync(process.execPath, [tsc, '--strict', '--target', 'es2022',
+        '--module', 'nodenext', '--moduleResolution', 'nodenext', '--types', 'node',
+        '--typeRoots', path.join(process.cwd(), 'node_modules', '@types'), '--outDir', 'out',
+        'spec.ts', 'spec.test.ts'], { cwd: dir, stdio: 'pipe' });
+      const out = execFileSync(process.execPath, ['--test', '--test-reporter=tap', 'out/spec.test.js'],
+        { cwd: dir, encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined } });
+      assert.equal(Number(out.match(/# fail (\d+)/)?.[1] ?? -1), 0, out);
+      assert.ok(Number(out.match(/# pass (\d+)/)?.[1] ?? 0) >= 5, out);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  await t.test('adversarial: interval and ==/!= contradictions flagged in audit', () => {
+    const interval = auditSpec(parseSpec(`
+Entity Room: temp:number[-50..100], status:enum[open,closed]
+Action heat (Form IV, root س-خ-ن): when temp > 50 and temp < 20 then status = open`));
+    assert.ok(interval.contradictions.some(c => /interval empty/.test(c.detail)),
+      JSON.stringify(interval.contradictions));
+    const strictEdge = auditSpec(parseSpec(`
+Entity Room: temp:number[-50..100], status:enum[open,closed]
+Action heat (Form IV, root س-خ-ن): when temp >= 20 and temp < 20 then status = open`));
+    assert.ok(strictEdge.contradictions.some(c => /interval empty/.test(c.detail)));
+    const eqNe = auditSpec(parseSpec(`
+Entity Room: temp:number[-50..100], status:enum[open,closed]
+Action heat (Form IV, root س-خ-ن): when status == open and status != open then temp = 20`));
+    assert.ok(eqNe.contradictions.some(c => /== open and != open/.test(c.detail)),
+      JSON.stringify(eqNe.contradictions));
+    const okSpec = auditSpec(parseSpec(`
+Entity Room: temp:number[-50..100], status:enum[open,closed]
+Action heat (Form IV, root س-خ-ن): when temp >= 20 and temp <= 20 and status != closed then status = open`));
+    assert.ok(!okSpec.contradictions.some(c => /interval empty|!=/.test(c.detail)),
+      JSON.stringify(okSpec.contradictions));
+  });
+
+  await t.test('adversarial: malformed spec never throws, returns audit error packet', () => {
+    const bad = `
+Entity Broken: status:enum[open,closed]
+Action go (Form IV, root ف-ع-ل): when status ~~ open then status = closed`;
+    assert.ok(looksLikeSpec(bad));
+    const compiled = compileSpec(bad); // must not throw
+    assert.equal(compiled.ir, null);
+    assert.ok(compiled.error);
+    assert.equal(compiled.code, '');
+    assert.equal(compiled.audit.contradictions.length, 1);
+    assert.match(compiled.prose, /couldn't parse/);
+    assert.equal(compiled.verified, false);
+    const noEntity = compileSpec('Action go: then x = 1');
+    assert.equal(noEntity.ir, null);
+    assert.ok(noEntity.error);
+  });
+
   for (const [name, spec] of Object.entries(DOMAINS)) {
     await t.test(`unseen domain ${name}: generated code compiles + tests 100%`, () => {
       const compiled = compileSpec(spec, 'spec');

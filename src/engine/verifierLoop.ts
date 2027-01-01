@@ -75,7 +75,10 @@ export async function buildVerifierPacket(
   const beamAtoms = partialProof ? atomsFromClauseProof(partialProof, 'beam reading', 'STRUCTURED') : [];
   const soilAtoms = documentAtoms.length ? documentAtoms : soil?.claims.length
     ? compileSoilClaims(soil.claims, soil.sources[0] ?? 'web soil', 'WEB_PROSE', corpus) : beamAtoms;
-  const specCode = looksLikeSpec(seed) ? compileSpec(seed) : null;
+  // compileSpec never throws (malformed spec -> audit error packet);
+  // the try/catch is belt-and-braces so a spec seed can never crash a turn.
+  let specCode: CompiledSpec | null = null;
+  if (looksLikeSpec(seed)) { try { specCode = compileSpec(seed); } catch { specCode = null; } }
   const commandCard0 = buildApprovalCard(seed);
   const commandCard = ['SPECIFIED','PARTIAL','BLOCKED'].includes(commandCard0.spec.status) ? commandCard0 : null;
   const goal = parseSoilGoal(seed);

@@ -53,7 +53,7 @@ function parseValue(raw: string): SpecValue {
 function parseConds(raw: string): SpecCond[] {
   if (!raw.trim() || raw.trim() === 'always') return [];
   return raw.split(/\s+(?:and|و)\s+/i).map(part => {
-    const m = part.trim().match(/^(\w+)\s*(==|!=|<=|>=|<|>)\s*(.+)$/);
+    const m = part.trim().match(/^([\p{L}\p{N}_]+)\s*(==|!=|<=|>=|<|>)\s*(.+)$/u);
     if (!m) throw new Error(`unparseable condition: ${part}`);
     return { field: m[1], op: m[2] as SpecCond['op'], value: parseValue(m[3]) };
   });
@@ -61,7 +61,7 @@ function parseConds(raw: string): SpecCond[] {
 function parseEffects(raw: string): SpecEffect[] {
   if (!raw.trim()) return [];
   return raw.split(',').map(part => {
-    const m = part.trim().match(/^(\w+)\s*(\+=|-=|=)\s*(.+)$/);
+    const m = part.trim().match(/^([\p{L}\p{N}_]+)\s*(\+=|-=|=)\s*(.+)$/u);
     if (!m) throw new Error(`unparseable effect: ${part}`);
     return { field: m[1], kind: m[2] === '=' ? 'set' : m[2] === '+=' ? 'add' : 'sub',
       value: parseValue(m[3]) };
@@ -76,9 +76,9 @@ export function parseSpec(text: string): SpecIR {
     const line = normalizeKw(rawLine.trim());
     if (!line || line.startsWith('#') || line.startsWith('//')) continue;
     let m: RegExpMatchArray | null;
-    if ((m = line.match(/^Entity\s+(\w+)\s*:\s*(.+)$/i))) {
+    if ((m = line.match(/^Entity\s+([\p{L}\p{N}_]+)\s*:\s*(.+)$/iu))) {
       const fields = m[2].split(/,(?![^\[]*\])/).map(part => {
-        const f = part.trim().match(/^(\w+)\s*:\s*(number|string|boolean|enum)(?:\[([^\]]*)\])?$/i);
+        const f = part.trim().match(/^([\p{L}\p{N}_]+)\s*:\s*(number|string|boolean|enum)(?:\[([^\]]*)\])?$/iu);
         if (!f) throw new Error(`unparseable field: ${part}`);
         const field: SpecField = { name: f[1], type: f[2].toLowerCase() as SpecField['type'] };
         if (field.type === 'number' && f[3]) {
@@ -90,12 +90,12 @@ export function parseSpec(text: string): SpecIR {
         return field;
       });
       entity = { name: m[1], fields };
-    } else if ((m = line.match(/^Action\s+(\w+)\s*(?:\(\s*Form\s+(X|IX|VIII|VII|VI|V|IV|III|II|I)\s*(?:,\s*root\s+([^\s)]+))?\s*\))?\s*:\s*(?:when\s+(.+?)\s+)?then\s+(.+)$/i))) {
+    } else if ((m = line.match(/^Action\s+([\p{L}\p{N}_]+)\s*(?:\(\s*Form\s+(X|IX|VIII|VII|VI|V|IV|III|II|I)\s*(?:,\s*root\s+([^\s)]+))?\s*\))?\s*:\s*(?:when\s+(.+?)\s+)?then\s+(.+)$/iu))) {
       actions.push({ name: m[1], form: (m[2]?.toUpperCase() as VerbForm) ?? 'IV',
         root: m[3] ?? '—', preconditions: parseConds(m[4] ?? ''), effects: parseEffects(m[5]) });
-    } else if ((m = line.match(/^Forbidden\s+(\w+)\s*:\s*never\s+(\w+)(?:\s+when\s+(.+))?$/i))) {
+    } else if ((m = line.match(/^Forbidden\s+([\p{L}\p{N}_]+)\s*:\s*never\s+([\p{L}\p{N}_]+)(?:\s+when\s+(.+))?$/iu))) {
       forbidden.push({ name: m[1], action: m[2], when: parseConds(m[3] ?? '') });
-    } else if ((m = line.match(/^Override\s+(\w+)\s+precedence\s+(-?\d+)\s*:\s*(\w+)\s+when\s+(.+?)\s+bypass\s+([\w,\s]+)$/i))) {
+    } else if ((m = line.match(/^Override\s+([\p{L}\p{N}_]+)\s+precedence\s+(-?\d+)\s*:\s*([\p{L}\p{N}_]+)\s+when\s+(.+?)\s+bypass\s+([\p{L}\p{N}_,\s]+)$/iu))) {
       overrides.push({ name: m[1], precedence: Number(m[2]), action: m[3],
         when: parseConds(m[4]), bypass: m[5].split(',').map(s => s.trim()).filter(Boolean) });
     } else throw new Error(`unparseable spec line: ${rawLine.trim()}`);
@@ -122,7 +122,7 @@ export function evaluateTransition(ir: SpecIR, state: Record<string, SpecValue>,
     o.when.every(c => condHolds(c, state))).sort((a, b) => b.precedence - a.precedence)[0];
   for (const f of ir.forbidden.filter(f => f.action === actionName))
     if (f.when.every(c => condHolds(c, state)) &&
-        !(activeOverride && f.when.every(c => activeOverride.bypass.includes(c.field))))
+        !(activeOverride && f.when.length > 0 && f.when.every(c => activeOverride.bypass.includes(c.field))))
       return { ok: false, reason: `forbidden:${f.name}` };
   for (const c of action.preconditions)
     if (!condHolds(c, state) && !activeOverride?.bypass.includes(c.field))
@@ -161,10 +161,39 @@ export function auditSpec(ir: SpecIR): SpecAudit {
   }
   const checkConds = (rule: string, conds: SpecCond[]) => {
     const eq = new Map<string, SpecValue>();
+    const ne = new Map<string, Set<SpecValue>>();
+    // Interval per numeric field: strict/inclusive lower+upper bounds.
+    const lo = new Map<string, { v: number; incl: boolean }>();
+    const hi = new Map<string, { v: number; incl: boolean }>();
+    const tightenLo = (field: string, v: number, incl: boolean) => {
+      const cur = lo.get(field);
+      if (!cur || v > cur.v || (v === cur.v && !incl)) lo.set(field, { v, incl });
+    };
+    const tightenHi = (field: string, v: number, incl: boolean) => {
+      const cur = hi.get(field);
+      if (!cur || v < cur.v || (v === cur.v && !incl)) hi.set(field, { v, incl });
+    };
     for (const c of conds) {
       if (!fieldNames.has(c.field))
         contradictions.push({ kind: 'unknown', rule, detail: `unknown field ${c.field}` });
+      if (typeof c.value === 'number') {
+        if (c.op === '>') tightenLo(c.field, c.value, false);
+        else if (c.op === '>=') tightenLo(c.field, c.value, true);
+        else if (c.op === '<') tightenHi(c.field, c.value, false);
+        else if (c.op === '<=') tightenHi(c.field, c.value, true);
+        else if (c.op === '==') { tightenLo(c.field, c.value, true); tightenHi(c.field, c.value, true); }
+      }
+      if (c.op === '!=') {
+        if (eq.has(c.field) && eq.get(c.field) === c.value)
+          contradictions.push({ kind: 'contradiction', rule,
+            detail: `${c.field} == ${String(c.value)} and != ${String(c.value)}` });
+        if (!ne.has(c.field)) ne.set(c.field, new Set());
+        ne.get(c.field)!.add(c.value);
+      }
       if (c.op === '==') {
+        if (ne.get(c.field)?.has(c.value))
+          contradictions.push({ kind: 'contradiction', rule,
+            detail: `${c.field} == ${String(c.value)} and != ${String(c.value)}` });
         if (eq.has(c.field) && eq.get(c.field) !== c.value)
           contradictions.push({ kind: 'contradiction', rule,
             detail: `${c.field} == ${String(eq.get(c.field))} and == ${String(c.value)}` });
@@ -176,6 +205,14 @@ export function auditSpec(ir: SpecIR): SpecAudit {
             (f.max !== undefined && (c.value as number) > f.max)))
           contradictions.push({ kind: 'contradiction', rule, detail: `${c.field} == ${String(c.value)} outside bounds` });
       }
+    }
+    // Empty interval: lo above hi, or lo == hi with either side strict
+    // (temp > 50 and temp < 20; temp >= 20 and temp < 20).
+    for (const [field, l] of lo) {
+      const h = hi.get(field);
+      if (h && (l.v > h.v || (l.v === h.v && (!l.incl || !h.incl))))
+        contradictions.push({ kind: 'contradiction', rule,
+          detail: `${field} interval empty: ${field} ${l.incl ? '>=' : '>'} ${l.v} and ${field} ${h.incl ? '<=' : '<'} ${h.v}` });
     }
   };
   for (const a of ir.actions) {
@@ -204,9 +241,11 @@ export function auditSpec(ir: SpecIR): SpecAudit {
       contradictions.push({ kind: 'unknown', rule: f.name, detail: `forbids unknown action ${f.action}` });
     const a = ir.actions.find(x => x.name === f.action);
     if (a && f.when.every(c => a.preconditions.some(p => p.field === c.field && p.op === c.op && p.value === c.value)) &&
-        !ir.overrides.some(o => o.action === f.action))
+        (f.when.length === 0 || !ir.overrides.some(o => o.action === f.action)))
       contradictions.push({ kind: 'contradiction', rule: f.name,
-        detail: `forbidden condition is implied by ${f.action} preconditions — action can never run, no override` });
+        detail: f.when.length === 0
+          ? `unconditional forbidden — ${f.action} can never run and no override can bypass it`
+          : `forbidden condition is implied by ${f.action} preconditions — action can never run, no override` });
   }
   for (const o of ir.overrides) {
     checkConds(o.name, o.when);
@@ -268,7 +307,7 @@ export function emitTypeScript(ir: SpecIR): string {
     const forb = ir.forbidden.filter(f => f.action === a.name).map(f =>
       `  if (${f.when.length ? f.when.map(condTs).join(' && ') : 'true'})` +
       `${ir.overrides.some(o => o.action === a.name)
-        ? ` { if (!(override && ${JSON.stringify(f.when.map(c => c.field))}.every((f) => override.bypass.includes(f)))) return { ok: false, reason: ${lit('forbidden:' + f.name)} }; }`
+        ? ` { if (!(override && ${f.when.length} > 0 && ${JSON.stringify(f.when.map(c => c.field))}.every((f) => override.bypass.includes(f)))) return { ok: false, reason: ${lit('forbidden:' + f.name)} }; }`
         : ` return { ok: false, reason: ${lit('forbidden:' + f.name)} };`}`).join('\n');
     const pre = a.preconditions.map(c =>
       `  if (!(${condTs(c)})${ir.overrides.some(o => o.action === a.name)
@@ -341,11 +380,21 @@ export function emitTests(ir: SpecIR, moduleName: string): string {
     `import { ${imports} } from './${moduleName}.js';\n\n` + cases.join('\n\n') + '\n';
 }
 
-export interface CompiledSpec { ir: SpecIR; audit: SpecAudit; code: string; tests: string;
-  prose: string; verified: false }
-/** Full pipeline: parse -> audit (before code) -> emit code + tests. */
+export interface CompiledSpec { ir: SpecIR | null; audit: SpecAudit; code: string; tests: string;
+  prose: string; verified: false; error?: string }
+/** Full pipeline: parse -> audit (before code) -> emit code + tests.
+ *  Never throws: a malformed spec returns a clean prose + audit error
+ *  packet (ir null, no code) instead of crashing the chat turn. */
 export function compileSpec(text: string, moduleName = 'spec'): CompiledSpec {
-  const ir = parseSpec(text);
+  let ir: SpecIR;
+  try { ir = parseSpec(text); } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    return { ir: null, error, code: '', tests: '', verified: false,
+      audit: { contradictions: [{ kind: 'unknown', rule: 'spec', detail: error }],
+        missing: [], questions: [], verified: false },
+      prose: `I couldn't parse that spec — ${error}. Fix that line and I'll compile it; ` +
+        `the audit detail is in the card.` };
+  }
   const audit = auditSpec(ir);
   const code = emitTypeScript(ir);
   const tests = emitTests(ir, moduleName);
@@ -361,4 +410,4 @@ export function compileSpec(text: string, moduleName = 'spec'): CompiledSpec {
 }
 /** Cheap gate: does this seed look like a spec (not prose/document/command)? */
 export const looksLikeSpec = (s: string) =>
-  /^\s*(Entity|كيان)\s+\w+\s*:/im.test(s) && /^\s*(Action|فعل)\s+\w+/im.test(s);
+  /^\s*(Entity|كيان)\s+[\p{L}\p{N}_]+\s*:/imu.test(s) && /^\s*(Action|فعل)\s+[\p{L}\p{N}_]+/imu.test(s);

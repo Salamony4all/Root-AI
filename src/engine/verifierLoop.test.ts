@@ -55,3 +55,13 @@ test('PROVED_FALSE prose says No — contradicts, never Yes', async () => {
   assert.match(p.prose, /No — that contradicts/);
   assert.doesNotMatch(p.prose, /Yes — that follows/);
 });
+test('malformed spec seed: clean audit error packet, never throws', async () => {
+  const p = await buildVerifierPacket(
+    'Entity Broken: status:enum[open,closed]\nAction go: when status ~~ open then status = closed',
+    corpus);
+  assert.ok(p.specCode);
+  assert.equal(p.specCode!.ir, null);
+  assert.ok(p.specCode!.error);
+  assert.match(p.prose, /couldn't parse/);
+  assert.equal(p.verified, false);
+});

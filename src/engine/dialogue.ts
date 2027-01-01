@@ -5607,7 +5607,7 @@ async function processDialogueTurnCore(
     if (looksLikeSpec(originalRawInput)) {
       const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus);
       if (verifierPacket.specCode) {
-        const proofHash = await sealDialogueTurn({ mode: 'SPEC_COMPILER', entity: verifierPacket.specCode.ir.entity.name, contradictions: verifierPacket.specCode.audit.contradictions.length });
+        const proofHash = await sealDialogueTurn({ mode: 'SPEC_COMPILER', entity: verifierPacket.specCode.ir?.entity.name ?? 'spec-error', contradictions: verifierPacket.specCode.audit.contradictions.length });
         return { userMessage, assistantMessage: { id: `A-${turnNum}-${now}`, role: 'assistant', text: verifierPacket.prose, speechAct: 'QUERY', proofHash, parentFactHashes, status: 'OK', verifierPacket, durationMs: elapsedMs(), timestamp: Date.now() }, nextState };
       }
     }
