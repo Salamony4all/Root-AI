@@ -65,6 +65,9 @@ export interface SemanticFrame {
   /** Cross-lingual root keys for agent/patient (Arabic root algebra). */
   agentRoot?: string;
   patientRoot?: string;
+  /** Explicit structural root tag [C1-C2-C3] carried by the surface
+   *  (lexicon-free unseen-root identity), when present. */
+  rootTag?: string;
   polarity: 'POSITIVE' | 'NEGATIVE';
   quantifier: Quantifier;
   modality: Modality;
@@ -198,9 +201,26 @@ function verbLemmaEn(w: string): string {
   return x;
 }
 
+/** Final-radical shadda is the doubled radical itself (ذعّ = ذعع,
+ *  الذاعّ = الذاعع): expand it before diacritic stripping erases a
+ *  radical. Sun-letter assimilation (الشّمس) is non-final, untouched. */
+function expandFinalShadda(s: string): string {
+  const PARTICLES = new Set(['إن', 'ان', 'أن', 'لكن', 'لعل', 'كأن', 'ثم', 'كل', 'أي', 'اي', 'رب', 'قط', 'هلا', 'ألا', 'إلا', 'الا']);
+  return s.split(/(\s+)/).map((tok) => {
+    const bare = stripAr(tok).replace(/[.,;:!?؟،؛"«»]/g, '').replace(/^[وف]/, '');
+    if (PARTICLES.has(bare)) return tok;
+    return tok.replace(/([ء-ي])([ً-ٟ]*)ّ(?=[ً-ٟ]*(?:$|[.,;:!?؟،؛]))/g, '$1$1$2');
+  }).join('');
+}
+
 function cleanEntity(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
-  let s = stripAr(raw).replace(/[.,;:!?؟،؛"“”'()[\]]/g, ' ').replace(/\s+/g, ' ').trim();
+  let s = stripAr(expandFinalShadda(raw))
+    // Structural root tags [C1-C2-C3] are root identity, not entity
+    // surface: strip them so "enacted [ز-خ-ر] work" == "enacted work"
+    // (the tag itself is carried separately as frame rootTag/root).
+    .replace(/\[[ء-ي]-[ء-ي]-[ء-ي]\]/g, ' ')
+    .replace(/[.,;:!?؟،؛"“”'()[\]]/g, ' ').replace(/\s+/g, ' ').trim();
   s = s.replace(/^(?:indeed|notably|precisely|strictly speaking|specifically|moreover|furthermore|consequently|ultimately|because of this|since|only)\b[,\s]*/i, '');
   s = s.replace(/^(?:ومن ثم|وبسبب ذلك|وكذلك|وفي النهاية|إذ|اذ|لقد|قد|إنما|انما)\s+/, '');
   // Numeric / temporal / bound phrases are claims, not entity identity:
@@ -222,7 +242,7 @@ function cleanEntity(raw: string | undefined): string | undefined {
     if (/^(all|every|each|some|any|none|most|كل|جميع|كافة|بعض|معظم)$/i.test(t)) return false;
     if (/^(must|shall|should|may|can|could|not|never|no|يجب|يلزم|يجوز|يمكن|يحظر|يمنع|ممنوع|لا|لم|لن|ليس|ليست)$/i.test(t)) return false;
     return true;
-  }).map((t) => (/^[A-Za-z-]+$/.test(t) ? lemmaEn(t) : t.replace(/^لل/, 'ال').replace(/^[لب](?=ال)/, '').replace(/^ال/, '').replace(/[ً-ٟ]$/g, '')));
+  }).map((t) => (/^[A-Za-z-]+$/.test(t) ? lemmaEn(t) : t.replace(/^لل(?=[ء-ي]{3,})/, 'ال').replace(/^ب(?=ال[ء-ي]{2,})/, '').replace(/^ال/, '').replace(/[ً-ٟ]$/g, '')));
   // Nominalised participle/gerund + generic head ("known work",
   // "knowing process") — the head noun is filler, the derived form
   // carries the root identity.
@@ -232,10 +252,48 @@ function cleanEntity(raw: string | undefined): string | undefined {
   return key || undefined;
 }
 
+/** Lexicon-free wazn-template root extraction: the pattern algebra
+ *  itself recovers C1-C2-C3 from فاعل / مفعول / مفعل / تفعل / افتعل /
+ *  استفعل / imperfect-stem / bare-triliteral surfaces, including
+ *  roots whose first radical looks like a prefix (ت-د-ص، ن-د-ر،
+ *  م-ه-خ) where generic stem stripping mis-extracts. */
+function templateRootAr(raw: string): string | undefined {
+  const t = stripAr(expandFinalShadda(raw)).replace(/^ال/, '').replace(/ة$/, '');
+  const patterns: RegExp[] = [
+    /^مست([ء-ي]{3})$/, /^است([ء-ي]{3})$/, // X participle / past
+    /^م([ء-ي]{2})و([ء-ي])$/, // مفعول (before مت/من participle parses)
+    /^م([ء-ي]{2})(ي)$/, /^م([ء-ي])(و)([ء-ي])$/, // weak-final / hollow مفعول (weak radical captured)
+    /^م([ء-ي]{2})(ي)ي$/, // final-weak مفعول, pattern ي merged with radical (مضظيي)
+    /^مت([^ا])ا([ء-ي]{2})$/, /^ت([^ا])ا([ء-ي]{2})$/, // VI participle / past
+    /^مت([^ا][ء-ي]{2})$/, /^ت([^ا][ء-ي]{2})$/, // V participle / past
+    /^من([^ا][ء-ي]{2})$/, /^ان([^ا][ء-ي]{2})$/, // VII participle / past
+    /^م([ء-ي])ت([ء-ي]{2})$/, /^ا([ء-ي])ت([ء-ي]{2})$/, // VIII participle / past
+    /^([ء-ي])ا([ء-ي]{2})$/, // فاعل
+    /^[يتنأ]ست([ء-ي]{3})$/, /^[يتنأ]ت([^ا])ا([ء-ي]{2})$/,
+    /^[يتنأ]ت([^ا][ء-ي]{2})$/, /^[يتنأ]ن([^ا][ء-ي]{2})$/,
+    /^[يتنأ]([ء-ي])ت([ء-ي]{2})$/, /^[يتنأ]([ء-ي])ا([ء-ي]{2})$/,
+    /^م([ء-ي]{3})$/, // مفعل derived participle / place
+    /^[يتنأ]([ء-ي]{3})$/, // imperfect stem
+    /^([ء-ي]{2})ي([ء-ي])$/, /^([ء-ي]{2})ا([ء-ي])$/, // فعيل / فعال
+    /^([ء-ي]{3})$/, // bare triliteral
+  ];
+  for (const re of patterns) {
+    const m = t.match(re);
+    if (m) return m.slice(1).join('').split('').join('-');
+  }
+  return undefined;
+}
+
 function rootKeyOf(entity: string | undefined): string | undefined {
   if (!entity) return undefined;
   const parts = entity.split('_').map((t) => {
-    if (/[؀-ۿ]/.test(t)) return AR_TO_ROOT.get(t) ?? soilRootOf(t);
+    if (/^[ء-ي]-[ء-ي]-[ء-ي]$/.test(t)) return t;
+    if (/[؀-ۿ]/.test(t)) {
+      const dict = AR_TO_ROOT.get(t);
+      const templ = templateRootAr(t);
+      if (dict && /^[ء-ي]-[ء-ي]-[ء-ي]$/.test(dict)) return dict;
+      return templ ?? dict ?? soilRootOf(t);
+    }
     const direct = EN_TO_ROOT.get(t) ?? EN_TO_ROOT.get(verbLemmaEn(t));
     if (direct) return direct;
     // Derivational morphology: agent/instrument -er/-or, -ing, -ness,
@@ -250,6 +308,18 @@ function rootKeyOf(entity: string | undefined): string | undefined {
   return parts.join('_');
 }
 
+/** Weak/hamza radical alternation (إعلال): هائث/هوث، قائل/قول،
+ *  بائع/بيع surface with ئ/ؤ/ا where the root carries و/ي — same
+ *  root under alternation, not a different root. */
+function rootsMatch(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const WEAK = new Set(['و', 'ي', 'ا', 'ئ', 'ؤ', 'أ', 'إ', 'آ', 'ى', 'ة', 'ء']);
+  const pa = a.split('-'); const pb = b.split('-');
+  if (pa.length !== 3 || pb.length !== 3) return false;
+  return pa.every((r, i) => r === pb[i] || (WEAK.has(r) && WEAK.has(pb[i])));
+}
+
 function entityMatch(a: string | undefined, aRoot: string | undefined, b: string | undefined, bRoot: string | undefined): boolean {
   if (!a || !b) return false;
   if (a === b) return true;
@@ -257,7 +327,7 @@ function entityMatch(a: string | undefined, aRoot: string | undefined, b: string
   // unless one side is a single token contained as head (last token).
   const ah = a.split('_').pop(); const bh = b.split('_').pop();
   if (ah && ah === bh && (a.split('_').length === 1 || b.split('_').length === 1)) return true;
-  return Boolean(aRoot && bRoot && aRoot === bRoot);
+  return rootsMatch(aRoot, bRoot);
 }
 
 // ---------------------------------------------------------------------------
@@ -315,12 +385,12 @@ function detectModality(clause: string): Modality {
   // Leading "No <noun> may/can/shall" is a prohibition, not permission.
   if (/^\s*no\s+\w+\s+(?:may|can|shall|must)\b/i.test(s)) return 'must_not';
   if (/\b(?:must not|shall not|may not|mustn't|is prohibited|are prohibited|is forbidden|are forbidden|not allowed|not permitted|prohibited from|forbidden from)\b/i.test(s)
-    || /(?:يحظر|يمنع|ممنوع|محظور|لا يجوز|يجب ألا|يجب أن لا|يجب ان لا|يلزم ألا)/.test(s)) return 'must_not';
+    || /(?:^|\s)(?:يحظر|يمنع|ممنوع|محظور)(?:\s|$)|(?:^|\s)لا يجوز(?:\s|$)|(?:^|\s)(?:يجب|يلزم) (?:ألا|أن لا|ان لا)(?:\s|$)/.test(s)) return 'must_not';
   if (/\b(?:must|shall|required to|obliged to|obligated to|has to|have to|is required|are required)\b/i.test(s)
-    || /(?:يجب|يلزم|وجب|يتعين|على .+ (?:أن|ان))/.test(s)) return 'must';
-  if (/\b(?:should|ought to|recommended)\b/i.test(s) || /(?:ينبغي|يستحسن)/.test(s)) return 'should';
+    || /(?:^|\s)(?:يجب|يلزم|يتعين)(?:\s|$)|(?:^|\s)على .+ (?:أن|ان)(?:\s|$)/.test(s)) return 'must';
+  if (/\b(?:should|ought to|recommended)\b/i.test(s) || /(?:^|\s)(?:ينبغي|يستحسن)(?:\s|$)/.test(s)) return 'should';
   if (/\b(?:may|can|could|allowed to|permitted to|is allowed|are allowed)\b/i.test(s)
-    || /(?:يجوز|يمكن|يسمح|مسموح|جائز)/.test(s)) return 'may';
+    || /(?:^|\s)(?:يجوز|يمكن|يسمح|مسموح|جائز)(?:\s|$)/.test(s)) return 'may';
   return 'none';
 }
 
@@ -414,8 +484,12 @@ function extractNumeric(clause: string): NumericClaim[] {
 }
 
 function extractTemporal(clause: string): string[] {
-  const s = stripAr(clause);
+  const s = normalizeNumerals(stripAr(clause));
   const out: string[] = [];
+  // A 4-digit number immediately followed by a physical/currency unit
+  // is a quantity, never a calendar year: 2000 m, 2000 kg, 1950 L,
+  // 2025 SAR must not emit year:2000 / year:2025.
+  const NOT_UNIT = `(?![\\s]*(?:${UNIT_RE})(?![\\p{L}\\p{N}]))`;
   // Direction-qualified anchors: before/after/on + ISO date or year,
   // Arabic قبل/بعد + date/year. Flipping direction is temporal drift.
   for (const m of s.matchAll(/\b(before|after|on|by|until)\s+(\d{4}-\d{2}-\d{2})\b/gi)) {
@@ -424,17 +498,26 @@ function extractTemporal(clause: string): string[] {
   for (const m of s.matchAll(/(قبل|بعد)\s+(\d{4}-\d{2}-\d{2})/g)) {
     out.push(`${m[1] === 'قبل' ? 'before' : 'after'}:${m[2]}`);
   }
-  for (const m of s.matchAll(/\b(before|after)\s+((?:19|20)\d{2})\b(?![-\d])/gi)) {
+  for (const m of s.matchAll(new RegExp(`\\b(before|after)\\s+((?:19|20)\\d{2})\\b(?![-\\d])${NOT_UNIT}`, 'giu'))) {
     out.push(`${m[1].toLowerCase()}:year:${m[2]}`);
   }
-  for (const m of s.matchAll(/(قبل|بعد)\s+(?:عام\s+|سنة\s+)?((?:19|20)\d{2})\b(?![-\d])/g)) {
+  for (const m of s.matchAll(new RegExp(`(قبل|بعد)\\s+(?:عام\\s+|سنة\\s+)?((?:19|20)\\d{2})\\b(?![-\\d])${NOT_UNIT}`, 'gu'))) {
     out.push(`${m[1] === 'قبل' ? 'before' : 'after'}:year:${m[2]}`);
   }
   for (const m of s.matchAll(/\b\d{4}-\d{2}-\d{2}\b/g)) {
     if (!out.some((t) => t.endsWith(m[0]))) out.push(`on:${m[0]}`);
   }
-  for (const m of s.matchAll(/(?:in|عام|سنة)\s+((?:19|20)\d{2})\b(?![-\d])/gi)) out.push(`year:${m[1]}`);
-  if (/\b(?:within|deadline|no later than)\b/i.test(s) || /(?:خلال|في موعد أقصاه|قبل انتهاء)/.test(s)) out.push('deadline');
+  for (const m of s.matchAll(new RegExp(`(?:\\bin\\b|عام|سنة)\\s+((?:19|20)\\d{2})\\b(?![-\\d])${NOT_UNIT}`, 'giu'))) {
+    out.push(`year:${m[1]}`);
+  }
+  // 'deadline' only for an explicit deadline phrase, or within/خلال
+  // governing a time/duration unit — never a spatial distance
+  // (within 2 km / within 2000 m is a bound, not a deadline).
+  const explicitDeadline = /\b(?:deadline|no later than)\b/i.test(s)
+    || /(?:في موعد أقصاه|قبل انتهاء|الموعد النهائي|خلال المهلة|خلال الموعد)/.test(s);
+  const withinDuration = /\bwithin\s+(?:the\s+|a\s+|an\s+)?(?:\d+(?:\.\d+)?\s*)?(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?|s|h)\b/i.test(s)
+    || /خلال\s+(?:\d+(?:\.\d+)?\s*)?(?:ثانية|ثوان|دقيقة|دقائق|ساعة|ساعات|يوم|أيام|ايام|أسبوع|اسبوع|أسابيع|شهر|أشهر|سنة|سنوات|عام|أعوام)(?:\s|$)/.test(s);
+  if (explicitDeadline || withinDuration) out.push('deadline');
   if (/\b(?:daily|every day)\b/i.test(s) || /يوميا|كل يوم/.test(s)) out.push('daily');
   if (/\b(?:weekly|every week)\b/i.test(s) || /أسبوعيا|اسبوعيا|كل أسبوع|كل اسبوع/.test(s)) out.push('weekly');
   if (/\b(?:monthly|every month)\b/i.test(s) || /شهريا|كل شهر/.test(s)) out.push('monthly');
@@ -526,10 +609,9 @@ function arVerbLike(t: string, next?: string, allowA = true): { form: string; ro
   else if (/^ان[ء-ي]{3}$/.test(t)) form = 'VII';
   else if (/^ا[ء-ي]ت[ء-ي]{2}$/.test(t)) form = 'VIII';
   else if (allowA && /^أ[ء-ي]{3}$/.test(t)) form = 'IV';
-  else if (/^[ء-ي]{3}$/.test(t) && next && /^ال[ء-ي]{2,}$/.test(next)
-    && soilRootOf(t) === t.split('').join('-')) form = 'I';
+  else if (/^[ء-ي]{3}$/.test(t) && next && /^ال[ء-ي]{2,}$/.test(next)) form = 'I';
   if (!form) return null;
-  return { form, root: arVerbRoot(t) };
+  return { form, root: templateRootAr(t) ?? arVerbRoot(t) };
 }
 
 /** Arabic obligation/prohibition/permission: يجب/يحظر على NP PRED Y,
@@ -555,7 +637,7 @@ function arabicObligationFrame(s: string): FrameDraft | null {
   const predicate = toks[i];
   if (!predicate) return null;
   const patient = toks.slice(i + 1).join(' ') || undefined;
-  return draft(kind, predicate, np[0], patient, arVerbRoot(predicate));
+  return draft(kind, predicate, np[0], patient, templateRootAr(predicate) ?? arVerbRoot(predicate));
 }
 
 /** Arabic nominal participle clause: المعلوم معلوم (passive مفعول),
@@ -571,14 +653,15 @@ function arabicParticipleFrame(s: string): FrameDraft | null {
   if (!part || /^ال/.test(part)) return null;
   const rest = toks.slice(np[1] + 1).join(' ');
   const restIsAdjunct = !rest || /^في\s+/.test(rest);
-  const root = arVerbRoot(part).split('-').length === 3 ? arVerbRoot(part) : soilRootOf(part);
-  const active = /^مت[ء-ي]{3,}$/.test(part) || /^مست[ء-ي]{3}$/.test(part)
-    || (/^[ء-ي]ا[ء-ي]{2}$/.test(part) && root === `${part[0]}-${part[2]}-${part[3]}`);
+  const root = templateRootAr(part) ?? (arVerbRoot(part).split('-').length === 3 ? arVerbRoot(part) : soilRootOf(part));
+  const mafulShape = /^م[ء-ي]{2}و[ء-ي]ة?$/.test(part) || /^م[ء-ي]{2}يي$/.test(part);
+  const active = !mafulShape && (/^مت[ء-ي]{3,}$/.test(part) || /^مست[ء-ي]{3}$/.test(part)
+    || (/^[ء-ي]ا[ء-ي]{2}$/.test(part) && root === `${part[0]}-${part[2]}-${part[3]}`));
   if (active && (restIsAdjunct || rest)) {
     const rel: RelationKind = /^مت/.test(part) ? 'RESULTANT' : 'ACTION';
     return draft(rel, part, np[0], restIsAdjunct ? undefined : rest, root);
   }
-  const passive = /^م[ء-ي]{2}و[ء-ي]ة?$/.test(part) || /^م[ء-ي]{3}ة?$/.test(part);
+  const passive = mafulShape || /^م[ء-ي]{3}ة?$/.test(part);
   if (passive && restIsAdjunct && root.split('-').length === 3) {
     const [r1, r2, r3] = root.split('-');
     const implicitAgent = `${r1}ا${r2}${r3}`; // فاعل pattern of the same root
@@ -594,7 +677,7 @@ function arabicParticipleFrame(s: string): FrameDraft | null {
 function arabicVerbalFrame(s: string): FrameDraft | null {
   const toks = s.split(/\s+/).filter(Boolean);
   if (toks.length < 2) return null;
-  const intransitive = (form: string) => ['V', 'VII', 'VI', 'IX'].includes(form);
+  const intransitive = (form: string) => ['V', 'VII', 'VI', 'IX', 'VIII'].includes(form);
   const relationOf = (form: string): RelationKind =>
     form === 'IV' || form === 'II' ? 'CAUSATIVE' : form === 'V' || form === 'VII' ? 'RESULTANT' : 'ACTION';
   // VSO
@@ -628,7 +711,58 @@ function arabicVerbalFrame(s: string): FrameDraft | null {
   return null;
 }
 
+/** Vocalized Arabic passive voice is carried by the vowels alone:
+ *  imperfect passive يُفْعَلُ (prefix damma, penultimate fatha) vs
+ *  Form IV active يُفْعِلُ (penultimate kasra); past passive فُعِلَ
+ *  (first radical damma, second kasra) vs active فَعَلَ. Diacritic
+ *  stripping would erase the distinction, so detect it on the
+ *  vocalized surface: PASSIVE_VERB + NP is a resultant whose NP is
+ *  the undergoer (نائب الفاعل), not a pro-drop transitive object. */
+function isVocalizedPassiveVerb(tok: string): boolean {
+  const t = tok.replace(/[.,;:!?؟،؛"«»]/g, '');
+  const bare = stripAr(t);
+  if (!/^[ء-ي]{3,}$/.test(bare) || /^ال/.test(bare)) return false;
+  const vowels = [...t].filter((c) => /[ً-ٟ]/.test(c));
+  if (/^[يتنأ]ُ/.test(t)) {
+    // Imperfect passive يُفْعَلُ / يُذَعْعُ / يُهَاثُ: prefix damma and
+    // the last stem vowel is fatha (active IV يُفْعِلُ / يُذِعْعُ kasra).
+    const stemVowels = vowels.slice(1, -1).filter((v) => v !== 'ْ');
+    if (stemVowels.length && stemVowels[stemVowels.length - 1] === 'َ') return true;
+  }
+  if (/َ$/.test(t) && (/^[ء-ي]ُ[ء-ي]ِ/.test(t) || /^أُ[ء-ي]ْ?[ء-ي]ِ/.test(t) || /^اُسْتُ[ء-ي]ْ?[ء-ي]ِ/.test(t)
+    || /^[ء-ي]ِي[ء-ي]/.test(t)
+    // Doubled past passive ذُعْعَ: first vowel damma, no kasra stem.
+    || (vowels[0] === 'ُ' && !vowels.includes('ِ')))) return true;
+  return false;
+}
+
+function arabicPassiveResultantFrame(clauseRaw: string): FrameDraft | null {
+  const rawToks = clauseRaw.split(/\s+/).filter(Boolean);
+  const bareToks = rawToks.map((t) => stripAr(t).replace(/[.,;:!?؟،؛"«»]/g, ''));
+  const DISCOURSE = new Set(['لقد', 'قد', 'إنما', 'انما', 'إن', 'ان', 'إذ', 'اذ', 'وكذلك', 'ومن', 'ثم', 'وبسبب', 'ذلك', 'وفي', 'النهاية', 'لذلك', 'ما', 'و', 'ف']);
+  let i = 0;
+  while (i < bareToks.length && DISCOURSE.has(bareToks[i])) i++;
+  if (i >= rawToks.length || !isVocalizedPassiveVerb(rawToks[i])) return null;
+  const verb = bareToks[i];
+  const np = takeArabicNP(bareToks, i + 1);
+  if (!np) return null;
+  const rest = bareToks.slice(np[1]).join(' ');
+  // Explicit agent (بواسطة / من قبل NP): genuine passive action.
+  const agentM = rest.match(/^(?:بواسطة|من قبل)\s+(.+)$/);
+  if (agentM) return draft('ACTION', verb, agentM[1], np[0], (templateRootAr(verb) ?? arVerbRoot(verb)));
+  // Qasr restatement (ما فُعِلَ NP إلا NP) and locative adjuncts do
+  // not add a patient: the NP is the resultant undergoer.
+  if (!rest || /^في\s+/.test(rest) || /^(?:إلا|الا)\s+/.test(rest)) {
+    return draft('RESULTANT', verb, np[0], undefined, (templateRootAr(verb) ?? arVerbRoot(verb)));
+  }
+  return null;
+}
+
 function extractFrame(clauseRaw: string, modality: Modality): FrameDraft {
+  // Structural root tags [C1-C2-C3] are identity, not surface syntax:
+  // strip before parsing so "enacted [ز-خ-ر] the enacted [ز-خ-ر] work"
+  // frames as enacted -> enacted work (tag carried as rootTag).
+  clauseRaw = expandFinalShadda(clauseRaw.replace(/\[[ء-ي]-[ء-ي]-[ء-ي]\]/g, ' ')).replace(/\s+/g, ' ').trim();
   const clause = stripDiscourse(clauseRaw);
   const s = stripAr(clause);
   let m: RegExpMatchArray | null;
@@ -665,6 +799,8 @@ function extractFrame(clauseRaw: string, modality: Modality): FrameDraft {
   if (/[؀-ۿ]/.test(s)) {
     const obl = arabicObligationFrame(s);
     if (obl) return obl;
+    const passive = arabicPassiveResultantFrame(clauseRaw);
+    if (passive) return passive;
   }
 
   // --- Obligation / prohibition, English passive: X must be VERBed by Y
@@ -882,6 +1018,16 @@ export function extractSemanticSignature(text: string): SemanticSignature {
   splitClauses(text).forEach((clause, i) => {
     const modality = detectModality(clause);
     const d = extractFrame(clause, modality);
+    // Lexicon-free structural root tag [C1-C2-C3]: explicit root
+    // identity for the predicate and for structural enact-family
+    // roles (enacter / enacted work / enacting process), so an
+    // unseen root links EN surface <-> AR surface with no dictionary.
+    const rootTag = clause.match(/\[([ء-ي]-[ء-ي]-[ء-ي])\]/)?.[1];
+    if (rootTag && ['ACTION', 'CAUSATIVE', 'RESULTANT', 'OBLIGATION', 'PROHIBITION'].includes(d.relation)) {
+      d.root = rootTag;
+    }
+    const structuralRole = (e?: string) => Boolean(e && /^enact(?:er|ed|ing)?$/.test(e));
+    const roleRoot = (e?: string) => (rootTag && structuralRole(e) ? rootTag : rootKeyOf(e));
     // Arabic pro-drop: transitive VSO omitting the repeated subject
     // inherits the preceding clause's agent (يعلم العلم after
     // علم العالم المعلوم — subject is العالم, patient العلم).
@@ -890,6 +1036,8 @@ export function extractSemanticSignature(text: string): SemanticSignature {
     }
     // obligation surface with may-modality stays OBLIGATION relation;
     // modality field carries must/may/must_not strength for drift.
+    const lexicalModalityVerb = ['يجب', 'يلزم', 'يتعين', 'يجوز', 'يمكن', 'يسمح', 'يحظر', 'يمنع', 'جائز', 'مسموح', 'ممنوع', 'محظور'].includes(d.predicate)
+      && !['OBLIGATION', 'PROHIBITION'].includes(d.relation);
     frames.push({
       id: `F${i + 1}`,
       clause,
@@ -897,12 +1045,13 @@ export function extractSemanticSignature(text: string): SemanticSignature {
       wazn: d.wazn,
       relation: d.relation,
       predicate: d.predicate,
-      ...(d.agent ? { agent: d.agent, agentRoot: rootKeyOf(d.agent) } : {}),
-      ...(d.patient ? { patient: d.patient, patientRoot: rootKeyOf(d.patient) } : {}),
+      ...(d.agent ? { agent: d.agent, agentRoot: roleRoot(d.agent) } : {}),
+      ...(d.patient ? { patient: d.patient, patientRoot: roleRoot(d.patient) } : {}),
+      ...(rootTag ? { rootTag } : {}),
       ...(d.location ? { location: d.location } : {}),
       polarity: detectPolarity(clause, modality),
       quantifier: detectQuantifier(clause),
-      modality,
+      modality: lexicalModalityVerb ? 'none' : modality,
       numeric: extractNumeric(clause),
       temporal: extractTemporal(clause),
     });
@@ -941,12 +1090,30 @@ export function signatureFromClauses(clauses: readonly AlgebraicClauseSpec[]): S
       : c.relation;
     const agent = c.relation === 'CONTAINS' ? cleanEntity(c.patientEn) : cleanEntity(c.agentEn);
     const patient = c.relation === 'CONTAINS' ? cleanEntity(c.agentEn) : cleanEntity(c.patientEn);
+    const agentAr = c.relation === 'CONTAINS' ? c.patientAr : c.agentAr;
+    const patientAr = c.relation === 'CONTAINS' ? c.agentAr : c.patientAr;
+    // Bind role roots from the clause's Arabic morphological surface:
+    // when agentAr/patientAr extract (by wazn algebra, no lexicon)
+    // back to clause.root — the root-derived فاعل/مفعول/مصدر roles of
+    // an unseen root — that root is the role identity, linking the
+    // English structural surface (enacter / enacted [root] work) to
+    // the Arabic surface (زاخر / مزخور) with zero dictionary entries.
+    const boundRoot = (ar: string | undefined, en: string | undefined): string | undefined => {
+      const bare = cleanEntity(ar);
+      const candidates = bare ? [templateRootAr(bare), AR_TO_ROOT.get(bare), soilRootOf(bare)] : [];
+      if (candidates.some((x) => x && rootsMatch(x, c.root))) return c.root;
+      return rootKeyOf(en);
+    };
+    const rootTag = [c.predicateRaw, c.agentEn, c.patientEn ?? '']
+      .map((x) => x.match(/\[([ء-ي]-[ء-ي]-[ء-ي])\]/)?.[1]).find(Boolean);
     return {
       id: `F${i + 1}`, clause: `${c.agentEn} ${c.predicateRaw} ${c.patientEn ?? ''}`.trim(),
       root: c.root, wazn: REL_WAZN[rel], relation: rel,
-      predicate: c.relation === 'CAUSATIVE' ? 'causes' : c.relation === 'CONTAINS' ? 'part_of' : c.predicateRaw,
-      ...(agent ? { agent, agentRoot: rootKeyOf(agent) } : {}),
-      ...(patient ? { patient, patientRoot: rootKeyOf(patient) } : {}),
+      predicate: c.relation === 'CAUSATIVE' ? 'causes' : c.relation === 'CONTAINS' ? 'part_of'
+        : c.predicateRaw.replace(/\[[ء-ي]-[ء-ي]-[ء-ي]\]/g, '').replace(/\s+/g, ' ').trim(),
+      ...(agent ? { agent, agentRoot: boundRoot(agentAr, agent) } : {}),
+      ...(patient ? { patient, patientRoot: boundRoot(patientAr, patient) } : {}),
+      ...(rootTag ? { rootTag } : {}),
       polarity: c.polarity, quantifier: 'unspecified' as Quantifier, modality: 'none' as Modality,
       numeric: c.attr ? [{ raw: `${c.attr.value} ${c.attr.unit}`, value: String(c.attr.value), dim: [0, 0, 0, 0, 0] as DimVector, unit: c.attr.unit, comparator: '==' as const }] : [],
       temporal: [],
@@ -962,7 +1129,7 @@ export function signatureFromClauses(clauses: readonly AlgebraicClauseSpec[]): S
 function frameScore(a: SemanticFrame, b: SemanticFrame): number {
   let score = 0;
   if (a.relation === b.relation) score += 3;
-  if (a.predicate === b.predicate || a.root === b.root) score += 3;
+  if (a.predicate === b.predicate || rootsMatch(a.root, b.root)) score += 3;
   if (entityMatch(a.agent, a.agentRoot, b.agent, b.agentRoot)) score += 3;
   if (entityMatch(a.patient, a.patientRoot, b.patient, b.patientRoot)) score += 3;
   // crossed roles still pair (role_swap is reported, not missing+invented)
@@ -1043,8 +1210,9 @@ export function diffSemanticSignatures(
       if (sf.patient && !tf.patient) push('missing_clause', `patient dropped: ${sf.patient}`, sf, tf);
       if (!sf.patient && tf.patient) push('invented_clause', `patient invented: ${tf.patient}`, sf, tf);
     }
-    if (sf.predicate !== tf.predicate && sf.root !== tf.root) {
-      push('predicate_drift', `predicate ${sf.predicate} [${sf.root}] → ${tf.predicate} [${tf.root}]`, sf, tf);
+    if ((sf.predicate !== tf.predicate && !rootsMatch(sf.root, tf.root))
+      || (sf.rootTag && tf.rootTag && sf.rootTag !== tf.rootTag)) {
+      push('predicate_drift', `predicate ${sf.predicate} [${sf.rootTag ?? sf.root}] → ${tf.predicate} [${tf.rootTag ?? tf.root}]`, sf, tf);
     }
     if (sf.polarity !== tf.polarity) {
       if (sf.polarity === 'NEGATIVE' && tf.polarity === 'POSITIVE') {

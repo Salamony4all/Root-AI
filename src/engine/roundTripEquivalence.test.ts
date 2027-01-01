@@ -129,3 +129,44 @@ test('spent-trap regression: rewriteWithProof Balagha registers round-trip; drop
   const part = chain.registers.find((r) => r.register === 'participial');
   assert.ok(part && part.diffsEn.length === 0 && part.diffsAr.length === 3);
 });
+
+// External blind-benchmark regression (curriculum, NOT fresh sealed
+// evidence): unit-aware temporal extraction + lexicon-free unseen
+// triliteral root linking.
+test('regression: 4-digit quantity is never a year; within+distance is not a deadline', () => {
+  const pipe = compareMeaning('The pipe is within 2 km of port.', 'The pipe is within 2000 m of port.');
+  assert.equal(pipe.equivalent, true);
+  assert.equal(pipe.semanticDiff, 0);
+  assert.deepEqual(pipe.source.frames[0].temporal, []);
+  assert.deepEqual(pipe.target.frames[0].temporal, []);
+  for (const text of ['The load is 2000 kg.', 'The tank holds 1950 L.', 'Revenue in 2025 SAR rose.']) {
+    assert.ok(!extractSemanticSignature(text).frames[0].temporal.some((t) => t.startsWith('year:')), text);
+  }
+  // Genuine years and duration deadlines still anchor.
+  assert.ok(extractSemanticSignature('It happened in 2020.').frames[0].temporal.includes('year:2020'));
+  assert.ok(extractSemanticSignature('Ship within 5 days.').frames[0].temporal.includes('deadline'));
+  assert.ok(extractSemanticSignature('يجب التسليم خلال ٥ أيام.').frames[0].temporal.includes('deadline'));
+  assert.ok(!extractSemanticSignature('يجب التسليم خلال ٢٠٠٠ متر.').frames[0].temporal.includes('deadline'));
+  const flip = compareMeaning('It happened before 2020.', 'It happened after 2020.');
+  assert.ok(flip.diffs.some((d) => d.kind === 'temporal_drift'));
+});
+
+test('regression: unseen triliteral roots round-trip diff 0 with no dictionary entry', async () => {
+  const { composeFluentTextFromRoot } = await import('./algebraicTextGenerator');
+  // Sound (incl. prefix-like first radical), hollow, doubled,
+  // final-weak, and initial-weak unseen roots: structural
+  // enact [C1-C2-C3] surface links EN <-> AR by root algebra alone.
+  for (const root of ['ز-خ-ر', 'ت-د-ص', 'ن-د-ر', 'م-ه-خ', 'ه-و-ث', 'ذ-ع-ع', 'ض-ظ-ي', 'و-ج-ب']) {
+    const proof = rewriteWithProof(composeFluentTextFromRoot(root));
+    assert.equal(proof.semanticDiff, 0, root);
+    assert.equal(proof.equivalent, true, root);
+    assert.equal(proof.verified, false);
+  }
+  // A different structural root tag is real drift, never equivalent.
+  const drift = compareMeaning(
+    'The enacter enacted [ز-خ-ر] the enacted [ز-خ-ر] work.',
+    'The enacter enacted [ش-م-خ] the enacted [ش-م-خ] work.',
+  );
+  assert.equal(drift.equivalent, false);
+  assert.ok(drift.diffs.some((d) => d.kind === 'predicate_drift'));
+});
