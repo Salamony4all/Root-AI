@@ -6,6 +6,10 @@ import { compileSoilClaims, parseSoilGoal, solveSoilGoal, type SoilAtom, type So
 import { parseDocumentClaims } from './clauseParser';
 import { analyzeTabayyun, type TabayyunReport } from './tabayyun';
 import { looksLikeExactQuery, solveExactSystem, type ExactSolveResult } from './exactAlgebraSolver';
+import {
+  compareMeaning, parseCompareMeaningRequest, rewriteWithProof,
+  type EquivalenceResult, type RewriteProof,
+} from './roundTripEquivalence';
 import { atomsFromClauseProof } from './beamAtoms';
 import { buildApprovalCard, type ApprovalCard } from './omnideskVerifier';
 import { compressSchema, instantiateSchema, planToGoal, reviseBeliefs, type RevisionReport, type Schema, type Transition } from './awzanAlgebra';
@@ -78,6 +82,10 @@ export interface VerifierPacket {
   tabayyun?: TabayyunReport | null;
   /** Exact rational/dimensional/temporal solver result (unverified). */
   exactAlgebra?: ExactSolveResult | null;
+  /** Round-trip meaning-preservation check (unverified). */
+  roundTrip?: EquivalenceResult | null;
+  /** Self-verifying rewrite proof across 5 Balagha registers (unverified). */
+  rewriteProof?: RewriteProof | null;
   unresolved: string[];
   choices: VerifierChoice[];
   /** Soil/growth never marks anything verified. */
@@ -92,23 +100,25 @@ export async function buildVerifierPacket(
   priorSoilAtoms: readonly SoilAtom[] = [],
 ): Promise<VerifierPacket> {
   const isCodingSeed = looksLikeSystem(seed) || looksLikeSpec(seed);
-  const exactAlgebra = !isCodingSeed && looksLikeExactQuery(seed) ? solveExactSystem(seed) : null;
+  const compareReq = !isCodingSeed ? parseCompareMeaningRequest(seed) : null;
+  const roundTrip = compareReq ? compareMeaning(compareReq.source, compareReq.target) : null;
+  const exactAlgebra = !isCodingSeed && !compareReq && looksLikeExactQuery(seed) ? solveExactSystem(seed) : null;
   const seedWordCount = seed.trim().split(/\s+/).filter(Boolean).length;
   // A pasted long document that merely contains a URL is a document,
   // not a direct-URL fetch turn (builder e2dc0a1 regression: hugeDoc).
   const hasPublicUrl = seedWordCount < 60 && /https?:\/\/[^\s<>"'`)\]]+/i.test(seed);
   const isExplicitArabicWebQuery = /^(?:لماذا|ابحث\s+عن|ابحث\s+في\s+الويب|اقرأ\s+الرابط|افتح\s+الرابط)\b/.test(seed.trim());
-  const algebraicTextReq = !isCodingSeed && !exactAlgebra && !hasPublicUrl ? parseAlgebraicTextRequest(seed) : null;
+  const algebraicTextReq = !isCodingSeed && !compareReq && !exactAlgebra && !hasPublicUrl ? parseAlgebraicTextRequest(seed) : null;
   const algebraicTextRun = algebraicTextReq ? runAlgebraicTextGeneration(algebraicTextReq, corpus) : null;
   const root = !isCodingSeed && !hasPublicUrl && (algebraicTextReq?.root ?? parseRootSeed(seed) ?? seed.match(/^([\u0621-\u064A])[-ـ]([\u0621-\u064A])[-ـ]([\u0621-\u064A])$/))
     ? (algebraicTextReq?.root ?? parseRootSeed(seed) ?? seed.replace(/ـ/g, '-'))
     : null;
   const family = root ? generateRootFamily(root, corpus) : [];
   const wordCount = seed.trim().split(/\s+/).filter(Boolean).length;
-  const isDocument = !isCodingSeed && !exactAlgebra && !hasPublicUrl && !algebraicTextReq && wordCount >= 60 && !/^---\s*\n[\s\S]*?\n---/.test(seed.trim()) && !seed.trim().endsWith('?') && !seed.trim().endsWith('؟');
-  const isArabicSentence = !isCodingSeed && !exactAlgebra && !hasPublicUrl && !algebraicTextReq && !isExplicitArabicWebQuery && !isDocument && /[\u0621-\u064A]/.test(seed) && wordCount >= 3 && !root;
+  const isDocument = !isCodingSeed && !compareReq && !exactAlgebra && !hasPublicUrl && !algebraicTextReq && wordCount >= 60 && !/^---\s*\n[\s\S]*?\n---/.test(seed.trim()) && !seed.trim().endsWith('?') && !seed.trim().endsWith('؟');
+  const isArabicSentence = !isCodingSeed && !compareReq && !exactAlgebra && !hasPublicUrl && !algebraicTextReq && !isExplicitArabicWebQuery && !isDocument && /[\u0621-\u064A]/.test(seed) && wordCount >= 3 && !root;
   const partialProof = isArabicSentence ? composeClauseProof(seed, corpus) : null;
-  const soil = !isCodingSeed && !exactAlgebra && !algebraicTextReq && soilFetcher ? await growOpenWorldAnswer(seed, soilFetcher) : null;
+  const soil = !isCodingSeed && !compareReq && !exactAlgebra && !algebraicTextReq && soilFetcher ? await growOpenWorldAnswer(seed, soilFetcher) : null;
   const documentAtoms = isDocument ? parseDocumentClaims(seed, 'pasted document', 'STRUCTURED') : [];
   const beamAtoms = partialProof ? atomsFromClauseProof(partialProof, 'beam reading', 'STRUCTURED') : [];
   const soilAtoms = algebraicTextRun?.atoms.length
@@ -124,9 +134,9 @@ export async function buildVerifierPacket(
   let systemCode: CompiledSystem | null = null;
   if (looksLikeSystem(seed)) { try { systemCode = compileSystem(seed); } catch { systemCode = null; } }
   else if (looksLikeSpec(seed)) { try { specCode = compileSpec(seed); } catch { specCode = null; } }
-  const commandCard0 = !isCodingSeed && !exactAlgebra && !algebraicTextReq ? buildApprovalCard(seed) : null;
+  const commandCard0 = !isCodingSeed && !compareReq && !exactAlgebra && !algebraicTextReq ? buildApprovalCard(seed) : null;
   const commandCard = commandCard0 && ['SPECIFIED','PARTIAL','BLOCKED'].includes(commandCard0.spec.status) ? commandCard0 : null;
-  const goal = !isCodingSeed && !exactAlgebra && !algebraicTextReq ? parseSoilGoal(seed) : null;
+  const goal = !isCodingSeed && !compareReq && !exactAlgebra && !algebraicTextReq ? parseSoilGoal(seed) : null;
   const reasoning = goal && priorSoilAtoms.length ? solveSoilGoal(goal, priorSoilAtoms) : null;
   const algebraicText: AlgebraicTextBundle | null =
     algebraicTextRun?.bundle ??
@@ -172,6 +182,9 @@ export async function buildVerifierPacket(
   if (systemCode) growthParts.push(`System audit (unverified): ${systemCode.audit.contradictions.length} contradiction(s), ${systemCode.files.length} generated file(s). Project tree in card.`);
   if (specCode) growthParts.push(`Spec audit (unverified): ${specCode.audit.contradictions.length} contradiction(s), ${specCode.audit.questions.length} abduced question(s). Code+tests in card.`);
   if (exactAlgebra) growthParts.push(`Exact algebra (unverified): ${exactAlgebra.status}; trace ${exactAlgebra.trace.length} step(s) in card.`);
+  if (roundTrip) growthParts.push(`Round-trip equivalence (unverified): equivalent=${roundTrip.equivalent}, semanticDiff=${roundTrip.semanticDiff}; diffs in card.`);
+  const rewriteProof = algebraicText ? rewriteWithProof(algebraicText) : null;
+  if (rewriteProof) growthParts.push(`Rewrite proof (unverified): semanticDiff=${rewriteProof.semanticDiff} across 5 registers; per-register diffs in card.`);
   if (reasoning) growthParts.push(`Reasoning over soil atoms (unverified): ${reasoning.status} ${reasoning.explanation || reasoning.abduction?.question || ''}`);
   if (!growthParts.length) {
     // Never give nothing: name the seed and what is unresolved.
@@ -196,6 +209,7 @@ export async function buildVerifierPacket(
   // collapsed card carries all of that, plus the unverified marker.
   const proseParts: string[] = [];
   if (exactAlgebra) proseParts.push(/[؀-ۿ]/.test(seed) ? exactAlgebra.proseAr : exactAlgebra.prose);
+  if (roundTrip) proseParts.push(/[؀-ۿ]/.test(seed) ? roundTrip.summaryAr : roundTrip.summaryEn);
   if (systemCode) proseParts.push(systemCode.prose);
   if (specCode) proseParts.push(specCode.prose);
   if (algebraicTextRun) {
@@ -266,6 +280,8 @@ export async function buildVerifierPacket(
     algebraicText,
     tabayyun: soilAtoms.length ? analyzeTabayyun(soilAtoms) : null,
     exactAlgebra,
+    roundTrip,
+    rewriteProof,
     unresolved,
     choices,
     verified: false,

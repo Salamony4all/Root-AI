@@ -317,6 +317,26 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
             </div>
           )}
 
+          {packet.roundTrip && (
+            <div className="space-y-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              <p>التَّكَافُؤ الدَّلَالِي Round-trip equivalence (unverified): equivalent={String(packet.roundTrip.equivalent)} · semanticDiff={packet.roundTrip.semanticDiff} · verified: false</p>
+              <p>{packet.roundTrip.summaryEn}</p>
+              <p>{packet.roundTrip.summaryAr}</p>
+              {packet.roundTrip.diffs.map((d, i) => (
+                <p key={i} className="font-mono text-[11px]">{d.kind}: {d.detail} — {d.detailAr}</p>
+              ))}
+            </div>
+          )}
+
+          {packet.rewriteProof && (
+            <div className="space-y-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              <p>بُرْهَان إِعَادَة الصِّيَاغَة Rewrite proof (unverified): semanticDiff={packet.rewriteProof.semanticDiff} across 5 registers · verified: false</p>
+              {packet.rewriteProof.registers.map((r) => (
+                <p key={r.register} className="font-mono text-[11px]">{r.register}: ar diff {r.diffsAr.length} · en diff {r.diffsEn.length}{[...r.diffsAr, ...r.diffsEn].map((d) => ` — ${d.kind}: ${d.detail}`).join('')}</p>
+              ))}
+            </div>
+          )}
+
           {(packet.reasoning || packet.schema || packet.revision || packet.plan) && (
             <div className="space-y-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
               {packet.reasoning && <p>Turn-2 reasoning: {packet.reasoning.status}{packet.reasoning.inheritedTier ? ` · inherited tier ${packet.reasoning.inheritedTier} (weakest premise)` : ''} — derived from soil, still unverified; you verify.</p>}

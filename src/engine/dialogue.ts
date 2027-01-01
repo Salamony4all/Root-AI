@@ -35,6 +35,7 @@ import { parseAlgebraicTextRequest } from './algebraicTextGenerator';
 import { looksLikeSpec } from './specCompiler';
 import { looksLikeSystem } from './systemCompiler';
 import { looksLikeExactQuery } from './exactAlgebraSolver';
+import { parseCompareMeaningRequest } from './roundTripEquivalence';
 import { specifyCommand } from './omnideskVerifier';
 import { compileSoilClaims, parseSoilGoal, soilGoalRelevant, type SoilAtom } from './soilIr';
 import { buildTemporalPlan, formatTemporalPlan } from './temporalPlanner';
@@ -5564,6 +5565,16 @@ async function processDialogueTurnCore(
         },
         nextState,
       };
+    }
+
+    // 0.0B-RT: explicit meaning-preservation check (Compare meaning: A || B).
+    // Structural Root×Wazn signature diff in collapsed card, unverified.
+    if (parseCompareMeaningRequest(originalRawInput)) {
+      const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus);
+      if (verifierPacket.roundTrip) {
+        const proofHash = await sealDialogueTurn({ mode: 'ROUND_TRIP_EQUIVALENCE', equivalent: verifierPacket.roundTrip.equivalent, semanticDiff: verifierPacket.roundTrip.semanticDiff });
+        return { userMessage, assistantMessage: { id: `A-${turnNum}-${now}`, role: 'assistant', text: verifierPacket.prose, speechAct: 'QUERY', proofHash, parentFactHashes, status: 'OK', verifierPacket, durationMs: elapsedMs(), timestamp: Date.now() }, nextState };
+      }
     }
 
     // 0.0B-ALGEBRAIC-TEXT: pure algorithmic Arabic-core fluent text generation
