@@ -27,6 +27,8 @@
  */
 import { AWZAN, mkAtom, planToGoal, type VerbForm } from './awzanAlgebra';
 import type { AuditFinding, SpecAudit, SpecValue } from './specCompiler';
+import { proveReachability, type ReachabilityReport } from './reachabilityProver';
+export type { ReachabilityReport } from './reachabilityProver';
 
 export interface SysField { name: string;
   type: 'number'|'string'|'boolean'|'enum'|'ref'|'collection'|'date';
@@ -1298,7 +1300,8 @@ export function emitProjectTree(ir: SystemIR, targets: TargetGenerator[] = TARGE
 
 export interface AdaptedRepo { ir: SystemIR | null; audit: SpecAudit;
   files: EmittedFile[]; added: string[]; kept: string[]; conflicts: string[];
-  ingested: string[]; prose: string; verified: false; error?: string }
+  ingested: string[]; prose: string; verified: false; error?: string;
+  safety?: ReachabilityReport | null }
 
 /** True existing-repo adapter: ingest the repo's own prisma/schema.prisma,
  *  openapi.json and/or TS interfaces into the Arabic IR, merge the new
@@ -1403,24 +1406,33 @@ export function adaptExistingRepo(
       `actions/rules on top, audited clean, and emitted ${added.length} new file(s) respecting ` +
       `your existing paths (${conflicts.length} conflict(s) as .mizan-new, nothing overwritten). ` +
       `Unverified until its tests pass — yours to verify.`;
-  return { ir, audit, ingested, verified: false, prose,
+  let safety: ReachabilityReport | null = null;
+  try { if (ir) safety = proveReachability(ir); } catch { safety = null; }
+  return { ir, audit, ingested, verified: false, prose, safety,
     files: files.sort((a, b) => a.path.localeCompare(b.path)), added, kept, conflicts };
 }
 
 export interface CompiledSystem { ir: SystemIR | null; audit: SpecAudit;
-  files: EmittedFile[]; prose: string; verified: false; error?: string }
+  files: EmittedFile[]; prose: string; verified: false; error?: string;
+  safety: ReachabilityReport | null }
 /** Full pipeline; never throws (malformed spec -> clean audit packet). */
 export function compileSystem(text: string): CompiledSystem {
   let ir: SystemIR;
   try { ir = parseSystem(text); } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
-    return { ir: null, error, files: [], verified: false,
+    return { ir: null, error, files: [], verified: false, safety: null,
       audit: { contradictions: [{ kind: 'unknown', rule: 'spec', detail: error }],
         missing: [], questions: [], verified: false },
       prose: `I couldn't parse that system spec — ${error}. Fix that line and I'll compile it; the audit detail is in the card.` };
   }
   const audit = auditSystem(ir);
   const files = emitProjectTree(ir);
+  let safety: ReachabilityReport | null = null;
+  try { safety = proveReachability(ir); } catch { safety = null; }
+  const safetyNote = safety?.counterexample
+    ? ` Reachability prover found a ${safety.counterexample.depth}-step ${safety.counterexample.kind} counterexample (${safety.counterexample.rule})` +
+      `${safety.repair ? `; minimal guard repair: add precondition ${safety.repair.guard} to ${safety.repair.action}` : ''} — trace and Arabic certificate in the card.`
+    : safety ? ` Reachability prover: no counterexample up to depth ${safety.provedSafeUpToDepth} (${safety.exploredStates} states explored).` : '';
   const prose = audit.contradictions.length
     ? `I found ${audit.contradictions.length} contradiction(s) in your system spec before generating — ` +
       `${audit.contradictions.map(c => c.detail).join('; ')}. The draft project tree is in the card; fix the spec and I'll recompile.`
@@ -1428,6 +1440,6 @@ export function compileSystem(text: string): CompiledSystem {
       `(TypeScript, SQL, Prisma, OpenAPI 3.1, REST routes, unit + workflow tests)` +
       `${ir.invariants.length ? `; derived invariant: ${ir.invariants[0].detail}` : ''}.` +
       (audit.questions.length ? ` One thing to check: ${audit.questions[0]}` : '') +
-      ` The browsable tree is in the card — unverified until its tests pass, and yours to verify.`;
-  return { ir, audit, files, prose, verified: false };
+      ` The browsable tree is in the card — unverified until its tests pass, and yours to verify.` + safetyNote;
+  return { ir, audit, files, prose, verified: false, safety };
 }

@@ -127,6 +127,7 @@ export function MizanProjectWorkbench({
   const entityCount = ir ? ir.entities.length : specCode?.ir ? 1 : 0;
   const actionCount = ir ? ir.actions.length : specCode?.ir?.actions.length ?? 0;
   const invariants = ir?.invariants ?? [];
+  const safety = adaptedRepo?.safety ?? systemCode?.safety ?? null;
   const hasContradictions = (audit?.contradictions.length ?? 0) > 0;
   const conflictSet = useMemo(
     () => new Set(adaptedRepo?.conflicts ?? []),
@@ -270,6 +271,28 @@ export function MizanProjectWorkbench({
         <div className="text-xs text-slate-600 dark:text-slate-300">
           <span className="font-medium text-slate-800 dark:text-slate-100">Derived invariants: </span>
           {invariants.map((inv) => inv.detail).join(' · ')}
+        </div>
+      )}
+
+      {safety && (
+        <div className="space-y-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-200">
+          <div className="font-medium">
+            Reachability prover — {safety.counterexample
+              ? `${safety.counterexample.depth}-step ${safety.counterexample.kind} counterexample (${safety.counterexample.rule})`
+              : `no counterexample up to depth ${safety.provedSafeUpToDepth}`}
+            {' '}· {safety.exploredStates} states · unverified — you verify
+          </div>
+          {safety.counterexample && (
+            <div className="font-mono text-[11px]">
+              {safety.counterexample.steps.map((st) => st.action).join(' → ')}
+              {' — '}{safety.counterexample.detail}
+            </div>
+          )}
+          {safety.repair && (
+            <div>Algebraic repair: add precondition <span className="font-mono text-[11px]">{safety.repair.guard}</span> to {safety.repair.action}
+              {' '}(eliminates: {String(safety.repair.eliminatesCounterexample)}, keeps valid states: {String(safety.repair.keepsValidStatesReachable)})</div>
+          )}
+          <div dir="rtl" lang="ar" className="text-right">{safety.certificate.arabic.join(' · ')}</div>
         </div>
       )}
 
