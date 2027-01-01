@@ -44,3 +44,14 @@ test('never nothing: unknown seed returns growth + unresolved + choice', async (
   assert.ok(p.unresolved.length >= 1);
   assert.ok(p.choices.length >= 1);
 });
+import { compileSoilClaims } from './soilIr';
+test('PROVED_FALSE prose says No — contradicts, never Yes', async () => {
+  const prior = [
+    ...compileSoilClaims(['Zorblax is a mineral', 'A mineral is a solid'], 'web', 'WEB_PROSE'),
+    ...compileSoilClaims(['Zorblax is not a solid'], 'user', 'USER'),
+  ];
+  const p = await buildVerifierPacket('Is zorblax a solid?', corpus, undefined, prior);
+  assert.equal(p.reasoning?.status, 'PROVED_FALSE');
+  assert.match(p.prose, /No — that contradicts/);
+  assert.doesNotMatch(p.prose, /Yes — that follows/);
+});

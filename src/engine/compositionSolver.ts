@@ -1,5 +1,7 @@
 import type { SoilAtom, ProvenanceTier } from './soilIr';
 import { parseDocumentClaims, normalizeSoilKey, arFormOf, arEncliticObject } from './clauseParser';
+import { unzipWord } from './unzipper';
+import { DEFAULT_LEXICON } from './lexicon';
 import { dimVector } from './multiDim';
 
 /**
@@ -16,8 +18,8 @@ import { dimVector } from './multiDim';
  * (shared subject/topic continuity, chain object->subject,
  * duplicate/conflict penalties, coverage of claim NP chunks).
  * Per-atom reranking (multiDim) cannot see duplicates or chains;
- * this solver can. Conservative: original reading gets a prior;
- * a rival set must beat the all-original set by a margin, else
+ * this solver can. No +2/-2 handicap: every reading scores on
+ * its equation alone; a rival set must beat all-original by margin, else
  * skeleton stands. Growth verified:false, tier inherited.
  */
 const PREP = new Set(['في','على','من','إلى','الى','عن','عند','لدى','بين','حول','نحو','ضد','دون','خلال','أمام','خلف','فوق','تحت','ل','ب']);
@@ -50,9 +52,56 @@ function npChunks(claim: string): { k: string; pos: number; prep: boolean }[] {
   return out.filter((c) => c.k && !PARTICLE.has(c.k));
 }
 
+
+/** Hard Nahw/Sarf rejections (builder plateau fix): these are
+ *  not soft penalties a coherence bonus can buy back.
+ *  - particle predicate/subject/object, subject = object
+ *  - intransitive Form V/VII/VI/IX with a direct (non-PP) object;
+ *    VI mutual / V middle license only a governed PP object
+ *    (مع/على/بين/ل/إلى immediately after the verb)
+ *  - adjunct PP as object: object chunk is PP-headed and the
+ *    preposition does not immediately govern after the verb
+ *  - gender clash: imperfect ت- verb with definite masculine
+ *    singular subject, ي- verb with ة-feminine singular subject
+ *    (morphology gender from unzipper when it has a verb
+ *    candidate, else person-prefix algebra) */
+export function hardReject(a: SoilAtom, args: string[]): boolean {
+  const t = toks(a.provenance.claim);
+  const pred = strip(a.predicate).replace(/^و/, '');
+  const [subj, obj] = args;
+  if (PARTICLE.has(pred) && !REL_OK.has(a.predicate)) return true;
+  if (subj && (PARTICLE.has(subj) || /^[يتنأ][\u0621-\u064a]{3,}$/.test(subj.split('_')[0]) && !/^ال/.test(subj))) return true;
+  if (obj && PARTICLE.has(obj)) return true;
+  if (subj && obj && subj === obj) return true;
+  if (REL_OK.has(a.predicate)) return false;
+  const pPos = t.findIndex((w) => strip(w).replace(/^و/, '') === pred);
+  const chunks = npChunks(a.provenance.claim);
+  const objChunk = obj ? chunks.find((c) => c.k === obj) : undefined;
+  const govPrep = pPos >= 0 ? (t[pPos + 1] ?? '').replace(/^و/, '') : '';
+  const governed = PREP.has(govPrep);
+  const form = arFormOf(pred);
+  if (obj && ['V', 'VII', 'VI', 'IX'].includes(form)) {
+    if (!objChunk?.prep) return true; // direct object on intransitive form
+    if (!governed || !['مع', 'على', 'بين', 'ل', 'إلى', 'الى'].includes(govPrep)) return true;
+  }
+  if (obj && objChunk?.prep && !governed) return true; // adjunct PP as object
+  if (subj && /^[يت]/.test(pred) && !arEncliticObject(pred)) {
+    const vc = unzipWord(pred, DEFAULT_LEXICON).candidates.find((c) => c.pos === 'V');
+    const verbFem = vc ? vc.gender === 'F' : /^ت/.test(pred);
+    const subjFem = isFem(subj), subjPlural = isPlural(subj);
+    // SVO order: full agreement required. VSO order: verb may
+    // stay masculine singular before a feminine subject (Nahw),
+    // so only a subject-before-verb clash is a hard violation.
+    const sPos = chunks.find((c) => c.k === subj)?.pos ?? -1;
+    if (!subjPlural && verbFem !== subjFem && isDef(subj) && sPos >= 0 && pPos >= 0 && sPos < pPos) return true;
+  }
+  return false;
+}
+
 /** Per-equation dimension score: order, agreement, definiteness,
  *  case/place, valency-by-form, material root, garbage shapes. */
 export function equationScore(a: SoilAtom, args: string[]): number {
+  if (hardReject(a, args)) return -1000;
   const t = toks(a.provenance.claim);
   const pred = strip(a.predicate).replace(/^و/, '');
   const pPos = t.findIndex((w) => strip(w).replace(/^و/, '') === pred || key(w) === key(pred));
@@ -93,13 +142,14 @@ export function equationScore(a: SoilAtom, args: string[]): number {
 interface Cand { atom: SoilAtom | null; score: number; original: boolean }
 
 function candidates(a: SoilAtom): Cand[] {
-  const out: Cand[] = [{ atom: a, score: equationScore(a, a.args) + 2, original: true }]; // prior for skeleton
+  const out: Cand[] = [{ atom: a, score: equationScore(a, a.args), original: true }]; // no skeleton handicap
   const seen = new Set([a.args.join('|')]);
   const push = (args: string[]) => {
     const k = args.join('|');
     if (!args.length || seen.has(k) || (args.length === 2 && args[0] === args[1])) return;
     seen.add(k);
-    out.push({ atom: { ...a, args }, score: equationScore(a, args) - 1.5, original: false }); // rival-reading penalty
+    if (hardReject(a, args)) return; // hard Nahw/Sarf violation: not a candidate at any price
+    out.push({ atom: { ...a, args }, score: equationScore(a, args), original: false });
   };
   if (a.args.length === 2) { push([a.args[1], a.args[0]]); if (!REL_OK.has(a.predicate)) push([a.args[0]]); }
   const chunks = [...new Set(npChunks(a.provenance.claim).filter((c) => !c.prep).map((c) => c.k))]
@@ -109,7 +159,9 @@ function candidates(a: SoilAtom): Cand[] {
     if (a.args.length === 2 && c !== a.args[1] && c !== a.args[0]) push([a.args[0], c]);
   }
   out.push({ atom: null, score: 0, original: false }); // drop: no production
-  return out.sort((x, y) => y.score - x.score).slice(0, 8);
+  const kept = out.sort((x, y) => y.score - x.score).slice(0, 8);
+  if (!kept.some((c) => c.original)) kept.push(out.find((c) => c.original)!);
+  return kept;
 }
 
 /** Coherence between two chosen equations in one claim/document. */

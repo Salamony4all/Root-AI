@@ -152,7 +152,9 @@ export async function buildVerifierPacket(
   if (reasoning) {
     proseParts.push(reasoning.status === 'UNPROVED'
       ? reasoning.abduction!.question
-      : `Yes — that follows from what we gathered earlier. Still yours to verify.`);
+      : reasoning.status === 'PROVED_FALSE'
+        ? `No — that contradicts what we gathered earlier. Still yours to verify.`
+        : `Yes — that follows from what we gathered earlier. Still yours to verify.`);
   } else if (soil?.claims.length) {
     proseParts.push(soil.claims.join(' '));
   } else if (soil) {

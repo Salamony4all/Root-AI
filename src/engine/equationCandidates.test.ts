@@ -70,3 +70,28 @@ test('solver economics: margin accounting includes novel opportunity cost', () =
   assert.ok(!r.adopted || r.margin >= 2);
   assert.ok(r.atoms.some((a) => a.predicate === 'istiara')); // skeleton figurative typing not bought out by novel is_a
 });
+import { partitionClause, parseDocumentClaimsPartition, verbInfo } from './equationCandidates';
+test('partition: disjoint spans, VSO valency satisfied, adjunct PP not object', () => {
+  const p = partitionClause('يكتب الطالب الدرس في المكتبة.', 'smoke');
+  assert.ok(p); assert.equal(p!.atom.args[0], 'الطالب'); assert.equal(p!.atom.args[1], 'الدرس');
+  const spans = [p!.spans.verb, p!.spans.subject!, p!.spans.object!, ...p!.spans.adjuncts];
+  const toksUsed = spans.flatMap(([a, b]) => Array.from({ length: b - a + 1 }, (_, q) => a + q));
+  assert.equal(new Set(toksUsed).size, toksUsed.length); // disjoint: one role per token
+  assert.ok(p!.spans.adjuncts.length >= 1);
+});
+test('partition: past verb via morphology, intransitive VII no direct object', () => {
+  assert.equal(verbInfo('كتب')?.mood, 'past');
+  assert.equal(verbInfo('ينكسر')?.form, 'VII');
+  assert.equal(verbInfo('الطالب'), null);
+  assert.equal(verbInfo('جزء'), null); // bare past-I noun shape needs lexicon verb
+  const p = partitionClause('انكسر الزجاج في المطبخ.', 'smoke');
+  assert.ok(p); assert.equal(p!.atom.args.length, 1);
+  const atoms = parseDocumentClaimsPartition('كتب الطالب الدرس. العلم هو النور.', 'smoke');
+  assert.ok(atoms.some((a) => a.predicate === 'كتب'));
+  assert.ok(atoms.every((a) => a.verified === false));
+});
+test('partition negatives: question nothing, ضرب موسى عيسى no role pair', () => {
+  assert.equal(parseDocumentClaimsPartition('هل العلم نور؟', 'smoke').length, 0);
+  const tie = parseDocumentClaimsPartition('ضرب موسى عيسى.', 'smoke');
+  assert.ok(!tie.some((a) => a.args.includes('موسى') && a.args.includes('عيسى')));
+});

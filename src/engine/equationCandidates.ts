@@ -1,6 +1,9 @@
 import type { SoilAtom, ProvenanceTier } from './soilIr';
 import { parseDocumentClaims, normalizeSoilKey, arFormOf, arVerbRoot, arRelationOf, arEncliticObject, soilRootOf } from './clauseParser';
-import { equationScore, coherence } from './compositionSolver';
+import { equationScore, coherence, hardReject } from './compositionSolver';
+import { unzipWord } from './unzipper';
+import { DEFAULT_LEXICON } from './lexicon';
+import { VERB_FORMS_I_TO_X } from './morphology';
 
 /**
  * Equation candidate generation (core, Arabic as code).
@@ -58,18 +61,66 @@ function npChunks(t: string[]): Chunk[] {
       for (let q = 0; q < parts.length; q++) out.push({ k: key(parts[q]), pos: i + q, end: i + q, prep: q === 0 ? prep : false });
     } else if (/^[\u0621-\u064a]{3,}$/.test(w) && !PARTICLE.has(w) && !PREP.has(w)
       && i + 1 < t.length && /^ال[\u0621-\u064a]{2,}$/.test(t[i + 1].replace(/^و(?=ال)/, ''))
-      && !/^[يتنأ][\u0621-\u064a]{2,}$/.test(w)) {
+      && !verbInfo(w)) {
       out.push({ k: key(`${w} ${t[i + 1].replace(/^و(?=ال)/, '')}`), pos: i, end: i + 1, prep });
     }
   }
   return out.filter((c) => c.k && !PARTICLE.has(c.k));
 }
 
-const isVerb = (w: string) => {
-  const v = w.replace(/^و(?=[يتنأ])/, '');
-  return /^[يتنأ][\u0621-\u064a]{2,}$/.test(v) && !PARTICLE.has(v) && !/^ال/.test(v)
-    && !/^(يكون|تكون|يمكن|يتم|يجب|ينبغي|يبدو|تبدو)$/.test(v) && !/ة$/.test(v) && !/^أ[ء-ي]{3}$/.test(v);
-};
+export interface VerbInfo { surface: string; root: string; form: string; mood: string; gender: 'M' | 'F'; passive: boolean; source: 'unzipper' | 'template' }
+const MODAL = new Set(['يكون','تكون','يمكن','يتم','يجب','ينبغي','يبدو','تبدو','كان','كانت','ليس','ليست']);
+/** Real morphology verb detection (builder plateau fix):
+ *  1. unzipper.ts candidates over lexicon.ts (pos V, verbForm
+ *     I-X, mood past/indicative/passive pattern, gender). A token
+ *     the lexicon knows only as a noun is not a verb.
+ *  2. Template fallback from VERB_FORMS_I_TO_X skeletons for
+ *     roots outside the seed lexicon: imperfect person-prefix +
+ *     form stem (يستفعل X, ينفعل VII, يتفاعل VI, يفتعل VIII,
+ *     يتفعل V, يفاعل III, يفعل I/II/IV) and distinctive past
+ *     stems (استفعل/انفعل/تفاعل/افتعل/تفعل). Bare past Form I
+ *     (فعل) requires an unzipper verb candidate, so جزء/علم
+ *     nouns never become verb slots. No /^[يتنأ]/ regex alone. */
+export function verbInfo(wRaw: string): VerbInfo | null {
+  const w = strip(wRaw).replace(/^و(?=[\u0621-\u064a]{3,})/, '');
+  if (!w || PARTICLE.has(w) || PREP.has(w) || MODAL.has(w) || /^ال/.test(w) || /ة$/.test(w)) return null;
+  const uz = unzipWord(wRaw.replace(/^و/, ''), DEFAULT_LEXICON);
+  const vc = uz.candidates.find((c) => c.pos === 'V');
+  if (vc) {
+    const passive = /يُ|فُعِل|فُعِّل|أُفْعِل|اُسْتُفْعِل|يُفْعَل|يُفَعَّل/.test(vc.pattern) || /^يُ/.test(wRaw);
+    return { surface: w, root: vc.root, form: vc.verbForm ?? arFormOf(w), mood: vc.mood ?? 'indicative', gender: vc.gender, passive, source: 'unzipper' };
+  }
+  if (uz.candidates.length && uz.candidates.every((c) => c.pos !== 'V')) return null; // lexicon knows it as noun/particle
+  const forms = new Set(VERB_FORMS_I_TO_X.map((f) => f.form));
+  const mk = (form: string, mood: string): VerbInfo | null => forms.has(form as never)
+    ? { surface: w, root: arVerbRoot(w), form, mood, gender: /^ت/.test(w) || /ت$/.test(w) && mood === 'past' ? 'F' : 'M', passive: /^يُ/.test(wRaw), source: 'template' } : null;
+  // imperfect: person prefix + form stem
+  const imp = w.match(/^[يتنأ]([\u0621-\u064a]{3,})$/);
+  if (imp) {
+    const stem = imp[1];
+    if (/^ست[\u0621-\u064a]{3}$/.test(stem)) return mk('X', 'indicative');
+    if (/^ن[\u0621-\u064a]{3}$/.test(stem)) return mk('VII', 'indicative');
+    if (/^ت[\u0621-\u064a]ا[\u0621-\u064a]{2}$/.test(stem)) return mk('VI', 'indicative');
+    if (/^[\u0621-\u064a]ت[\u0621-\u064a]{2}$/.test(stem)) return mk('VIII', 'indicative');
+    if (/^ت[\u0621-\u064a]{3}$/.test(stem)) return mk('V', 'indicative');
+    if (/^[\u0621-\u064a]ا[\u0621-\u064a]{2}$/.test(stem)) return mk('III', 'indicative');
+    if (/^[\u0621-\u064a]{3,4}$/.test(stem)) return mk('I', 'indicative');
+    return null;
+  }
+  // distinctive past stems
+  if (/^است[\u0621-\u064a]{3}$/.test(w)) return mk('X', 'past');
+  if (/^ان[\u0621-\u064a]{3}$/.test(w)) return mk('VII', 'past');
+  if (/^ت[\u0621-\u064a]ا[\u0621-\u064a]{2}$/.test(w)) return mk('VI', 'past');
+  if (/^ا[\u0621-\u064a]ت[\u0621-\u064a]{2}$/.test(w)) return mk('VIII', 'past');
+  if (/^ت[\u0621-\u064a]{3}$/.test(w)) return mk('V', 'past');
+  if (/^أ[\u0621-\u064a]{3}$/.test(w)) return mk('IV', 'past');
+  return null;
+}
+const isVerb = (w: string) => verbInfo(w) !== null;
+/** Forms I-X valency: V/VII/VI/IX intransitive (governed PP
+ *  only), I/II/III/IV/VIII/X transitive-capable. */
+export const formValency = (form: string): 'intransitive' | 'transitive' =>
+  ['V', 'VII', 'VI', 'IX'].includes(form) ? 'intransitive' : 'transitive';
 
 let seq = 0;
 function mkAtom(predicate: string, args: string[], claim: string, source: string, tier: ProvenanceTier, pol: 'POSITIVE' | 'NEGATIVE', verb?: string): SoilAtom {
@@ -113,9 +164,9 @@ export function generateEquationCandidates(text: string, source: string, tier: P
     for (let i = 0; i < t.length; i++) {
       if (!isVerb(t[i])) continue;
       if (i > 0 && /^(هو|هي)$/.test(t[i - 1])) continue; // nominal predicate, not verb slot
-      const verb = t[i].replace(/^و(?=[يتنأ])/, '');
+      const info = verbInfo(t[i])!; const verb = info.surface;
       const pol = negBefore(i) ? 'NEGATIVE' as const : 'POSITIVE' as const;
-      const form = arFormOf(verb);
+      const form = info.form;
       const intransitive = ['VII', 'V', 'VI'].includes(form);
       // maximal NP only: subsumed chunk (الزاوي inside
       // الزخم الزاوي) is not a rival boundary.
@@ -137,7 +188,7 @@ export function generateEquationCandidates(text: string, source: string, tier: P
         relSubj = (/ي[ة]?$/.test(head) || /^[\u0621-\u064a]{2}ي[\u0621-\u064a][ة]?$/.test(head))
           && /^[بل]?[\u0621-\u064a]{3,}$/.test(beforeHead) && !/^ال/.test(beforeHead) && !PARTICLE.has(beforeHead)
           ? key(`${beforeHead.replace(/^[بل]/, '')} ${head}`) : key(head);
-      } else if (/^و[يتنأ]/.test(t[i]) && boundSubj) {
+      } else if (/^و/.test(t[i]) && boundSubj) {
         relSubj = boundSubj; // القوة التي تؤثر ... وتؤدي: coordinated relative
       }
       if (relSubj) boundSubj = relSubj;
@@ -190,13 +241,14 @@ export function solveEquationGeneration(text: string, source: string, tier: Prov
   const skelKeys = new Set(skeleton.map((a) => `${a.predicate}|${a.args.join(',')}|${a.polarity}`));
   const novel = generated.filter((a) => !skelKeys.has(`${a.predicate}|${a.args.join(',')}|${a.polarity}`));
   interface Cand { atom: SoilAtom | null; score: number; original: boolean }
-  const groups: Cand[][] = skeleton.map((a) => [{ atom: a, score: equationScore(a, a.args) + 2, original: true }, { atom: null, score: 0, original: false }]);
+  const groups: Cand[][] = skeleton.map((a) => [{ atom: a, score: equationScore(a, a.args), original: true }, { atom: null, score: 0, original: false }]); // no +2 handicap
   const groupOf = (a: SoilAtom) => skeleton.findIndex((s) => s.provenance.claim === a.provenance.claim && (s.predicate === a.predicate || s.root === a.root));
   const novelGroups = new Map<string, Cand[]>();
-  const OPPORTUNITY = 4; // score of minting nothing for a novel slot
+  const OPPORTUNITY = 0; // minting nothing scores 0; no null:4 accounting bug
   for (const g of novel) {
-    const sc = equationScore(g, g.args) - 2; // generation penalty vs skeleton prior
-    if (sc < 4) continue; // weak equation: never adopted
+    if (hardReject(g, g.args)) continue; // hard Nahw/Sarf violation never adopted
+    const sc = equationScore(g, g.args); // no -2 generation handicap
+    if (sc <= 0) continue; // weak equation: never adopted
     const gi = groupOf(g);
     if (gi >= 0) {
       // No cross-subsidy: a replacement must individually beat
@@ -207,7 +259,7 @@ export function solveEquationGeneration(text: string, source: string, tier: Prov
     } else {
       // Novel equation must beat its opportunity cost by margin
       // on its own equation score, before coherence bonuses.
-      if (sc <= OPPORTUNITY + 1) continue;
+      if (sc <= OPPORTUNITY + 1) continue; // novel must clear margin on its own score
       const k = `${g.provenance.claim}|${g.predicate}`; // rivals for one slot: choose at most one
       if (!novelGroups.has(k)) novelGroups.set(k, [{ atom: null, score: OPPORTUNITY, original: true }]);
       novelGroups.get(k)!.push({ atom: g, score: sc, original: false });
@@ -229,7 +281,7 @@ export function solveEquationGeneration(text: string, source: string, tier: Prov
   // Baseline = all-original picks, INCLUDING novel-group null
   // opportunity scores the beam also collects. Omitting them
   // inflated margin by 4 per novel group (accounting bug).
-  const origScore = skeleton.reduce((s, a) => s + equationScore(a, a.args) + 2, 0)
+  const origScore = skeleton.reduce((s, a) => s + equationScore(a, a.args), 0)
     + novelGroups.size * OPPORTUNITY
     + skeleton.reduce((s, a, i) => s + skeleton.slice(0, i).reduce((s2, b) => s2 + coherence(b, a) * (b.provenance.claim === a.provenance.claim ? 1 : 0.5), 0), 0);
   const best = beam[0];
@@ -240,4 +292,142 @@ export function solveEquationGeneration(text: string, source: string, tier: Prov
 
 export function parseDocumentClaimsEquationGen(text: string, source: string, tier: ProvenanceTier = 'WEB_PROSE'): SoilAtom[] {
   return solveEquationGeneration(text, source, tier).atoms;
+}
+
+/**
+ * Disjoint token-span clause partitioner (builder plateau fix).
+ * Each token gets at most one role: verb / subject / object /
+ * governed-PP / adjunct-PP. Whole-clause partitions are scored
+ * jointly by valency satisfaction (Forms I-X), minimum
+ * unexplained content tokens, and topic continuity — instead
+ * of isolated atoms competing token-by-token, which is how the
+ * same NP became subject in one atom and object in another.
+ * Hard Nahw/Sarf violations are rejected, never soft-penalized.
+ */
+export interface ClausePartition {
+  atom: SoilAtom;
+  spans: { verb: [number, number]; subject: [number, number] | null; object: [number, number] | null; governedPP: [number, number] | null; adjuncts: [number, number][] };
+  unexplained: string[];
+  score: number;
+  verbForm: string;
+  morphology: 'unzipper' | 'template';
+}
+
+const CONTENT = (w: string) => /^[\u0621-\u064a]{2,}$/.test(w) && !PARTICLE.has(w.replace(/^و/, '')) && !PREP.has(w.replace(/^و/, ''));
+
+export function partitionClause(sentence: string, topic = '', source = 'partition', tier: ProvenanceTier = 'WEB_PROSE'): ClausePartition | null {
+  if (/^\s*(هل|أ)\s/.test(sentence) || sentence.includes('؟')) return null;
+  const t = toks(sentence);
+  const chunksAll = npChunks(t);
+  const maximal = chunksAll.filter((c) => !chunksAll.some((d) => d !== c && d.pos <= c.pos && d.end >= c.end && (d.end - d.pos) > (c.end - c.pos)));
+  // disjoint chunk set: longest first, no token reused
+  const usedTok = new Set<number>(); const chunks: Chunk[] = [];
+  for (const c of [...maximal].sort((a, b) => (b.end - b.pos) - (a.end - a.pos) || a.pos - b.pos)) {
+    let overlap = false; for (let q = c.pos; q <= c.end; q++) if (usedTok.has(q)) overlap = true;
+    if (overlap) continue;
+    for (let q = c.pos; q <= c.end; q++) usedTok.add(q);
+    chunks.push(c);
+  }
+  chunks.sort((a, b) => a.pos - b.pos);
+  const negBefore = (i: number) => t.slice(Math.max(0, i - 2), i).some((w) => /^(لا|لم|لن|ليس|ليست)$/.test(w.replace(/^و/, '')));
+  let best: ClausePartition | null = null;
+
+  for (let i = 0; i < t.length; i++) {
+    const info = verbInfo(t[i]);
+    if (!info) continue;
+    if (i > 0 && /^(هو|هي)$/.test(t[i - 1])) continue;
+    const verb = info.surface;
+    const pol = negBefore(i) ? 'NEGATIVE' as const : 'POSITIVE' as const;
+    const govPrepTok = i + 1 < t.length && PREP.has(t[i + 1].replace(/^و/, '')) ? i + 1 : -1;
+    const governedChunk = govPrepTok >= 0 ? chunks.find((c) => c.pos === govPrepTok + 1 || (c.pos > govPrepTok && c.prep)) : undefined;
+    const before = chunks.filter((c) => c.end < i && !c.prep);
+    const after = chunks.filter((c) => c.pos > i && !c.prep);
+    type Role = { k: string; span: [number, number] | null };
+    const subjCands: Role[] = [
+      ...(before.length ? [{ k: before[before.length - 1].k, span: [before[before.length - 1].pos, before[before.length - 1].end] as [number, number] }] : []),
+      ...(after.length ? [{ k: after[0].k, span: [after[0].pos, after[0].end] as [number, number] }] : []),
+      ...(topic ? [{ k: topic, span: null }] : []),
+    ];
+    const objCands: (Role & { governed: boolean })[] = [
+      ...after.map((c) => ({ k: c.k, span: [c.pos, c.end] as [number, number], governed: false })),
+      ...(governedChunk ? [{ k: governedChunk.k, span: [governedChunk.pos, governedChunk.end] as [number, number], governed: true }] : []),
+      { k: '', span: null, governed: false },
+    ];
+    for (const subj of subjCands) for (const obj of objCands) {
+      if (obj.k && obj.k === subj.k) continue;
+      if (subj.span && obj.span && subj.span[0] <= obj.span[1] && obj.span[0] <= subj.span[1]) continue; // disjoint spans
+      const args = obj.k ? [subj.k, obj.k] : [subj.k];
+      const atom = mkAtom(verb, args, sentence, source, tier, pol, verb);
+      atom.root = info.root; atom.wazn = arRelationOf(verb) ? 'IS_A' : `FORM_${info.form}_ACTION`;
+      if (hardReject(atom, args)) continue;
+      // adjunct PP spans: prep + chunk, disjoint from chosen roles
+      const adjuncts: [number, number][] = [];
+      const covered = new Set<number>([i]);
+      const cover = (span: [number, number] | null) => { if (span) for (let q = span[0]; q <= span[1]; q++) covered.add(q); };
+      cover(subj.span); cover(obj.span);
+      if (obj.governed && govPrepTok >= 0) covered.add(govPrepTok);
+      for (const c of chunks) {
+        if (!c.prep) continue;
+        const prepPos = c.pos - 1;
+        if (prepPos >= 0 && !covered.has(c.pos) && !covered.has(prepPos)) {
+          adjuncts.push([prepPos, c.end]); covered.add(prepPos); cover([c.pos, c.end]);
+        }
+      }
+      const unexplained = t.filter((w, q) => CONTENT(w) && !covered.has(q) && q !== i);
+      let score = 0;
+      const valency = formValency(info.form);
+      if (info.passive) score += obj.k ? -2 : 3;
+      else if (valency === 'transitive') score += obj.k ? 3 : 0;
+      else score += obj.k ? (obj.governed ? 3 : -100) : 3;
+      if (score < 0) continue;
+      const sPos = subj.span?.[0] ?? -1, oPos = obj.span?.[0] ?? -1;
+      if (sPos >= 0 && oPos >= 0 && ((i < sPos && sPos < oPos) || (sPos < i && i < oPos))) score += 2; // VSO / SVO order
+      else if (sPos >= 0 && Math.abs(sPos - i) <= 2) score += 1;
+      if (topic && subj.k === topic) score += 2; // topic continuity
+      if (/^ال/.test(subj.k)) score += 1;
+      score += info.source === 'unzipper' ? 2 : 1;
+      score -= 2 * unexplained.length; // minimum unexplained content tokens
+      if (!best || score > best.score) {
+        best = {
+          atom, score, unexplained, verbForm: info.form, morphology: info.source,
+          spans: { verb: [i, i], subject: subj.span, object: obj.governed ? null : obj.span, governedPP: obj.governed ? (govPrepTok >= 0 ? [govPrepTok, obj.span![1]] : obj.span) : null, adjuncts },
+        };
+      }
+    }
+  }
+  return best && best.score >= 4 ? best : null;
+}
+
+/** Partitioner primary; skeleton fallback only on clauses the
+ *  partitioner does not cover (nominal definitions etc.). */
+export function parseDocumentClaimsPartition(text: string, source: string, tier: ProvenanceTier = 'WEB_PROSE'): SoilAtom[] {
+  const out: SoilAtom[] = [];
+  let topic = '';
+  const sentences = text.split(/(?<=[.!?؟])\s+/).filter((s) => s.trim().length > 2);
+  for (const sentence of sentences) {
+    if (/^\s*(هل|أ)\s/.test(sentence) || sentence.includes('؟')) continue;
+    // clause segments: comma / و+verb / relative boundaries
+    const rawToks = sentence.split(/\s+/).filter(Boolean);
+    const segments: string[] = []; let cur: string[] = [];
+    for (let q = 0; q < rawToks.length; q++) {
+      const w = rawToks[q].replace(/[.,;:!?؟،؛()«»""]/g, '');
+      const isBoundary = q > 0 && (/[،؛]$/.test(rawToks[q - 1]) || (/^و/.test(w) && verbInfo(w)) || /^(الذي|التي|الذين)$/.test(w));
+      if (isBoundary && cur.length >= 2) { segments.push(cur.join(' ')); cur = []; }
+      cur.push(rawToks[q]);
+    }
+    if (cur.length) segments.push(cur.join(' '));
+    for (const seg of segments) {
+      const part = partitionClause(seg, topic, source, tier);
+      if (part) {
+        out.push(part.atom);
+        if (!topic) topic = part.atom.args[0];
+      } else {
+        const fb = parseDocumentClaims(seg, source, tier);
+        out.push(...fb);
+        if (!topic && fb.length) topic = fb[0].args[0];
+      }
+    }
+  }
+  const seen = new Set<string>();
+  return out.filter((a) => { const k = `${a.predicate}|${a.args.join(',')}|${a.polarity}`; if (seen.has(k)) return false; seen.add(k); return true; });
 }

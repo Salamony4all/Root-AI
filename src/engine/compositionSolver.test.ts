@@ -43,3 +43,10 @@ test('solver atoms stay unverified with tier preserved', () => {
     for (const a of atoms) { assert.equal(a.verified, false); assert.equal(a.provenance.tier, 'WEB_PROSE'); }
   });
 
+import { hardReject } from './compositionSolver';
+test('hard rejections: intransitive VII direct object, adjunct PP object, gender clash SVO', () => {
+  assert.equal(hardReject(mk('ينكسر', ['الزجاج', 'الحجر'], 'ينكسر الزجاج الحجر'), ['الزجاج', 'الحجر']), true);
+  assert.equal(hardReject(mk('يكتب', ['الطالب', 'المكتبة'], 'يكتب الطالب في المكتبة'), ['الطالب', 'المكتبة']), true);
+  assert.equal(hardReject(mk('يكتب', ['الطالبة', 'الدرس'], 'الطالبة يكتب الدرس'), ['الطالبة', 'الدرس']), true);
+  assert.equal(hardReject(mk('يكتب', ['الطالب', 'الدرس'], 'يكتب الطالب الدرس'), ['الطالب', 'الدرس']), false);
+});
