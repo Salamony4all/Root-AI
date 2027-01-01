@@ -140,14 +140,23 @@ function parseValue(raw: string): { value: SpecValue; valueRef?: string } {
   if (/^-?\d+(\.\d+)?$/.test(t)) return { value: Number(t) };
   if (t === 'true') return { value: true };
   if (t === 'false') return { value: false };
+  // Param / dotted path / idafa chain (<attribute> <entity|param>,
+  // e.g. مخزون المستودع): a reference candidate; parseSystem resolves
+  // it against the action's parameter entities, audit flags the rest.
   if (new RegExp(`^${ID}(?:\\.${ID})*$`, 'u').test(t) && !/^['"]/.test(t))
-    return { value: t, valueRef: t }; // param / path reference; audit resolves
+    return { value: t, valueRef: t };
+  if (new RegExp(`^${ID}\\s+${ID}$`, 'u').test(t))
+    return { value: t, valueRef: t };
   return { value: t.replace(/^['"]|['"]$/g, '') };
 }
+// A path is dotted (param.field), bare (field alone — resolved by
+// idafa algebra against the action's parameter entities), or an
+// idafa construct chain (<attribute> <entity|param>).
+const PATH = `(?:${ID}(?:\\.${ID})*|${ID}\\s+${ID})`;
 function parseConds(raw: string): SysCond[] {
   if (!raw.trim() || raw.trim() === 'always') return [];
   return raw.split(/\s+(?:and|و|&&)\s+/i).map(part => {
-    const m = part.trim().match(new RegExp(`^(${ID}(?:\\.${ID})*)\\s*(==|!=|<=|>=|<|>)\\s*(.+)$`, 'u'));
+    const m = part.trim().match(new RegExp(`^(${PATH})\\s*(==|!=|<=|>=|<|>)\\s*(.+)$`, 'u'));
     if (!m) throw new Error(`unparseable condition: ${part}`);
     return { path: m[1], op: m[2] as SysCond['op'], ...parseValue(m[3]) };
   });
@@ -155,7 +164,7 @@ function parseConds(raw: string): SysCond[] {
 function parseEffects(raw: string): SysEffect[] {
   if (!raw.trim()) return [];
   return raw.split(/[,،]/).map(part => {
-    const m = part.trim().match(new RegExp(`^(${ID}(?:\\.${ID})*)\\s*(\\+=|-=|=)\\s*(.+)$`, 'u'));
+    const m = part.trim().match(new RegExp(`^(${PATH})\\s*(\\+=|-=|=)\\s*(.+)$`, 'u'));
     if (!m) throw new Error(`unparseable effect: ${part}`);
     return { path: m[1], kind: m[2] === '=' ? 'set' : m[2] === '+=' ? 'add' : 'sub',
       ...parseValue(m[3]) } as SysEffect;
@@ -327,24 +336,89 @@ export function parseSystem(text: string): SystemIR {
         !relations.some(r => r.from === e.name && r.field === f.name))
       relations.push({ from: e.name, field: f.name,
         kind: f.type === 'collection' ? 'contains' : 'references', to: f.target });
+  // Idafa algebra for bare / construct-chain field references
+  // (مخزون, مخزون المستودع, مخزون م): a bare field binds to the action
+  // parameter whose entity carries it — only when exactly one
+  // parameter entity carries that field. Ambiguous across entities
+  // or across two params of one entity (from/to both Account.balance)
+  // stays bare for the audit to pinpoint; never guessed. A construct
+  // chain names its entity (definite ال optional) or param directly,
+  // and binds only if that entity carries the field and exactly one
+  // param of the action has that entity type (or the named param).
+  const stripAl = (s: string) => s.replace(/^ال/, '');
+  const resolveFieldRef = (a: SysAction, ref: string): string | null => {
+    if (ref.includes('.')) return null; // already qualified
+    const words = ref.trim().split(/\s+/);
+    const field = words[0];
+    const carriers = a.params.filter(p =>
+      entities.find(e => e.name === p.type)?.fields.some(f => f.name === field));
+    if (words.length === 1) {
+      if (a.params.some(p => p.name === field)) return null; // scalar param
+      return carriers.length === 1 ? `${carriers[0].name}.${field}` : null;
+    }
+    if (words.length !== 2) return null;
+    const named = a.params.find(p => p.name === words[1]);
+    if (named) return carriers.includes(named) ? `${named.name}.${field}` : null;
+    const ofEntity = carriers.filter(p => stripAl(p.type) === stripAl(words[1]));
+    return ofEntity.length === 1 ? `${ofEntity[0].name}.${field}` : null;
+  };
+  const resolveCondRefs = (a: SysAction, conds: SysCond[]) => conds.forEach(c => {
+    const p = resolveFieldRef(a, c.path); if (p) c.path = p;
+    if (c.valueRef) {
+      // Bare value word that is also a member of the compared enum
+      // field stays a literal (حالة == مغلق); otherwise an
+      // unambiguous bare/idafa field is a field reference.
+      const lhs = resolvePathField({ entities } as SystemIR, a, c.path)?.field;
+      const enumLiteral = lhs?.type === 'enum' && (lhs.values ?? []).includes(c.valueRef);
+      const v = enumLiteral ? null : resolveFieldRef(a, c.valueRef);
+      if (v) { c.valueRef = v; c.value = v; }
+    }
+  });
+  for (const a of actions) {
+    resolveCondRefs(a, a.preconditions);
+    a.effects.forEach(e => {
+      const p = resolveFieldRef(a, e.path); if (p) e.path = p;
+      if (e.valueRef) {
+        const lhs = resolvePathField({ entities } as SystemIR, a, e.path)?.field;
+        const enumLiteral = lhs?.type === 'enum' && (lhs.values ?? []).includes(e.valueRef);
+        const v = enumLiteral ? null : resolveFieldRef(a, e.valueRef);
+        if (v) { e.valueRef = v; e.value = v; }
+      }
+    });
+  }
+  for (const f of forbidden) { const a = actions.find(x => x.name === f.action); if (a) resolveCondRefs(a, f.when); }
+  for (const o of overrides) {
+    const a = actions.find(x => x.name === o.action); if (!a) continue;
+    resolveCondRefs(a, o.when);
+    o.bypass = o.bypass.map(b => resolveFieldRef(a, b) ?? b);
+  }
   // Unparameterized actions bind the single entity (backward compatible).
   for (const a of actions) if (!a.params.length && entities.length === 1) {
     const p = entities[0].name.charAt(0).toLowerCase() + entities[0].name.slice(1);
     a.params = [{ name: p, type: entities[0].name }];
-    const fix = (path: string) => path.includes('.') ? path : `${p}.${path}`;
+    const fix = (path: string) => resolveFieldRef(a, path) ??
+      (path.includes('.') || path.includes(' ') ? path : `${p}.${path}`);
     a.preconditions.forEach(c => { c.path = fix(c.path); });
     a.effects.forEach(e => { e.path = fix(e.path); });
     for (const f of forbidden.filter(f => f.action === a.name)) f.when.forEach(c => { c.path = fix(c.path); });
     for (const o of overrides.filter(o => o.action === a.name)) {
       o.when.forEach(c => { c.path = fix(c.path); }); o.bypass = o.bypass.map(fix);
     }
+    resolveCondRefs(a, a.preconditions);
+    for (const f of forbidden.filter(f => f.action === a.name)) resolveCondRefs(a, f.when);
+    for (const o of overrides.filter(o => o.action === a.name)) resolveCondRefs(a, o.when);
   }
   // A bareword is a value reference only if its head is an action param;
-  // otherwise it is an enum/string literal (open, مفتوحة, ...).
+  // otherwise it is an enum/string literal (open, مفتوحة, ...). Dotted
+  // and idafa-chain references stay references so the audit pinpoints
+  // an unresolvable one instead of silently treating it as a literal.
+  const isLiteralBareword = (a: SysAction, ref: string) =>
+    !ref.includes('.') && !ref.includes(' ') &&
+    !a.params.some(p => p.name === ref);
   const resolveRefs = (a: SysAction, conds: SysCond[]) => conds.forEach(c => {
-    if (c.valueRef && !a.params.some(p => p.name === c.valueRef!.split('.')[0])) delete c.valueRef; });
+    if (c.valueRef && isLiteralBareword(a, c.valueRef)) delete c.valueRef; });
   for (const a of actions) { resolveRefs(a, a.preconditions);
-    a.effects.forEach(e => { if (e.valueRef && !a.params.some(p => p.name === e.valueRef!.split('.')[0])) delete e.valueRef; }); }
+    a.effects.forEach(e => { if (e.valueRef && isLiteralBareword(a, e.valueRef)) delete e.valueRef; }); }
   for (const f of forbidden) { const a = actions.find(x => x.name === f.action); if (a) resolveRefs(a, f.when); }
   for (const o of overrides) { const a = actions.find(x => x.name === o.action); if (a) resolveRefs(a, o.when); }
   return { entities, relations, actions, forbidden, overrides,
@@ -493,6 +567,20 @@ export function auditSystem(ir: SystemIR): SpecAudit {
       contradictions.push({ kind: 'unknown', rule: `${r.from}.${r.field}`,
         detail: `relation ${r.kind} to unknown entity ${entityNames.has(r.from) ? r.to : r.from}` });
   }
+  // A bare/idafa field reference that parseSystem could not bind is
+  // either ambiguous (several parameter entities carry the field —
+  // qualify it, e.g. م.مخزون) or unknown; say which, never guess.
+  const bareFieldDetail = (action: SysAction | undefined, ref: string): string | null => {
+    if (!action || ref.includes('.')) return null;
+    const field = ref.trim().split(/\s+/)[0];
+    const carriers = action.params.filter(p =>
+      ir.entities.find(e => e.name === p.type)?.fields.some(f => f.name === field));
+    if (carriers.length > 1)
+      return `ambiguous bare field ${ref} (carried by ${carriers.map(p => `${p.name}:${p.type}`).join(', ')}); qualify with a param`;
+    if (carriers.length === 1 && ref.includes(' '))
+      return `unresolved idafa field ${ref} (entity named does not match the carrying param ${carriers[0].name}:${carriers[0].type})`;
+    return null;
+  };
   const checkPaths = (rule: string, action: SysAction | undefined, conds: SysCond[]) => {
     const eq = new Map<string, SpecValue>(), ne = new Map<string, Set<SpecValue>>();
     const lo = new Map<string, { v: number; incl: boolean }>(), hi = new Map<string, { v: number; incl: boolean }>();
@@ -505,7 +593,8 @@ export function auditSystem(ir: SystemIR): SpecAudit {
         if (!resolved)
           contradictions.push({ kind: 'unknown', rule, detail: `unknown path ${c.path}` });
       } else if (!param)
-        contradictions.push({ kind: 'unknown', rule, detail: `unknown param ${c.path}` });
+        contradictions.push({ kind: 'unknown', rule,
+          detail: bareFieldDetail(action, c.path) ?? `unknown param ${c.path}` });
       if (c.valueRef && !action?.params.some(p => p.name === c.valueRef!.split('.')[0]))
         contradictions.push({ kind: 'unknown', rule, detail: `unknown value reference ${c.valueRef}` });
       // Enum literal audit: comparing an enum field to a non-member can
@@ -567,7 +656,8 @@ export function auditSystem(ir: SystemIR): SpecAudit {
     for (const e of a.effects) {
       const resolved = resolvePathField(ir, a, e.path);
       if (!resolved)
-        contradictions.push({ kind: 'unknown', rule: a.name, detail: `effect on unknown path ${e.path}` });
+        contradictions.push({ kind: 'unknown', rule: a.name,
+          detail: bareFieldDetail(a, e.path) ?? `effect on unknown path ${e.path}` });
       const fld = resolved?.field;
       if (fld?.type === 'date' && !e.valueRef && (e.kind !== 'set' || !isIsoDate(e.value)))
         contradictions.push({ kind: 'contradiction', rule: a.name, detail: `effect ${e.path} = ${String(e.value)} is not an ISO date` });

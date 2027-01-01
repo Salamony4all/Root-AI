@@ -29,6 +29,10 @@ import {
   runAlgebraicTextGeneration,
   type AlgebraicTextBundle,
 } from './algebraicTextGenerator';
+import {
+  parseUnifiedPipelineRequest, runUnifiedPipeline,
+  type UnifiedPipelineResult,
+} from './unifiedPipeline';
 
 /**
  * Verifier loop — bigger-picture transfer of the crossed algebra.
@@ -86,6 +90,8 @@ export interface VerifierPacket {
   roundTrip?: EquivalenceResult | null;
   /** Self-verifying rewrite proof across 5 Balagha registers (unverified). */
   rewriteProof?: RewriteProof | null;
+  /** Unified 4-pillar pipeline (explicit Unified:/وحّد: route only, unverified). */
+  unified?: UnifiedPipelineResult | null;
   unresolved: string[];
   choices: VerifierChoice[];
   /** Soil/growth never marks anything verified. */
@@ -99,26 +105,30 @@ export async function buildVerifierPacket(
   soilFetcher?: SoilFetcher,
   priorSoilAtoms: readonly SoilAtom[] = [],
 ): Promise<VerifierPacket> {
-  const isCodingSeed = looksLikeSystem(seed) || looksLikeSpec(seed);
-  const compareReq = !isCodingSeed ? parseCompareMeaningRequest(seed) : null;
+  // Explicit unified route only (prefix or multi-source+spec); it never
+  // hijacks the lone spec/exact/root/compare routes below.
+  const unifiedReq = parseUnifiedPipelineRequest(seed);
+  const unified = unifiedReq ? runUnifiedPipeline(unifiedReq) : null;
+  const isCodingSeed = !unified && (looksLikeSystem(seed) || looksLikeSpec(seed));
+  const compareReq = !unified && !isCodingSeed ? parseCompareMeaningRequest(seed) : null;
   const roundTrip = compareReq ? compareMeaning(compareReq.source, compareReq.target) : null;
-  const exactAlgebra = !isCodingSeed && !compareReq && looksLikeExactQuery(seed) ? solveExactSystem(seed) : null;
+  const exactAlgebra = !unified && !isCodingSeed && !compareReq && looksLikeExactQuery(seed) ? solveExactSystem(seed) : null;
   const seedWordCount = seed.trim().split(/\s+/).filter(Boolean).length;
   // A pasted long document that merely contains a URL is a document,
   // not a direct-URL fetch turn (builder e2dc0a1 regression: hugeDoc).
   const hasPublicUrl = seedWordCount < 60 && /https?:\/\/[^\s<>"'`)\]]+/i.test(seed);
   const isExplicitArabicWebQuery = /^(?:لماذا|ابحث\s+عن|ابحث\s+في\s+الويب|اقرأ\s+الرابط|افتح\s+الرابط)\b/.test(seed.trim());
-  const algebraicTextReq = !isCodingSeed && !compareReq && !exactAlgebra && !hasPublicUrl ? parseAlgebraicTextRequest(seed) : null;
+  const algebraicTextReq = !unified && !isCodingSeed && !compareReq && !exactAlgebra && !hasPublicUrl ? parseAlgebraicTextRequest(seed) : null;
   const algebraicTextRun = algebraicTextReq ? runAlgebraicTextGeneration(algebraicTextReq, corpus) : null;
-  const root = !isCodingSeed && !hasPublicUrl && (algebraicTextReq?.root ?? parseRootSeed(seed) ?? seed.match(/^([\u0621-\u064A])[-ـ]([\u0621-\u064A])[-ـ]([\u0621-\u064A])$/))
+  const root = !unified && !isCodingSeed && !hasPublicUrl && (algebraicTextReq?.root ?? parseRootSeed(seed) ?? seed.match(/^([\u0621-\u064A])[-ـ]([\u0621-\u064A])[-ـ]([\u0621-\u064A])$/))
     ? (algebraicTextReq?.root ?? parseRootSeed(seed) ?? seed.replace(/ـ/g, '-'))
     : null;
   const family = root ? generateRootFamily(root, corpus) : [];
   const wordCount = seed.trim().split(/\s+/).filter(Boolean).length;
-  const isDocument = !isCodingSeed && !compareReq && !exactAlgebra && !hasPublicUrl && !algebraicTextReq && wordCount >= 60 && !/^---\s*\n[\s\S]*?\n---/.test(seed.trim()) && !seed.trim().endsWith('?') && !seed.trim().endsWith('؟');
-  const isArabicSentence = !isCodingSeed && !compareReq && !exactAlgebra && !hasPublicUrl && !algebraicTextReq && !isExplicitArabicWebQuery && !isDocument && /[\u0621-\u064A]/.test(seed) && wordCount >= 3 && !root;
+  const isDocument = !unified && !isCodingSeed && !compareReq && !exactAlgebra && !hasPublicUrl && !algebraicTextReq && wordCount >= 60 && !/^---\s*\n[\s\S]*?\n---/.test(seed.trim()) && !seed.trim().endsWith('?') && !seed.trim().endsWith('؟');
+  const isArabicSentence = !unified && !isCodingSeed && !compareReq && !exactAlgebra && !hasPublicUrl && !algebraicTextReq && !isExplicitArabicWebQuery && !isDocument && /[\u0621-\u064A]/.test(seed) && wordCount >= 3 && !root;
   const partialProof = isArabicSentence ? composeClauseProof(seed, corpus) : null;
-  const soil = !isCodingSeed && !compareReq && !exactAlgebra && !algebraicTextReq && soilFetcher ? await growOpenWorldAnswer(seed, soilFetcher) : null;
+  const soil = !unified && !isCodingSeed && !compareReq && !exactAlgebra && !algebraicTextReq && soilFetcher ? await growOpenWorldAnswer(seed, soilFetcher) : null;
   const documentAtoms = isDocument ? parseDocumentClaims(seed, 'pasted document', 'STRUCTURED') : [];
   const beamAtoms = partialProof ? atomsFromClauseProof(partialProof, 'beam reading', 'STRUCTURED') : [];
   const soilAtoms = algebraicTextRun?.atoms.length
@@ -132,13 +142,13 @@ export async function buildVerifierPacket(
   // the try/catch is belt-and-braces so a spec seed can never crash a turn.
   let specCode: CompiledSpec | null = null;
   let systemCode: CompiledSystem | null = null;
-  if (looksLikeSystem(seed)) { try { systemCode = compileSystem(seed); } catch { systemCode = null; } }
-  else if (looksLikeSpec(seed)) { try { specCode = compileSpec(seed); } catch { specCode = null; } }
-  const commandCard0 = !isCodingSeed && !compareReq && !exactAlgebra && !algebraicTextReq ? buildApprovalCard(seed) : null;
+  if (!unified && looksLikeSystem(seed)) { try { systemCode = compileSystem(seed); } catch { systemCode = null; } }
+  else if (!unified && looksLikeSpec(seed)) { try { specCode = compileSpec(seed); } catch { specCode = null; } }
+  const commandCard0 = !unified && !isCodingSeed && !compareReq && !exactAlgebra && !algebraicTextReq ? buildApprovalCard(seed) : null;
   const commandCard = commandCard0 && ['SPECIFIED','PARTIAL','BLOCKED'].includes(commandCard0.spec.status) ? commandCard0 : null;
-  const goal = !isCodingSeed && !compareReq && !exactAlgebra && !algebraicTextReq ? parseSoilGoal(seed) : null;
+  const goal = !unified && !isCodingSeed && !compareReq && !exactAlgebra && !algebraicTextReq ? parseSoilGoal(seed) : null;
   const reasoning = goal && priorSoilAtoms.length ? solveSoilGoal(goal, priorSoilAtoms) : null;
-  const algebraicText: AlgebraicTextBundle | null =
+  const algebraicText: AlgebraicTextBundle | null = unified ? null :
     algebraicTextRun?.bundle ??
     (root
       ? composeFluentTextFromRoot(root, corpus, { preferredLanguage: 'bilingual', preferredRegister: 'neutral' })
@@ -163,12 +173,15 @@ export async function buildVerifierPacket(
     ? instantiateSchema(schema0, { '?x1': transfer[1].toLowerCase(), '?x2': (transfer[2] ?? transfer[1]).toLowerCase() }) : [];
 
   const unresolved = [
+    ...(unified?.furqanQuestions.map((f) => f.questionEn) ?? []),
+    ...(unified?.unknowns ?? []),
     ...(partialProof?.unresolvedClauses ?? []),
     ...(partialProof?.clauses.flatMap((c) => c.unresolved) ?? []),
     ...(soil?.unresolved ?? []),
   ].filter((v, i, a) => a.indexOf(v) === i);
 
   const growthParts: string[] = [];
+  if (unified) growthParts.push(`Unified 4-pillar pipeline (unverified):\n${unified.traceEn.join('\n')}`);
   if (family.length) {
     growthParts.push(
       `Family of ${root} (unverified growth): ` +
@@ -208,6 +221,7 @@ export async function buildVerifierPacket(
   // no verified:false, no chunk/coverage/status vocabulary. The
   // collapsed card carries all of that, plus the unverified marker.
   const proseParts: string[] = [];
+  if (unified) proseParts.push(/وحّد|وحد|المسار الموح/.test(seed) ? unified.summaryAr : unified.summaryEn);
   if (exactAlgebra) proseParts.push(/[؀-ۿ]/.test(seed) ? exactAlgebra.proseAr : exactAlgebra.prose);
   if (roundTrip) proseParts.push(/[؀-ۿ]/.test(seed) ? roundTrip.summaryAr : roundTrip.summaryEn);
   if (systemCode) proseParts.push(systemCode.prose);
@@ -282,10 +296,11 @@ export async function buildVerifierPacket(
     exactAlgebra,
     roundTrip,
     rewriteProof,
+    unified,
     unresolved,
     choices,
     verified: false,
-    sources: soil?.sources ?? [],
+    sources: soil?.sources ?? (unifiedReq?.sources?.map((s) => s.name ?? s.source ?? '').filter(Boolean) ?? []),
   };
 }
 

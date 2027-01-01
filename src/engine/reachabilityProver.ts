@@ -785,3 +785,8 @@ export function proveReachability(ir: SystemIR, opts: ProveOptions = {}): Reacha
 }
 export const proveSystemReachability = proveReachability;
 export const analyzeReachability = proveReachability;
+// Unbounded symbolic invariant prover (abstract interpretation over exact
+// rationals); re-exported here so safety callers have one entry module.
+// Backward compatible: bounded report shape above is unchanged.
+export { proveUnbounded, proveSafety, verifyUnboundedCertificate } from './symbolicInvariantProver';
+export type { SymbolicInvariantReport, UnboundedCertificate, UnboundedStatus } from './symbolicInvariantProver';

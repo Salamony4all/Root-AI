@@ -1,5 +1,5 @@
 import type { SoilAtom, ProvenanceTier } from './soilIr';
-import { extractRootFromBareStem } from './unzipper';
+import { extractRootFromBareStem, unzipWord } from './unzipper';
 import { DEFAULT_LEXICON } from './lexicon';
 import { resolveDiscourse, isEntityLike } from './discourseGraph';
 import { applySkeletonGrammar } from './skeletonGrammar';
@@ -300,6 +300,214 @@ export function parseArabicClause(clause:string,prov:SoilAtom['provenance'],topi
   // place/time dimension, never subject/predicate; strip and parse rest)
   if(/^(وفي|في)$/.test(toks[0])&&/^(سنة|عام)$/.test(toks[1]??'')&&/^\d{3,4}$/.test(toks[2]??'')) toks=toks.slice(3);
   if(/^(عام|سنة)$/.test(toks[0])&&/^\d{3,4}$/.test(toks[1]??'')) toks=toks.slice(2);
+  // ---- Fronting / taqdim: roles by case, preposition, voice and
+  // agreement, never by token position alone. PP-fronted adjunct
+  // (في المدينة تسبب الرياح...), agent-fronted passive (بواسطة
+  // الطالب كُتِب الدرس), causal-fronted (بسبب الرياح ترتفع
+  // الأمواج), object-fronted with resumptive enclitic (الدرس
+  // كتبه الطالب / ارتفاع الأمواج في المدينة تسببه الرياح),
+  // case-marked OVS (الدرسَ كتب الطالبُ), and subject/object
+  // fronting disambiguated by verb-subject gender agreement
+  // (الرسالة كتب الطالب: masc verb cannot agree with fem الرسالة,
+  // so الرسالة is the fronted object). Ambiguous unvocalized order
+  // with matching agreement everywhere is NOT guessed.
+  {
+    const bareTok=(t:string)=>t.replace(/[\u064b-\u0652\u0640]/g,'');
+    const verbGender=(t:string):'M'|'F'|null=>{
+      const w=bareTok(t);
+      if(/^ي[\u0621-\u064a]{2,}$/.test(w))return 'M'; // imperfect 3ms
+      if(/^(تت|تن|تست)[\u0621-\u064a]{2,}$/.test(w))return 'F'; // imperfect 3fs derived stem
+      if(/[\u0621-\u064a]ت$/.test(w)&&!/^ت/.test(w)&&w.length>=4)return 'F'; // past 3fs كتبت/قرأت
+      if(/^ت[\u0621-\u064a]{3}$/.test(w)||/^ت[\u0621-\u064a]ا[\u0621-\u064a]{2}$/.test(w))return null; // V/VI past masc vs imperfect fem: ambiguous
+      if(/^[\u0621-\u064a]{3}$/.test(w)||/^أ[\u0621-\u064a]{3}$/.test(w)||/^(است|ان)[\u0621-\u064a]{3}$/.test(w)||/^ا[\u0621-\u064a]ت[\u0621-\u064a]{2}$/.test(w))return 'M'; // past 3ms (incl. hollow قال/جاء)
+      return null;
+    };
+    const verbLike=(t:string):boolean=>{
+      const w=bareTok(t);
+      if(!w||/^ال/.test(w)||/ة$/.test(w)||AR_PREP.has(w))return false;
+      if(/^(يمكن|يجب|ينبغي|يجوز|يحظر|يمنع|يلزم|يتعين|يسمح|يكون|تكون)$/.test(w))return false; // modal/copula closed class, never lexical verb slot
+      if(/^(است|ان)[\u0621-\u064a]{3}ت?$/.test(w)||/^ا[\u0621-\u064a]ت[\u0621-\u064a]{2}ت?$/.test(w))return true; // distinctive derived past
+      if(/^[يتنأ][\u0621-\u064a]{3,}$/.test(w)&&!/^أ[\u0621-\u064a]{2}ا[\u0621-\u064a]$/.test(w))return true; // imperfect (not أفعال noun)
+      // Bare past triliteral / أفعل: verb only if the lexicon algebra
+      // knows a verb candidate (كتب V) — noun predicates (سبب/نوع)
+      // with no verb candidate stay nominal, never minted as verbs.
+      // Hollow past CاC (قال/جاء/زاد: weak middle radical surfaces
+      // as ا) is a verb shape in verb slot.
+      if(/^[\u0621-\u064a]ا[\u0621-\u064a]$/.test(w))return true;
+      if(w.length===4&&w[1]===w[2]&&w[3]==='ت')return true; // doubled past 3fs سبّبت (shadda stripped)
+      if(/^[\u0621-\u064a]{3}ت?$/.test(w)||/^أ[\u0621-\u064a]{3}ت?$/.test(w))
+        return unzipWord(w,DEFAULT_LEXICON).candidates.some(c=>c.pos==='V');
+      return false;
+    };
+    const npGender=(np:ArNP):boolean=>arFem(np.text.split('_')[0]); // true = feminine
+    const adjunctOnly=(rest:string[]):boolean=>rest.length===0||AR_PREP.has(rest[0])||/^[بل]ال/.test(rest[0]??'');
+    // Case-marked roles (vocalized surface reaching the parser):
+    // nominative NP = subject, accusative NP = object, any order.
+    {
+      const caseOf=(t:string):'Nom'|'Acc'|null=>/[ٌُ]$/.test(t)?'Nom':/[ًَ]ا?$/.test(t)?'Acc':null;
+      const vi=toks.findIndex((t,i)=>i<=3&&verbLike(t)&&!caseOf(t));
+      if(vi>=0&&toks.length>=3){
+        const before=toks.slice(0,vi),after=toks.slice(vi+1);
+        const npAt=(ts:string[])=>ts.length?arNPAt(ts.map(bareTok),0,'subject'):null;
+        const headCase=(ts:string[],np:ArNP|null)=>np?caseOf(ts[np.end-1]):null;
+        let subj:ArNP|null=null,obj:ArNP|null=null;
+        const b=npAt(before),a=npAt(after);
+        if(b&&a&&before.length===b.end&&adjunctOnly(after.slice(a.end).map(bareTok))){
+          const cb=headCase(before,b),ca=headCase(after,a);
+          if(cb==='Nom'&&ca==='Acc'){subj=b;obj=a;}
+          else if(cb==='Acc'&&ca==='Nom'){subj=a;obj=b;}
+        }else if(!before.length&&a){
+          const rest=after.slice(a.end);const a2=npAt(rest);
+          if(a2&&adjunctOnly(rest.slice(a2.end).map(bareTok))){
+            const ca=headCase(after,a),ca2=headCase(rest,a2);
+            if(ca==='Nom'&&ca2==='Acc'){subj=a;obj=a2;}
+            else if(ca==='Acc'&&ca2==='Nom'){subj=a2;obj=a;}
+          }
+        }
+        if(subj&&obj){const verb=bareTok(toks[vi]);emit(arVerbRoot(verb),'FORM_I_ACTION',clean(verb),[subj.text,obj.text]);return{atoms,topic:topic||subj.text};}
+      }
+    }
+    // Object fronting with resumptive enclitic: NP (PP adjunct)?
+    // verb+ه/ها subjectNP — the enclitic saturates the object slot
+    // and corefers with the fronted NP (gender must agree).
+    {
+      for(let i=1;i<toks.length-1;i++){
+        const em=bareTok(toks[i]).match(/^([\u0621-\u064a]{3,}?)(ها|ه)$/);
+        if(!em||!verbLike(em[1]))continue;
+        const front=arNPAt(toks.map(bareTok),0,'subject');
+        if(!front||front.end>i)continue;
+        const between=toks.slice(front.end,i).map(bareTok);
+        const betweenOk=between.length===0||(AR_PREP.has(between[0])&&(()=>{const pp=arNPAt(between,1,'subject');return pp&&pp.end===between.length;})());
+        if(!betweenOk)continue;
+        if((em[2]==='ها')!==npGender(front))continue;
+        const subj=arNPAt(toks.map(bareTok),i+1,'subject');
+        if(subj&&adjunctOnly(toks.slice(subj.end).map(bareTok))){
+          emit(arVerbRoot(em[1]),'FORM_I_ACTION',clean(em[1]),[subj.text,front.text]);
+          return{atoms,topic:topic||subj.text};
+        }
+      }
+    }
+    // Agent-fronted passive (voice by بواسطة/من قبل preposition):
+    // بواسطة الطالب كتب الدرس / بواسطة الطالب الدرس كتب.
+    if(toks[0]==='بواسطة'||toks[0]==='بوساطة'||(toks[0]==='من'&&toks[1]==='قبل')){
+      const ai=toks[0]==='من'?2:1;
+      const agent=arNPAt(toks.map(bareTok),ai,'subject');
+      if(agent){
+        const rest=toks.slice(agent.end).map(bareTok);
+        if(rest.length>=2&&verbLike(rest[0])){
+          const patient=arNPAt(rest,1,'subject');
+          if(patient){emit(arVerbRoot(rest[0]),'FORM_I_ACTION',clean(rest[0]),[agent.text,patient.text]);return{atoms,topic:topic||agent.text};}
+        }
+        const patient=arNPAt(rest,0,'subject');
+        if(patient&&verbLike(rest[patient.end]??'')){
+          const verb=rest[patient.end];
+          emit(arVerbRoot(verb),'FORM_I_ACTION',clean(verb),[agent.text,patient.text]);
+          return{atoms,topic:topic||agent.text};
+        }
+      }
+    }
+    // PP-fronted adjunct / causal: prep NP + verbal clause. The PP
+    // is place/time/causal dimension, never subject or predicate;
+    // roles come from the remainder clause. Nominal remainders
+    // (في المدينة مدرسة) fall through untouched.
+    if(AR_PREP.has(toks[0])&&toks[0]!=='بواسطة'&&toks[0]!=='بوساطة'){
+      const ppNP=arNPAt(toks.map(bareTok),1,'subject');
+      if(ppNP&&ppNP.end<toks.length){
+        // The PP complement may over-consume the following subject
+        // NP (في المدرسة الطالب يقرأ: المدرسة_الطالب); backtrack the
+        // complement boundary and keep the parse whose remainder
+        // clause carries the most grounded arguments.
+        let best:{inner:{atoms:SoilAtom[];topic:string};ppText:string;restBare:string[];score:number}|null=null;
+        for(let end=ppNP.end;end>=2;end--){
+          const rest=toks.slice(end);
+          const restBare=rest.map(bareTok);
+          const subjNP=arNPAt(restBare,0,'subject');
+          // Kana-headed remainder (قبل وصول الماء كان الجو باردا) is
+          // a nominal-predicate clause owned by existing zarf/kana
+          // handling; PP-stripping it would lose the predicate.
+          const verbal=!AR_KANA.has(restBare[0])&&(verbLike(restBare[0])||AR_PREP.has(restBare[0])||(subjNP!==null&&verbLike(restBare[subjNP.end]??'')));
+          if(!verbal)continue;
+          const inner=parseArabicClause(rest.join(' '),prov,topic);
+          if(!inner||!inner.atoms.length)continue;
+          const ppText=end===ppNP.end?ppNP.text:clean(toks.slice(1,end).map(bareTok).join(' '));
+          const score=inner.atoms.reduce((n,a)=>n+a.args.length,0);
+          if(!best||score>best.score)best={inner,ppText,restBare,score};
+        }
+        if(best){
+          const causal=/^(بسبب|بفعل|بفضل|نتيجة)$/.test(toks[0]);
+          for(const at of best.inner.atoms){
+            // Causal PP governing an intransitive resultant is its
+            // cause argument (بسبب الرياح ترتفع الأمواج ==
+            // ترتفع(الأمواج, الرياح), as in non-fronted order); a
+            // locative adjunct PP inside the remainder (في المدينة)
+            // never outranks the fronted cause for that slot.
+            if(causal&&at.args.length===1)atoms.push({...at,args:[at.args[0],best.ppText]});
+            else if(causal&&at.args.length===2&&best.restBare.some((t,i)=>/^(في|على|عند)$/.test(t)&&best!.restBare[i+1]===at.args[1].split('_')[0]))
+              atoms.push({...at,args:[at.args[0],best.ppText]});
+            else atoms.push(at);
+          }
+          return{atoms,topic:best.inner.topic};
+        }
+      }
+    }
+    // Subject/object fronting around a verb (SVO past, OVS by
+    // agreement): NP verb NP — verb gender picks the subject when
+    // the two NPs differ in gender; matching subject agreement is
+    // plain SVO. Both-match ambiguity keeps SVO (topic first).
+    {
+      const first=arNPAt(toks.map(bareTok),0,'subject');
+      if(first&&first.end>=1&&first.end<toks.length-1){
+        const verb=bareTok(toks[first.end]);
+        const second=arNPAt(toks.map(bareTok),first.end+1,'subject');
+        if(second&&verbLike(verb)&&adjunctOnly(toks.slice(second.end).map(bareTok))){
+          const g=verbGender(verb);
+          const firstFem=npGender(first),secondFem=npGender(second);
+          if(g&&((g==='F')!==firstFem)&&((g==='F')===secondFem)){
+            emit(arVerbRoot(verb),'FORM_I_ACTION',clean(verb),[second.text,first.text]);
+            return{atoms,topic:topic||second.text};
+          }
+          if(!g||((g==='F')===firstFem)){
+            // SVO only for past verbs here; imperfect SVO is handled
+            // by the existing nominal-sentence path below.
+            if(!/^[يتنأ]/.test(verb)||/^ت[\u0621-\u064a]{3}$/.test(verb)){
+              emit(arVerbRoot(verb),'FORM_I_ACTION',clean(verb),[first.text,second.text]);
+              return{atoms,topic:topic||first.text};
+            }
+          }
+        }
+      }
+    }
+    // Verb + fronted PP adjunct + subject + object (تسبب في المدينة
+    // الرياح القوية ارتفاع الأمواج): the PP is place dimension
+    // between verb and subject, never the subject itself.
+    if(toks.length>=5&&verbLike(toks[0])&&AR_PREP.has(bareTok(toks[1]))){
+      const ppNP=arNPAt(toks.map(bareTok),2,'subject');
+      if(ppNP){
+        const subj=arNPAt(toks.map(bareTok),ppNP.end,'subject');
+        const obj=subj?arNPAt(toks.map(bareTok),subj.end,'subject'):null;
+        if(subj&&obj&&adjunctOnly(toks.slice(obj.end).map(bareTok))){
+          const verb=bareTok(toks[0]);
+          emit(arVerbRoot(verb),'FORM_I_ACTION',clean(verb),[subj.text,obj.text]);
+          return{atoms,topic:topic||subj.text};
+        }
+      }
+    }
+    // VSO with fronted object by agreement: verb NP1 NP2 where the
+    // verb cannot agree with NP1 but agrees with NP2 (كتب الرسالة
+    // الطالب) — NP1 is the object, NP2 the subject.
+    if(toks.length>=3&&verbLike(toks[0])){
+      const verb=bareTok(toks[0]);const g=verbGender(verb);
+      const np1=arNPAt(toks.map(bareTok),1,'subject');
+      if(g&&np1&&np1.end<toks.length){
+        const np2=arNPAt(toks.map(bareTok),np1.end,'subject');
+        if(np2&&adjunctOnly(toks.slice(np2.end).map(bareTok))
+          &&((g==='F')!==npGender(np1))&&((g==='F')===npGender(np2))){
+          emit(arVerbRoot(verb),'FORM_I_ACTION',clean(verb),[np2.text,np1.text]);
+          return{atoms,topic:topic||np2.text};
+        }
+      }
+    }
+  }
   // passive classification على أنها/أنه: تصنف البروتونات على أنها باريون
   {const ci=toks.findIndex(t=>/^(أنها|أنه)$/.test(t));
    if(ci>=2&&toks[ci-1]==='على'&&/^[يتنأ][\u0621-\u064a]{2,}$/.test(toks[0])&&arVerbRoot(toks[0])==='ص-ن-ف'){
@@ -1567,7 +1775,23 @@ export function parseDocumentClaims(text:string, source:string, tier:ProvenanceT
   const out:SoilAtom[]=[]; let lastSubject=''; let topic=initialTopic; let lastPlural=''; let lastObject='';
   const doc=preprocessDocument(text);
   const sentences=doc.split(/(?<=[.!?؟])\s+/).map(s=>s.replace(/\u0001/g,'.')).filter(s=>s.trim().length>2);
+  // Vocalized case endings (الدرسَ كتب الطالبُ) carry subject/object
+  // roles that preprocessDocument strips; keep the original sentence
+  // keyed by its stripped form so a case-marked sentence can be
+  // parsed with its case algebra intact.
+  const vocalizedByStripped=new Map<string,string>();
+  for(const orig of text.split(/(?<=[.!?؟])\s+/)){
+    if(!/[ًٌَُ]/.test(orig))continue;
+    const key=preprocessDocument(orig).trim().replace(/[.!?؟]+$/,'');
+    if(key&&!vocalizedByStripped.has(key))vocalizedByStripped.set(key,orig.trim());
+  }
   for(const sentence of sentences){
+    const vocalized=vocalizedByStripped.get(sentence.trim().replace(/[.!?؟]+$/,''));
+    if(vocalized&&/ال[\u0621-\u064a]+[ًٌَُ]/.test(vocalized)){
+      const prov={tier,source,claim:sentence.trim().slice(0,300)};
+      const parsed=parseArabicClause(vocalized.replace(/[.!?؟]+$/,''),prov,topic);
+      if(parsed&&parsed.atoms.length){out.push(...parsed.atoms);lastSubject=parsed.atoms[0].args[0];if(!topic)topic=parsed.topic;continue;}
+    }
     const clauses=sentence.split(/\s*[:：]\s*|\s*[;؛]\s*|\s+(?=و[يتنأ][\u0621-\u064a]{2,}\s+(?:ال|هذا|هذه|ذلك))|\s+(?=بحيث\s)|،\s*(?=و?(?:عادة|غالبا)\s+ما\s)|،\s*(?=و?ال[\u0621-\u064a]+\s+(?:ال[\u0621-\u064a]+\s+)?(?:و?(?:تحدث|يحدث|تكون|يكون)|هي|هو)\s)|,\s+(?=(?:while|whereas)\s)|\s+(?=because\s)|\s*,\s*(?=which\s)|,\s+(?=and\s+(?:it|they|he|she)\s)|،\s*(?=(?:بينما|لكن|لكنها|لكنه|حيث)\s)|\s+(?=(?:لأن|حيث|بينما)\s)|؛\s*|،\s*(?=(?:وهي|وهو|والذي|والتي|ولكن|لكن)\s)|،\s*(?=ال[\u0621-\u064a]+\s+(?:ال[\u0621-\u064a]+\s+)?(?:هي|هو)\s)|،\s*(?=إذ\s)|\s+(?=(?:ينبغي|يجب)\s)|،\s*(?=ومن\s+بينها\s)|،\s*(?=و?[يتنأ][\u0621-\u064a]{2,}\s)|،\s*(?=فال[\u0621-\u064a]+\s)|،\s*(?=(?:وعند|فعند|عند)\s)|،\s*(?=و?إن\s)|،\s*(?=دون\s+أن\s)|،\s*(?=ل[يتنأ][\u0621-\u064a]{2,}\s)|،\s*(?=و[\u0621-\u064a]+ها\s)|\s+(?=دون\s+أن\s)|\s+(?=و[يتنأ][\u0621-\u064a]{2,}\s+ب(?!اسم|أنها|أنه)[\u0621-\u064a])/i);
     for(let clause of clauses){
       clause=clause.replace(/[.!?؟]+$/,'').trim().replace(/^(and|but|while|whereas)\s+/i,'');
@@ -1687,6 +1911,47 @@ export function parseDocumentClaims(text:string, source:string, tier:ProvenanceT
       }
     }
   }
+  const pipelined=applyPredicateTyping(applyRelativeBinding(applyAppearanceGlue(applyCompositionGlue(applyPartialRules(applyRemainingRules(applyGrammarEquations(applyOntology(applyBalagha(applySkeletonGrammar(resolveDiscourse(out.filter(a=>a.predicate&&a.args.every(Boolean)))),text),text),text),text),text)),text),text));
+  // Fronting rescue: position-based post-passes drop a fully
+  // surface-grounded verbal atom when its clause is fronted
+  // (الدرس كتبه الطالب: predicate كتب surfaces only as كتبه;
+  // في المدرسة يقرأ الطالب الكتاب: minted في(المدرسة, يقرأ_الطالب)
+  // supersedes يقرأ(الطالب, الكتاب)). Restore a dropped atom only
+  // when predicate (or predicate+enclitic) and every argument token
+  // occur in its claim, the predicate is an unambiguous verb
+  // (imperfect / derived past / lexicon verb candidate — noun
+  // predicates never rescue), and no non-preposition atom for that
+  // claim survived. Prep-predicate glue atoms whose argument embeds
+  // a surviving/rescued verb predicate are garbage, dropped.
+  const groundedVerb=(a:SoilAtom):boolean=>{
+    const p=a.predicate;
+    if(!/^[\u0621-\u064a]+$/.test(p)||AR_PREP.has(p))return false;
+    const claimToks=a.provenance.claim.replace(/[\u064b-\u0652\u0640]/g,'').split(/[\s،؛:()«»"«».!?؟]+/).filter(Boolean);
+    if(!claimToks.some(t=>t===p||t===p+'ه'||t===p+'ها'||t==='و'+p))return false;
+    if(!a.args.every(arg=>arg.split('_').every(t=>claimToks.includes(t)||claimToks.includes('و'+t))))return false;
+    return /^[يتنأ][\u0621-\u064a]{3,}$/.test(p)||/^(است|ان)[\u0621-\u064a]{3}$/.test(p)
+      ||/^ا[\u0621-\u064a]ت[\u0621-\u064a]{2}$/.test(p)||/^[\u0621-\u064a]ا[\u0621-\u064a]$/.test(p)
+      ||unzipWord(p,DEFAULT_LEXICON).candidates.some(c=>c.pos==='V');
+  };
+  const normClaim=(c:string)=>c.replace(/[\u064b-\u0652\u0640]/g,'').trim().replace(/[.!?؟]+$/,'');
+  // Rescue only the two fronting failure shapes: (a) a prep-garbage
+  // atom embedding this predicate superseded it, or (b) nothing
+  // survived and the predicate surfaces only with a resumptive
+  // enclitic (كتبه). Atoms dropped for other reasons (tie
+  // ضرب موسى عيسى, modal يمكن, reversed passive يوصف) stay dropped.
+  const rescued=out.filter(a=>{
+    if(!groundedVerb(a))return false;
+    if(pipelined.some(b=>b.predicate===a.predicate&&b.args.join()===a.args.join()))return false;
+    const survivors=pipelined.filter(b=>normClaim(b.provenance.claim)===normClaim(a.provenance.claim));
+    if(survivors.some(b=>AR_PREP.has(b.predicate)&&b.args.some(arg=>arg.split('_').includes(a.predicate))))return true;
+    if(survivors.length)return false;
+    const claimToks=a.provenance.claim.replace(/[\u064b-\u0652\u0640]/g,'').split(/[\s،؛:()«»"«».!?؟]+/).filter(Boolean);
+    return !claimToks.includes(a.predicate)
+      &&claimToks.some(t=>t===a.predicate+'ه'||t===a.predicate+'ها');
+  });
+  const cleaned=pipelined.filter(b=>!(AR_PREP.has(b.predicate)
+    &&[...pipelined,...rescued].some(a=>a!==b&&normClaim(a.provenance.claim)===normClaim(b.provenance.claim)
+      &&b.args.some(arg=>arg.split('_').includes(a.predicate)))));
   const seen=new Set<string>();
-  return applyPredicateTyping(applyRelativeBinding(applyAppearanceGlue(applyCompositionGlue(applyPartialRules(applyRemainingRules(applyGrammarEquations(applyOntology(applyBalagha(applySkeletonGrammar(resolveDiscourse(out.filter(a=>a.predicate&&a.args.every(Boolean)))),text),text),text),text),text)),text),text)).filter(a=>{const k=`${a.predicate}|${a.args.join(',')}|${a.polarity}|${a.attr?.value??''}`; if(seen.has(k))return false; seen.add(k); return true;});
+  return [...cleaned,...rescued].filter(a=>{const k=`${a.predicate}|${a.args.join(',')}|${a.polarity}|${a.attr?.value??''}`; if(seen.has(k))return false; seen.add(k); return true;});
 }

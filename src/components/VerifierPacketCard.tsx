@@ -337,6 +337,24 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
             </div>
           )}
 
+          {packet.unified && (
+            <div className="space-y-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              <p>المسار الموحّد Unified 4-pillar pipeline (unverified): {packet.unified.status}{packet.unified.haltedAt ? ` · halted at ${packet.unified.haltedAt}` : ''} · verified: false</p>
+              {packet.unified.stages.map((st) => (
+                <p key={st.pillar} className="font-mono text-[11px]">P{st.pillarNumber} {st.pillar}: {st.status} — {st.summaryEn}</p>
+              ))}
+              {packet.unified.stages.map((st) => (
+                <p key={`${st.pillar}-ar`} dir="rtl" lang="ar">الركن {st.pillarNumber} {st.pillar}: {st.status} — {st.summaryAr}</p>
+              ))}
+              {packet.unified.furqanQuestions.map((f, i) => (
+                <p key={i}>الْفُرْقَان Furqan: {f.questionEn} / {f.questionAr} (sources: {f.sources.join('; ')})</p>
+              ))}
+              {packet.unified.unknowns.map((u, i) => (
+                <p key={i}>مجهول unknown: {u}</p>
+              ))}
+            </div>
+          )}
+
           {(packet.reasoning || packet.schema || packet.revision || packet.plan) && (
             <div className="space-y-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
               {packet.reasoning && <p>Turn-2 reasoning: {packet.reasoning.status}{packet.reasoning.inheritedTier ? ` · inherited tier ${packet.reasoning.inheritedTier} (weakest premise)` : ''} — derived from soil, still unverified; you verify.</p>}

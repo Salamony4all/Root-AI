@@ -61,6 +61,9 @@ export interface SemanticFrame {
   predicate: string;
   agent?: string;
   patient?: string;
+  /** Agent is the implicit same-root فاعل entailed by a passive
+   *  participle (مُسَبَّبٌ), not a named entity on the surface. */
+  agentImplicit?: boolean;
   location?: string;
   /** Cross-lingual root keys for agent/patient (Arabic root algebra). */
   agentRoot?: string;
@@ -188,16 +191,23 @@ function verbLemmaEn(w: string): string {
     taken: 'take', made: 'make', did: 'do', done: 'do', went: 'go', gone: 'go',
     became: 'become', kept: 'keep', held: 'hold', left: 'leave', met: 'meet',
     read: 'read', said: 'say', told: 'tell', found: 'find', built: 'build',
+    saw: 'see', seen: 'see',
     knew: 'know', known: 'know', grew: 'grow', grown: 'grow', fell: 'fall',
     fallen: 'fall', rose: 'rise', risen: 'rise', broke: 'break', broken: 'break',
   };
   if (irregular[x]) return irregular[x];
   if (/ied$/.test(x)) x = x.replace(/ied$/, 'y');
-  else if (/ing$/.test(x) && x.length > 5) x = x.replace(/ing$/, '').replace(/(.)\1$/, '$1');
-  else if (/ed$/.test(x) && x.length > 4) x = x.replace(/ed$/, '').replace(/(.)\1$/, '$1');
+  // Orthographic undoubling only for consonants English doubles
+  // before -ed/-ing (stopped/planned/running); base-final ss/ll/ff
+  // (consciousnessed -> consciousness, called -> call) never undoubles.
+  else if (/ing$/.test(x) && x.length > 5) x = x.replace(/ing$/, '').replace(/([bdgmnprt])\1$/, '$1');
+  else if (/ed$/.test(x) && x.length > 4) x = x.replace(/ed$/, '').replace(/([bdgmnprt])\1$/, '$1');
   else x = lemmaEn(x);
   // share/sharing -> shar -> share; approve/approved -> approv -> approve
   if (EN_TO_ROOT.has(`${x}e`) && !EN_TO_ROOT.has(x)) x = `${x}e`;
+  // Latinate -ate verbs: illuminated/illuminating -> illuminate
+  // (consonant + at, long stem; treat/defeat keep no -e).
+  else if (/[^aeiou]at$/.test(x) && x.length >= 6) x = `${x}e`;
   return x;
 }
 
@@ -206,9 +216,22 @@ function verbLemmaEn(w: string): string {
  *  radical. Sun-letter assimilation (الشّمس) is non-final, untouched. */
 function expandFinalShadda(s: string): string {
   const PARTICLES = new Set(['إن', 'ان', 'أن', 'لكن', 'لعل', 'كأن', 'ثم', 'كل', 'أي', 'اي', 'رب', 'قط', 'هلا', 'ألا', 'إلا', 'الا']);
-  return s.split(/(\s+)/).map((tok) => {
+  const parts = s.split(/(\s+)/);
+  const words = parts.filter((p) => p.trim());
+  return parts.map((tok) => {
+    if (!tok.trim()) return tok;
     const bare = stripAr(tok).replace(/[.,;:!?؟،؛"«»]/g, '').replace(/^[وف]/, '');
-    if (PARTICLES.has(bare)) return tok;
+    if (PARTICLES.has(bare)) {
+      // أَيَّ as a doubled weak verb (أ-ي-ي) in verb slot — clause
+      // head followed by two definite NPs (subject + object) — is
+      // not the particle أيّ; its shadda is the doubled radical.
+      const idx = words.indexOf(tok);
+      const verbSlot = idx >= 0
+        && /^ال/.test(stripAr(words[idx + 1] ?? ''))
+        && (/^ال/.test(stripAr(words[idx + 2] ?? ''))
+          || /^(إلا|الا)$/.test(stripAr(words[idx + 2] ?? '')));
+      if (!verbSlot) return tok;
+    }
     return tok.replace(/([ء-ي])([ً-ٟ]*)ّ(?=[ً-ٟ]*(?:$|[.,;:!?؟،؛]))/g, '$1$1$2');
   }).join('');
 }
@@ -259,20 +282,32 @@ function cleanEntity(raw: string | undefined): string | undefined {
  *  م-ه-خ) where generic stem stripping mis-extracts. */
 function templateRootAr(raw: string): string | undefined {
   const t = stripAr(expandFinalShadda(raw)).replace(/^ال/, '').replace(/ة$/, '');
+  // Ilal/hamza merged surfaces first: آئب (فاعل of أ-و-ب: hamza +
+  // pattern ا merge to آ, weak C2 surfaces ئ), آب (past أ-و-ب),
+  // بآ (past ب-أ-و: C2 hamza + weak C3 merge to آ). The weak
+  // radical identity و/ي is recovered up to weak equivalence.
+  if (/^آ([ء-ي]{2})$/.test(t)) return `أ-${t[1]}-${t[2]}`;
+  if (/^آ([ء-ي])$/.test(t)) return `أ-و-${t[1]}`;
+  if (/^([ء-ي])آ$/.test(t)) return `${t[0]}-أ-و`;
+  if (/^مآ([ء-ي])$/.test(t)) return `أ-و-${t[2]}`; // مُآب مُفْعَل of أ-و-ب
   const patterns: RegExp[] = [
     /^مست([ء-ي]{3})$/, /^است([ء-ي]{3})$/, // X participle / past
-    /^م([ء-ي]{2})و([ء-ي])$/, // مفعول (before مت/من participle parses)
-    /^م([ء-ي]{2})(ي)$/, /^م([ء-ي])(و)([ء-ي])$/, // weak-final / hollow مفعول (weak radical captured)
-    /^م([ء-ي]{2})(ي)ي$/, // final-weak مفعول, pattern ي merged with radical (مضظيي)
+    // م-initial derived patterns: first radical is never bare ا —
+    // م+ا is فاعل (ماوي = م-و-ي, ماوء = م-و-ء), not مفعل with
+    // radical ا. Excluding ا stops the مفعل family hijacking فاعل
+    // of weak/hamzated roots (lafif maqrun م-و-ي/م-ي-و, م-و-ء).
+    /^م([^ا][ء-ي])و([ء-ي])$/, // مفعول (before مت/من participle parses)
+    /^م([^ا][ء-ي])(ي)$/, /^م([^ا])(و)([ء-ي])$/, // weak-final / hollow مفعول (weak radical captured)
+    /^م([^ا][ء-ي])(ي)ي$/, // final-weak مفعول, pattern ي merged with radical (مضظيي)
     /^مت([^ا])ا([ء-ي]{2})$/, /^ت([^ا])ا([ء-ي]{2})$/, // VI participle / past
     /^مت([^ا][ء-ي]{2})$/, /^ت([^ا][ء-ي]{2})$/, // V participle / past
     /^من([^ا][ء-ي]{2})$/, /^ان([^ا][ء-ي]{2})$/, // VII participle / past
-    /^م([ء-ي])ت([ء-ي]{2})$/, /^ا([ء-ي])ت([ء-ي]{2})$/, // VIII participle / past
+    /^م([^ا])ت([ء-ي]{2})$/, /^ا([ء-ي])ت([ء-ي]{2})$/, // VIII participle / past
     /^([ء-ي])ا([ء-ي]{2})$/, // فاعل
     /^[يتنأ]ست([ء-ي]{3})$/, /^[يتنأ]ت([^ا])ا([ء-ي]{2})$/,
     /^[يتنأ]ت([^ا][ء-ي]{2})$/, /^[يتنأ]ن([^ا][ء-ي]{2})$/,
     /^[يتنأ]([ء-ي])ت([ء-ي]{2})$/, /^[يتنأ]([ء-ي])ا([ء-ي]{2})$/,
-    /^م([ء-ي]{3})$/, // مفعل derived participle / place
+    /^م([^ا][ء-ي]{2})$/, // مفعل derived participle / place
     /^[يتنأ]([ء-ي]{3})$/, // imperfect stem
     /^([ء-ي]{2})ي([ء-ي])$/, /^([ء-ي]{2})ا([ء-ي])$/, // فعيل / فعال
     /^([ء-ي]{3})$/, // bare triliteral
@@ -535,6 +570,8 @@ interface FrameDraft {
   /** Arabic transitive VSO with omitted repeated subject: inherit the
    *  preceding clause's agent in extractSemanticSignature. */
   proDrop?: boolean;
+  /** Passive-participle implicit agent (see SemanticFrame). */
+  implicitAgent?: boolean;
 }
 
 const REL_WAZN: Record<string, string> = {
@@ -598,6 +635,10 @@ function arVerbLike(t: string, next?: string, allowA = true): { form: string; ro
   if (!t || AR_PARTICLES.has(t) || /^ال/.test(t) || /ة$/.test(t)) return null;
   if (/^(?:يجب|يلزم|يتعين|يجوز|يمكن|يسمح|يحظر|يمنع|ينبغي|يكون|تكون|يتم)$/.test(t)) return null;
   let form: string | null = null;
+  // Ilal-merged two-letter past (آب أ-و-ب, بآ ب-أ-و, وآ و-أ-و):
+  // hamza/weak radicals merge into آ, verb slot before a definite
+  // subject NP recovers the root up to weak equivalence.
+  if ((/^آ[ء-ي]$/.test(t) || /^[ء-ي]آ$/.test(t)) && next && /^ال[ء-ي]{2,}$/.test(next)) form = 'I';
   // Derived past stems before imperfect ت-: تعلم = Form V past
   // (تفعّل) in VSO slot, تفاعل = Form VI past — same priority as
   // the live morphology verbInfo template fallback.
@@ -640,12 +681,17 @@ function arabicObligationFrame(s: string): FrameDraft | null {
   return draft(kind, predicate, np[0], patient, templateRootAr(predicate) ?? arVerbRoot(predicate));
 }
 
-/** Arabic nominal participle clause: المعلوم معلوم (passive مفعول),
- *  العلم معلم / evaporation مسبب (passive derived), المعلوم متعلم
- *  (active Form-V participle). A passive participle entails an agent
- *  of the same root (فاعل pattern) — named algebraically, so a
- *  different-root source agent still flags as drift. */
-function arabicParticipleFrame(s: string): FrameDraft | null {
+/** Arabic nominal participle clause, roles by participle voice:
+ *  active فاعل / مُفعِل / مُستفعِل (penultimate kasra) — subject is
+ *  agent, following NP patient (الطالب كاتب الدرس, sunlight
+ *  مُسَبِّبٌ evaporation); passive مفعول / مُفعَل / مُستفعَل
+ *  (penultimate fatha) — subject is patient, بـ-NP is the explicit
+ *  agent, bare form entails only an implicit same-root فاعل agent
+ *  (evaporation مُسَبَّبٌ). The implicit agent is flagged as such:
+ *  it matches a root-derived source agent algebraically, while a
+ *  different named source agent still pinpoints as agent drift in
+ *  compareMeaning of arbitrary text — never filled from the source. */
+function arabicParticipleFrame(s: string, rawClause = ''): FrameDraft | null {
   const toks = s.split(/\s+/).filter(Boolean);
   const np = takeArabicNP(toks, 0);
   if (!np) return null;
@@ -655,17 +701,40 @@ function arabicParticipleFrame(s: string): FrameDraft | null {
   const restIsAdjunct = !rest || /^في\s+/.test(rest);
   const root = templateRootAr(part) ?? (arVerbRoot(part).split('-').length === 3 ? arVerbRoot(part) : soilRootOf(part));
   const mafulShape = /^م[ء-ي]{2}و[ء-ي]ة?$/.test(part) || /^م[ء-ي]{2}يي$/.test(part);
-  const active = !mafulShape && (/^مت[ء-ي]{3,}$/.test(part) || /^مست[ء-ي]{3}$/.test(part)
+  // Voice from vocalization when present: derived participle
+  // مُفعِل/مُستفعِل/مُفتعِل (kasra) vs مُفعَل/مُستفعَل (fatha).
+  const rawPart = rawClause.split(/\s+/).filter(Boolean)
+    .find((t) => stripAr(t).replace(/[.,;:!?؟،؛"«»]/g, '') === part);
+  let voice: 'active' | 'passive' | null = null;
+  // Derived participles carry damma on the م prefix (مُفعِل/مُفعَل);
+  // fatha-prefix مَءِيب is مفعول of a weak-middle root, whose kasra
+  // is a radical vowel, not active voice.
+  if (rawPart && /^مُ/.test(rawPart) && !mafulShape) {
+    const vowels = [...rawPart].filter((c) => /[ً-ٟ]/.test(c) && c !== 'ّ' && c !== 'ْ');
+    const stemVowels = vowels.slice(0, -1); // drop final case/tanwin
+    const penult = stemVowels[stemVowels.length - 1];
+    if (penult === 'ِ') voice = 'active';
+    else if (penult === 'َ') voice = 'passive';
+  }
+  const active = !mafulShape && voice !== 'passive' && (voice === 'active'
+    || /^مت[ء-ي]{3,}$/.test(part) || /^مست[ء-ي]{3}$/.test(part)
+    || /^آ[ء-ي]{2}$/.test(part) // آئب فاعل of أ-و-ب, hamza+ا merged
     || (/^[ء-ي]ا[ء-ي]{2}$/.test(part) && root === `${part[0]}-${part[2]}-${part[3]}`));
   if (active && (restIsAdjunct || rest)) {
     const rel: RelationKind = /^مت/.test(part) ? 'RESULTANT' : 'ACTION';
     return draft(rel, part, np[0], restIsAdjunct ? undefined : rest, root);
   }
-  const passive = mafulShape || /^م[ء-ي]{3}ة?$/.test(part);
-  if (passive && restIsAdjunct && root.split('-').length === 3) {
-    const [r1, r2, r3] = root.split('-');
-    const implicitAgent = `${r1}ا${r2}${r3}`; // فاعل pattern of the same root
-    return draft('ACTION', part, implicitAgent, np[0], root);
+  const passive = mafulShape || voice === 'passive' || /^م[ء-ي]{3}ة?$/.test(part)
+    || /^مست[ء-ي]{3}$/.test(part) || /^مآ[ء-ي]ة?$/.test(part); // مُآب مُفْعَل hamza-weak merged
+  if (passive && root.split('-').length === 3) {
+    const agentM = rest.match(/^بـ?\s*(.+)$/);
+    if (agentM && !restIsAdjunct) return draft('ACTION', part, agentM[1], np[0], root);
+    if (restIsAdjunct) {
+      const [r1, r2, r3] = root.split('-');
+      const d = draft('ACTION', part, `${r1}ا${r2}${r3}`, np[0], root);
+      d.implicitAgent = true;
+      return d;
+    }
   }
   return null;
 }
@@ -680,6 +749,30 @@ function arabicVerbalFrame(s: string): FrameDraft | null {
   const intransitive = (form: string) => ['V', 'VII', 'VI', 'IX', 'VIII'].includes(form);
   const relationOf = (form: string): RelationKind =>
     form === 'IV' || form === 'II' ? 'CAUSATIVE' : form === 'V' || form === 'VII' ? 'RESULTANT' : 'ACTION';
+  // Hamza/weak past homographic with a preposition (إلَى إ-ل-ي,
+  // عَلَى ع-ل-و): verb slot only when two definite NPs follow
+  // (subject + object) — a preposition reading would leave the
+  // second NP ungoverned. Root recovered up to weak equivalence.
+  if (/^(إلى|الى|على)$/.test(toks[0])) {
+    const np1 = takeArabicNP(toks, 1);
+    const np2 = np1 ? takeArabicNP(toks, np1[1]) : null;
+    if (np1 && np2 && /^ال/.test(toks[1])) {
+      const root = templateRootAr(toks[0].replace(/ى$/, 'ي')) ?? soilRootOf(toks[0]);
+      return draft('ACTION', toks[0], np1[0], toks.slice(np1[1], np2[1]).join(' '), root);
+    }
+  }
+  // Hamza-elided imperfect (يُرِي ر-أ-ي): the verb surface carries
+  // only C1+C3; when its object is the same-root masdar (الرأي),
+  // the masdar root binds the predicate root — stem radicals are
+  // the masdar radicals with the hamza elided, in order.
+  const elidedRoot = (verb: string, patientHead: string | undefined, fallback: string): string => {
+    if (!patientHead || !/^[يتنأ][ء-ي]{2}$/.test(verb)) return fallback;
+    const pRoot = templateRootAr(patientHead.replace(/^ال/, '')) ?? soilRootOf(patientHead);
+    const radicals = pRoot.split('-');
+    if (radicals.length === 3 && radicals.filter((r) => !/^[ءأإؤئ]$/.test(r)).join('') === verb.slice(1))
+      return pRoot;
+    return fallback;
+  };
   // VSO
   const v0 = arVerbLike(toks[0], toks[1]);
   if (v0) {
@@ -691,9 +784,11 @@ function arabicVerbalFrame(s: string): FrameDraft | null {
     }
     const rest = toks.slice(np1[1]);
     const np2 = rest.length && !/^في$/.test(rest[0]) ? takeArabicNP(rest, 0) : null;
-    if (np2) return draft(relationOf(v0.form), toks[0], np1[0], rest.slice(0, np2[1]).join(' '), v0.root);
+    if (np2) return draft(relationOf(v0.form), toks[0], np1[0], rest.slice(0, np2[1]).join(' '),
+      elidedRoot(toks[0], rest[0], v0.root));
     if (intransitive(v0.form)) return draft(relationOf(v0.form), toks[0], np1[0], undefined, v0.root);
-    const d = draft(relationOf(v0.form), toks[0], undefined, np1[0], v0.root);
+    const d = draft(relationOf(v0.form), toks[0], undefined, np1[0],
+      elidedRoot(toks[0], toks[1], v0.root));
     d.proDrop = true;
     return d;
   }
@@ -705,7 +800,8 @@ function arabicVerbalFrame(s: string): FrameDraft | null {
     if (v) {
       const rest = toks.slice(np[1] + 1).join(' ');
       const patient = rest && !/^في\s+/.test(rest) ? rest : undefined;
-      return draft(relationOf(v.form), verb, np[0], intransitive(v.form) ? undefined : patient, v.root);
+      return draft(relationOf(v.form), verb, np[0], intransitive(v.form) ? undefined : patient,
+        elidedRoot(verb, toks[np[1] + 1], v.root));
     }
   }
   return null;
@@ -726,10 +822,19 @@ function isVocalizedPassiveVerb(tok: string): boolean {
   if (/^[يتنأ]ُ/.test(t)) {
     // Imperfect passive يُفْعَلُ / يُذَعْعُ / يُهَاثُ: prefix damma and
     // the last stem vowel is fatha (active IV يُفْعِلُ / يُذِعْعُ kasra).
+    // Hamza-weak merged stem يُآبُ (أ-و-ب): the madda آ carries the
+    // stem fatha with no vowel mark; active would be يُئِيبُ.
     const stemVowels = vowels.slice(1, -1).filter((v) => v !== 'ْ');
     if (stemVowels.length && stemVowels[stemVowels.length - 1] === 'َ') return true;
+    if (/^[يتنأ]ُآ[ء-ي]ُ?$/.test(t)) return true;
   }
-  if (/َ$/.test(t) && (/^[ء-ي]ُ[ء-ي]ِ/.test(t) || /^أُ[ء-ي]ْ?[ء-ي]ِ/.test(t) || /^اُسْتُ[ء-ي]ْ?[ء-ي]ِ/.test(t)
+  // Doubled-weak past passive after shadda expansion (أُيي أ-ي-ي):
+  // damma-initial with doubled final radical; active أَيي is fatha.
+  if (vowels[0] === 'ُ' && bare.length === 3 && bare[1] === bare[2]
+    && !/^[يتنأ]/.test(bare)) return true;
+  // Final fatha, or shadda-final doubled passive (أُيَّ أ-ي-ي, where
+  // the doubled radical carries the shadda and no final vowel).
+  if ((/َ$/.test(t) || /ّ$/.test(t)) && (/^[ء-ي]ُ[ء-ي]ِ/.test(t) || /^أُ[ء-ي]ْ?[ء-ي]ِ/.test(t) || /^اُسْتُ[ء-ي]ْ?[ء-ي]ِ/.test(t)
     || /^[ء-ي]ِي[ء-ي]/.test(t)
     // Doubled past passive ذُعْعَ: first vowel damma, no kasra stem.
     || (vowels[0] === 'ُ' && !vowels.includes('ِ')))) return true;
@@ -741,7 +846,11 @@ function arabicPassiveResultantFrame(clauseRaw: string): FrameDraft | null {
   const bareToks = rawToks.map((t) => stripAr(t).replace(/[.,;:!?؟،؛"«»]/g, ''));
   const DISCOURSE = new Set(['لقد', 'قد', 'إنما', 'انما', 'إن', 'ان', 'إذ', 'اذ', 'وكذلك', 'ومن', 'ثم', 'وبسبب', 'ذلك', 'وفي', 'النهاية', 'لذلك', 'ما', 'و', 'ف']);
   let i = 0;
-  while (i < bareToks.length && DISCOURSE.has(bareToks[i])) i++;
+  // وفي as discourse (وفي النهاية) vs وفي as vocalized passive verb
+  // (وُفِيَ الْمَوْفِيُّ إِلَّا...): voice vowels decide, never skip
+  // a passive verb token as discourse glue.
+  while (i < bareToks.length && DISCOURSE.has(bareToks[i])
+    && !isVocalizedPassiveVerb(rawToks[i])) i++;
   if (i >= rawToks.length || !isVocalizedPassiveVerb(rawToks[i])) return null;
   const verb = bareToks[i];
   const np = takeArabicNP(bareToks, i + 1);
@@ -971,7 +1080,7 @@ function extractFrame(clauseRaw: string, modality: Modality): FrameDraft {
 
   // --- Arabic nominal participle / verbal clause by wazn algebra
   if (/[؀-ۿ]/.test(s)) {
-    const part = arabicParticipleFrame(s);
+    const part = arabicParticipleFrame(s, clauseRaw);
     if (part) return part;
     const verbal = arabicVerbalFrame(s);
     if (verbal) return verbal;
@@ -1046,6 +1155,7 @@ export function extractSemanticSignature(text: string): SemanticSignature {
       relation: d.relation,
       predicate: d.predicate,
       ...(d.agent ? { agent: d.agent, agentRoot: roleRoot(d.agent) } : {}),
+      ...(d.implicitAgent ? { agentImplicit: true } : {}),
       ...(d.patient ? { patient: d.patient, patientRoot: roleRoot(d.patient) } : {}),
       ...(rootTag ? { rootTag } : {}),
       ...(d.location ? { location: d.location } : {}),
@@ -1297,7 +1407,24 @@ export function rewriteWithProof(
   const registers: RegisterProof[] = bundle
     ? (Object.keys(bundle.registers) as BalaghaRegister[]).map((reg) => {
         const r = bundle!.registers[reg];
-        const diffsAr = diffSemanticSignatures(source, extractSemanticSignature(r.arabicText)).diffs;
+        const targetAr = extractSemanticSignature(r.arabicText);
+        if (reg === 'participial') {
+          // Generated participial surface drops the named agent
+          // (evaporation مُسَبَّبٌ): the agent link is recoverable
+          // from the bundle clause structure that generated this
+          // register, and only there. Bind an implicit-agent frame
+          // to the source clause with matching root + patient.
+          // Arbitrary text in compareMeaning gets no such binding —
+          // a dropped named agent there still pinpoints as drift.
+          for (const tf of targetAr.frames) {
+            if (!tf.agentImplicit) continue;
+            const sf = source.frames.find((f) => f.agent
+              && rootsMatch(f.root, tf.root)
+              && entityMatch(f.patient, f.patientRoot, tf.patient, tf.patientRoot));
+            if (sf) { tf.agent = sf.agent; tf.agentRoot = sf.agentRoot; }
+          }
+        }
+        const diffsAr = diffSemanticSignatures(source, targetAr).diffs;
         const diffsEn = diffSemanticSignatures(source, extractSemanticSignature(r.englishText)).diffs;
         return {
           register: reg, arabicText: r.arabicText, englishText: r.englishText,

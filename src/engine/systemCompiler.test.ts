@@ -342,3 +342,42 @@ Forbidden noNegative: never pay when account.balance < 0`);
   // compileSystem prose mentions OpenAPI & Prisma.
   assert.match(compileSystem(DOMAINS.library).prose, /Prisma, OpenAPI 3\.1/);
 });
+
+// Bare-field idafa algebra (authored smoke, NOT sealed): a bare field
+// binds to the one parameter entity carrying it; construct chains
+// (<attribute> <entity>) bind by the named entity; ambiguity across
+// entities or across two params of one entity stays unknown/audit.
+test('bare Arabic fields resolve via idafa algebra; ambiguous stays audit', () => {
+  const ir = parseSystem(`
+كيان مستودع: مخزون:رقم[0..1000], سعة:رقم[0..2000], حالة:قائمة[مفتوح،مغلق]
+كيان منتج: سعر:رقم[0..500]
+فعل إغلاق(م:مستودع): عندما مخزون == 0 و حالة == مفتوح ثم حالة = مغلق
+فعل فتح(م:مستودع): عندما مخزون المستودع < سعة المستودع و حالة م == مغلق ثم حالة المستودع = مفتوح
+ممنوع منع_الإغلاق: أبدا إغلاق عندما مخزون > 0`);
+  const close = ir.actions.find(a => a.name === 'إغلاق')!;
+  assert.deepEqual(close.preconditions.map(c => c.path), ['م.مخزون', 'م.حالة']);
+  assert.equal(close.preconditions[1].value, 'مفتوح'); // enum literal, not a field ref
+  assert.deepEqual(close.effects.map(e => [e.path, e.value]), [['م.حالة', 'مغلق']]);
+  const open = ir.actions.find(a => a.name === 'فتح')!;
+  assert.equal(open.preconditions[0].path, 'م.مخزون');
+  assert.equal(open.preconditions[0].valueRef, 'م.سعة'); // idafa value-side field ref
+  assert.equal(open.preconditions[1].path, 'م.حالة'); // <attribute> <param>
+  assert.equal(open.effects[0].path, 'م.حالة');
+  assert.equal(ir.forbidden[0].when[0].path, 'م.مخزون');
+  assert.equal(auditSystem(ir).contradictions.length, 0,
+    JSON.stringify(auditSystem(ir).contradictions));
+  assert.equal(ir.verified, false);
+  // Ambiguous across entities (حالة on both) and across two params of
+  // one entity (رصيد on من/إلى): no guessing, audit pinpoints both.
+  const amb = parseSystem(`
+كيان محفظة: رصيد:رقم[0..1000], حالة:قائمة[مفتوحة،مجمدة]
+كيان طلب: مبلغ:رقم[0..500], حالة:قائمة[معلق،مدفوع]
+فعل تحويل(من:محفظة, إلى:محفظة, ط:طلب): عندما رصيد > 0 و حالة == مفتوحة ثم رصيد -= 1`);
+  const act = amb.actions[0];
+  assert.deepEqual(act.preconditions.map(c => c.path), ['رصيد', 'حالة']);
+  assert.equal(act.effects[0].path, 'رصيد');
+  const details = auditSystem(amb).contradictions.map(c => c.detail).join(' | ');
+  assert.match(details, /ambiguous bare field رصيد/);
+  assert.match(details, /ambiguous bare field حالة/);
+  assert.equal(amb.verified, false);
+});

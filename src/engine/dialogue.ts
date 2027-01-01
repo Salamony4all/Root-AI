@@ -36,6 +36,7 @@ import { looksLikeSpec } from './specCompiler';
 import { looksLikeSystem } from './systemCompiler';
 import { looksLikeExactQuery } from './exactAlgebraSolver';
 import { parseCompareMeaningRequest } from './roundTripEquivalence';
+import { parseUnifiedPipelineRequest } from './unifiedPipeline';
 import { specifyCommand } from './omnideskVerifier';
 import { compileSoilClaims, parseSoilGoal, soilGoalRelevant, type SoilAtom } from './soilIr';
 import { buildTemporalPlan, formatTemporalPlan } from './temporalPlanner';
@@ -5565,6 +5566,18 @@ async function processDialogueTurnCore(
         },
         nextState,
       };
+    }
+
+    // 0.0B-UNIFIED: explicit 4-pillar pipeline (Unified:/Pipeline:/وحّد:
+    // prefix, or multi-source+spec combined). Short prose; bilingual
+    // stage trace in collapsed card; unverified. Never hijacks the
+    // lone spec/exact/root/compare routes below.
+    if (parseUnifiedPipelineRequest(originalRawInput)) {
+      const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus);
+      if (verifierPacket.unified) {
+        const proofHash = await sealDialogueTurn({ mode: 'UNIFIED_PIPELINE', status: verifierPacket.unified.status, haltedAt: verifierPacket.unified.haltedAt, semanticDiff: verifierPacket.unified.rewrite?.semanticDiff ?? null });
+        return { userMessage, assistantMessage: { id: `A-${turnNum}-${now}`, role: 'assistant', text: verifierPacket.prose, speechAct: 'QUERY', proofHash, parentFactHashes, status: 'OK', verifierPacket, durationMs: elapsedMs(), timestamp: Date.now() }, nextState };
+      }
     }
 
     // 0.0B-RT: explicit meaning-preservation check (Compare meaning: A || B).
