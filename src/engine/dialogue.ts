@@ -34,6 +34,7 @@ import { buildVerifierPacket, type VerifierPacket } from './verifierLoop';
 import { parseAlgebraicTextRequest } from './algebraicTextGenerator';
 import { looksLikeSpec } from './specCompiler';
 import { looksLikeSystem } from './systemCompiler';
+import { looksLikeExactQuery } from './exactAlgebraSolver';
 import { specifyCommand } from './omnideskVerifier';
 import { compileSoilClaims, parseSoilGoal, soilGoalRelevant, type SoilAtom } from './soilIr';
 import { buildTemporalPlan, formatTemporalPlan } from './temporalPlanner';
@@ -5647,6 +5648,16 @@ async function processDialogueTurnCore(
       const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus);
       if (verifierPacket.systemCode || verifierPacket.specCode) {
         const proofHash = await sealDialogueTurn({ mode: 'SPEC_COMPILER', entity: verifierPacket.systemCode?.ir?.entities.map((e) => e.name).join('+') ?? verifierPacket.specCode?.ir?.entity.name ?? 'spec-error', contradictions: (verifierPacket.systemCode ?? verifierPacket.specCode)!.audit.contradictions.length });
+        return { userMessage, assistantMessage: { id: `A-${turnNum}-${now}`, role: 'assistant', text: verifierPacket.prose, speechAct: 'QUERY', proofHash, parentFactHashes, status: 'OK', verifierPacket, durationMs: elapsedMs(), timestamp: Date.now() }, nextState };
+      }
+    }
+
+    // 0.0B0E-EXACT: exact rational/dimensional/temporal algebra packet.
+    // BigInt rationals only, derivation trace in collapsed card, unverified.
+    if (looksLikeExactQuery(originalRawInput)) {
+      const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus);
+      if (verifierPacket.exactAlgebra) {
+        const proofHash = await sealDialogueTurn({ mode: 'EXACT_ALGEBRA', input: originalRawInput, status: verifierPacket.exactAlgebra.status });
         return { userMessage, assistantMessage: { id: `A-${turnNum}-${now}`, role: 'assistant', text: verifierPacket.prose, speechAct: 'QUERY', proofHash, parentFactHashes, status: 'OK', verifierPacket, durationMs: elapsedMs(), timestamp: Date.now() }, nextState };
       }
     }

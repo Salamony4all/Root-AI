@@ -299,6 +299,24 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
             </div>
           )}
 
+          {packet.exactAlgebra && (
+            <div className="space-y-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              <p>الْجَبْر الدَّقِيق Exact algebra (unverified): {packet.exactAlgebra.status} · verified: false</p>
+              {Object.entries(packet.exactAlgebra.values).map(([v, x]) => (
+                <p key={v} className="font-mono text-[11px]">{v} = {x.quantity} [{x.rational} base{x.decimal ? ` = ${x.decimal}` : ''}]</p>
+              ))}
+              {Object.entries(packet.exactAlgebra.intervals).map(([v, x]) => (
+                <p key={v} className="font-mono text-[11px]">{v} ∈ [{x.lo ?? '-∞'}, {x.hi ?? '+∞'}]</p>
+              ))}
+              {packet.exactAlgebra.contradictions.map((c, i) => (
+                <p key={i}>تَنَاقُض: {c}</p>
+              ))}
+              {packet.exactAlgebra.trace.map((t) => (
+                <p key={t.step} className="font-mono text-[11px]">{t.step}. [{t.root}/{t.wazn}] {t.en} — {t.ar}</p>
+              ))}
+            </div>
+          )}
+
           {(packet.reasoning || packet.schema || packet.revision || packet.plan) && (
             <div className="space-y-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
               {packet.reasoning && <p>Turn-2 reasoning: {packet.reasoning.status}{packet.reasoning.inheritedTier ? ` · inherited tier ${packet.reasoning.inheritedTier} (weakest premise)` : ''} — derived from soil, still unverified; you verify.</p>}
