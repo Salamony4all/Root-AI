@@ -82,3 +82,47 @@ test('smoke: pure Arabic spec prover + certificate', () => {
   assert.equal(r.repair?.eliminatesCounterexample, true);
   assert.ok(r.certificate.rootWazn.length >= 2);
 });
+
+test('regression (spent external trap): safety outranks shallow deadlock', () => {
+  const ir = parseSystem(`
+Entity GroundLink: mode:enum[standby,armed,jammed], power:number[0..100]
+Entity Satellite: phase:enum[orbit,calibrating,transmitting], link:ref[GroundLink]
+Action ArmLink(g:GroundLink): when g.mode == standby && g.power >= 20 then g.mode = armed
+Action JamLink(g:GroundLink): when g.mode == armed then g.mode = jammed
+Action BeginCalibrate(s:Satellite): when s.phase == orbit && s.link.mode == armed then s.phase = calibrating
+Action Transmit(s:Satellite): when s.phase == calibrating then s.phase = transmitting
+Forbidden no_transmit_when_jammed: never Transmit when s.link.mode == jammed`);
+  const r = proveReachability(ir);
+  assert.equal(r.counterexample?.kind, 'forbidden');
+  assert.equal(r.counterexample?.depth, 3);
+  assert.deepEqual(r.counterexample?.steps.map(s => s.action),
+    ['BeginCalibrate', 'JamLink', 'Transmit']);
+  assert.equal(r.repair?.eliminatesCounterexample, true);
+  assert.equal(r.repair?.keepsValidStatesReachable, true);
+});
+
+test('regression (spent external trap): numeric-only keepsValid needs no enums', () => {
+  const ir = parseSystem(`
+Entity Battery: charge:number[0..100], cycles:number[0..10]
+Action FastDischarge(b:Battery): when b.charge >= 30 then b.charge -= 45, b.cycles += 1
+Action SlowCharge(b:Battery): when b.charge <= 80 then b.charge += 25`);
+  const r = proveReachability(ir);
+  assert.equal(r.counterexample?.kind, 'bound');
+  assert.equal(r.repair?.eliminatesCounterexample, true);
+  assert.equal(r.repair?.keepsValidStatesReachable, true);
+});
+
+test('regression (spent external trap): numeric deadlock is not false SAFE', () => {
+  const ir = parseSystem(`
+Entity Drone: fuel:number[0..100], altitude:number[0..500]
+Action Climb(d:Drone): when d.fuel >= 25 && d.altitude <= 400 then d.fuel -= 25, d.altitude += 100
+Action ReturnBase(d:Drone): when d.fuel >= 20 && d.altitude >= 100 then d.fuel -= 20, d.altitude -= 100`);
+  const r = proveReachability(ir);
+  assert.equal(r.provedSafeUpToDepth, null);
+  assert.equal(r.counterexample?.kind, 'deadlock');
+  assert.equal(r.deadlock?.kind, 'deadlock');
+  // Resource-preserving guard: successor needs fuel >= 25 after fuel -= 25.
+  assert.match(r.repair?.guard ?? '', /d\.fuel >= 50/);
+  assert.equal(r.repair?.eliminatesCounterexample, true);
+  assert.equal(r.repair?.keepsValidStatesReachable, true);
+});

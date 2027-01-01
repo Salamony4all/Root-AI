@@ -15,7 +15,13 @@
  *      guard working as intended, not a counterexample),
  *   b) a numeric/enum/string/date domain bound breached by effects, or
  *   c) a deadlock: a reached non-terminal state with zero enabled actions
- *      (terminal = no action precondition expects the current enum state).
+ *      (terminal = the state sits in an explicit enum sink: a value set by
+ *      an effect that no action precondition requires with ==; a system
+ *      with no enum sink — e.g. numeric threshold guards — can deadlock).
+ * Safety (forbidden/bound) has priority: BFS never short-circuits on a
+ * deadlock; the shortest deadlock is recorded as a fallback/secondary
+ * field and only becomes the counterexample when the full bounded search
+ * finds no safety violation.
  * Returns the shortest concrete trace, or provedSafeUpToDepth with counts.
  * On a violation it abduces a minimal guard repair (negated forbidden
  * condition / bound guard / deadlock-entry guard) and verifies it by
@@ -67,7 +73,10 @@ export interface SafetyCertificate {
 }
 export interface ReachabilityReport {
   provedSafeUpToDepth: number | null;
+  /** Shortest forbidden/bound violation; deadlock only if no safety hit. */
   counterexample: Counterexample | null;
+  /** Shortest deadlock recorded during the full search (secondary). */
+  deadlock: Counterexample | null;
   repair: GuardRepair | null;
   exploredStates: number;
   exploredTransitions: number;
@@ -405,27 +414,69 @@ function enabledCount(ir: SystemIR, world: World,
   return n;
 }
 
-/** Terminal: no action precondition expects (==) any current enum state. */
-function isTerminal(ir: SystemIR, world: World): boolean {
-  for (const a of ir.actions)
-    for (const c of a.preconditions) {
-      if (c.op !== '==' || c.valueRef) continue;
-      const segs = c.path.split('.');
-      const param = a.params.find(p => p.name === segs[0]);
-      if (!param) continue;
-      for (const b of bindings(ir, world, a))
-        if (getPath(b.args, c.path) === c.value) return false;
+/** Resolve a param path (possibly through refs) to its entity + field. */
+function resolveField(ir: SystemIR, action: SysAction, path: string):
+    { entity: SysEntity; field: SysField } | null {
+  const segs = path.split('.');
+  const param = action.params.find(p => p.name === segs[0]);
+  let ent: SysEntity | undefined = ir.entities.find(e => e.name === param?.type);
+  if (!ent || segs.length < 2) return null;
+  for (let i = 1; i < segs.length; i++) {
+    const field: SysField | undefined = ent.fields.find(f => f.name === segs[i]);
+    if (!field) return null;
+    if (i === segs.length - 1) return { entity: ent, field };
+    const next: SysEntity | undefined = ir.entities.find(e => e.name === field.target);
+    if (!next) return null;
+    ent = next;
+  }
+  return null;
+}
+
+/**
+ * Explicit enum sinks: values set by an effect that no action
+ * precondition requires with ==. Only sitting in such a sink makes a
+ * zero-enabled state terminal; numeric/boolean threshold systems have
+ * no sink, so their zero-enabled states are genuine deadlocks.
+ */
+function enumSinks(ir: SystemIR): Set<string> {
+  const setByEffect = new Set<string>(), required = new Set<string>();
+  for (const a of ir.actions) {
+    for (const e of a.effects) {
+      if (e.kind !== 'set' || e.valueRef || typeof e.value !== 'string') continue;
+      const r = resolveField(ir, a, e.path);
+      if (r?.field.type === 'enum')
+        setByEffect.add(`${r.entity.name}.${r.field.name}=${e.value}`);
     }
-  return true;
+    for (const c of a.preconditions) {
+      if (c.op !== '==' || c.valueRef || typeof c.value !== 'string') continue;
+      const r = resolveField(ir, a, c.path);
+      if (r?.field.type === 'enum')
+        required.add(`${r.entity.name}.${r.field.name}=${c.value}`);
+    }
+  }
+  return new Set([...setByEffect].filter(s => !required.has(s)));
+}
+
+function isTerminal(ir: SystemIR, world: World, sinks: Set<string>): boolean {
+  if (!sinks.size) return false;
+  for (const e of ir.entities)
+    for (const inst of world[e.name] ?? [])
+      for (const f of e.fields)
+        if (f.type === 'enum' && sinks.has(`${e.name}.${f.name}=${String(inst[f.name])}`))
+          return true;
+  return false;
 }
 
 // ---------- BFS ----------
 interface Node { world: World; initial: World; steps: TraceStep[] }
 interface BfsResult {
   violation: Counterexample | null;
+  deadlock: Counterexample | null;
   exploredStates: number; exploredTransitions: number;
   truncated: boolean; completedDepth: number;
   reachableEnumValues: Set<string>; anyEnabled: boolean;
+  /** Distinct non-initial worlds reached by firing an action. */
+  reachablePostStates: Set<string>;
 }
 
 function bfs(ir: SystemIR, maxDepth: number, maxStates: number, maxTransitions: number,
@@ -439,6 +490,10 @@ function bfs(ir: SystemIR, maxDepth: number, maxStates: number, maxTransitions: 
   let exploredStates = frontier.length, exploredTransitions = 0;
   let truncated = false, completedDepth = 0;
   const reachableEnumValues = new Set<string>();
+  const reachablePostStates = new Set<string>();
+  const initialKeys = new Set(frontier.map(n => canon(n.world)));
+  const sinks = enumSinks(ir);
+  let deadlock: Counterexample | null = null;
   let anyEnabled = false;
   const noteEnums = (w: World) => {
     for (const e of ir.entities) for (const inst of w[e.name] ?? [])
@@ -449,7 +504,6 @@ function bfs(ir: SystemIR, maxDepth: number, maxStates: number, maxTransitions: 
 
   for (let depth = 0; depth < maxDepth; depth++) {
     const nextFrontier: Node[] = [];
-    let deadlock: Counterexample | null = null;
     for (const node of frontier) {
       for (const action of ir.actions) {
         for (const b of bindings(ir, node.world, action)) {
@@ -486,7 +540,7 @@ function bfs(ir: SystemIR, maxDepth: number, maxStates: number, maxTransitions: 
                   `(${f.when.map(c => `${c.path} ${c.op} ${String(condValue(c, b.args))}`).join(' && ') || 'unconditional'}) ` +
                   `after ${depth + 1} step(s) — a precondition is missing` },
               exploredStates, exploredTransitions, truncated, completedDepth: depth,
-              reachableEnumValues, anyEnabled };
+              deadlock, reachableEnumValues, anyEnabled, reachablePostStates };
           }
           // (b) Bound breach after effects.
           const breach = boundBreach(ir, applied.world);
@@ -495,8 +549,10 @@ function bfs(ir: SystemIR, maxDepth: number, maxStates: number, maxTransitions: 
                 steps: [...node.steps, step],
                 detail: `${action.name} breaches domain bound: ${breach} after ${depth + 1} step(s)` },
               exploredStates, exploredTransitions, truncated, completedDepth: depth,
-              reachableEnumValues, anyEnabled };
-          const key = `${canon(applied.world)}|${canon(node.initial)}`;
+              deadlock, reachableEnumValues, anyEnabled, reachablePostStates };
+          const postKey = canon(applied.world);
+          if (!initialKeys.has(postKey)) reachablePostStates.add(postKey);
+          const key = `${postKey}|${canon(node.initial)}`;
           if (visited.has(key)) continue;
           if (exploredStates >= maxStates) { truncated = true; continue; }
           visited.add(key);
@@ -505,29 +561,27 @@ function bfs(ir: SystemIR, maxDepth: number, maxStates: number, maxTransitions: 
           const child: Node = { world: applied.world, initial: node.initial,
             steps: [...node.steps, step] };
           nextFrontier.push(child);
-          // (c) Deadlock candidate (same depth as any violation above,
-          // which wins by returning first during this layer scan).
+          // (c) Deadlock: record the shortest as fallback only — never
+          // short-circuit; safety violations at any depth outrank it.
           if (!deadlock && enabledCount(ir, applied.world, guard) === 0 &&
-              !isTerminal(ir, applied.world))
+              !isTerminal(ir, applied.world, sinks))
             deadlock = { kind: 'deadlock', rule: action.name, depth: depth + 1,
               steps: child.steps,
-              detail: `after ${depth + 1} step(s) no action is enabled, yet the state is ` +
-                `non-terminal (an action precondition expects the current state)` };
+              detail: `after ${depth + 1} step(s) no action is enabled and the state ` +
+                `sits in no explicit enum sink (non-terminal deadlock)` };
         }
         if (truncated) break;
       }
       if (truncated) break;
     }
-    if (deadlock)
-      return { violation: deadlock, exploredStates, exploredTransitions, truncated,
-        completedDepth: depth, reachableEnumValues, anyEnabled };
     if (!truncated) completedDepth = depth + 1;
     frontier = nextFrontier;
     if (!frontier.length) { completedDepth = maxDepth; break; }
     if (truncated) break;
   }
-  return { violation: null, exploredStates, exploredTransitions, truncated,
-    completedDepth, reachableEnumValues, anyEnabled };
+  // Full bounded search done: deadlock surfaces only with zero safety hits.
+  return { violation: deadlock, exploredStates, exploredTransitions, truncated,
+    completedDepth, deadlock, reachableEnumValues, anyEnabled, reachablePostStates };
 }
 
 // ---------- algebraic repair (abduction) ----------
@@ -633,9 +687,26 @@ function repairCandidates(ir: SystemIR, cx: Counterexample): RepairCandidate[] {
         for (const p of action.params)
           if (dead[p.type]?.[0]) probe[p.name] = dead[p.type][0];
         if (condHolds(mapped, probe)) continue;
-        out.push({ action: action.name, guardText: condText(mapped), cond: mapped,
-          predicate: args => condHolds(mapped, args),
-          detail: `add precondition ${condText(mapped)} to ${action.name} so it cannot ` +
+        // Resource-preserving form: if entering action shifts the same
+        // field by a literal delta, the pre-state must satisfy the
+        // successor guard after that shift (value - delta), e.g. a
+        // successor fuel >= 20 after fuel -= 25 needs fuel >= 45 before.
+        let guard: SysCond = mapped;
+        if (!mapped.valueRef && typeof mapped.value === 'number') {
+          const target = resolveField(ir, action, mapped.path);
+          let delta = 0;
+          for (const e of action.effects) {
+            if (e.kind === 'set' || e.valueRef || typeof e.value !== 'number') continue;
+            const r = resolveField(ir, action, e.path);
+            if (target && r && r.entity.name === target.entity.name &&
+                r.field.name === target.field.name)
+              delta += (e.kind === 'add' ? 1 : -1) * e.value;
+          }
+          if (delta !== 0) guard = { ...mapped, value: mapped.value - delta };
+        }
+        out.push({ action: action.name, guardText: condText(guard), cond: guard,
+          predicate: args => condHolds(guard, args),
+          detail: `add precondition ${condText(guard)} to ${action.name} so it cannot ` +
             `enter the deadlocked state (successor ${succ.name} stays enabled)` });
       }
   }
@@ -691,7 +762,13 @@ export function proveReachability(ir: SystemIR, opts: ProveOptions = {}): Reacha
         (a, args) => a.name !== cand.action || cand.predicate(args));
       const eliminates = !check.violation ||
         check.violation.kind !== cx.kind || check.violation.rule !== cx.rule;
-      const keeps = check.anyEnabled && check.reachableEnumValues.size > 0;
+      // Enum-independent: numeric/boolean/date-only systems have zero
+      // enums, so valid reachability = transitions still fire AND
+      // non-initial post-action states remain reachable (plus enum
+      // coverage > 0 when the spec does have enum fields).
+      const hasEnums = ir.entities.some(e => e.fields.some(f => f.type === 'enum'));
+      const keeps = check.anyEnabled && check.reachablePostStates.size > 0 &&
+        (!hasEnums || check.reachableEnumValues.size > 0);
       repair = { action: cand.action, guard: cand.guardText, cond: cand.cond,
         detail: cand.detail, eliminatesCounterexample: eliminates,
         keepsValidStatesReachable: keeps, verified: false };
@@ -699,7 +776,7 @@ export function proveReachability(ir: SystemIR, opts: ProveOptions = {}): Reacha
     }
   }
   const provedSafeUpToDepth = cx ? null : res.completedDepth;
-  return { provedSafeUpToDepth, counterexample: cx, repair,
+  return { provedSafeUpToDepth, counterexample: cx, deadlock: res.deadlock, repair,
     exploredStates: res.exploredStates, exploredTransitions: res.exploredTransitions,
     initialStates: initials.length, truncated: res.truncated,
     certificate: certificate(ir, cx, repair, provedSafeUpToDepth,
