@@ -41,8 +41,9 @@ export interface SpecAudit { contradictions: AuditFinding[]; missing: AuditFindi
 
 const KW: Record<string, string> = { 'كيان':'Entity','فعل':'Action','ممنوع':'Forbidden',
   'أولوية':'Override','عندما':'when','ثم':'then','أبدا':'never','صيغة':'Form','جذر':'root',
-  'تجاوز':'bypass','أسبقية':'precedence' };
-const normalizeKw = (s: string) => s.replace(/[\u0621-\u064A]+/g, w => KW[w] ?? w);
+  'تجاوز':'bypass','أسبقية':'precedence','أبداً':'never','رقم':'number','نص':'string',
+  'منطقي':'boolean','قائمة':'enum','تعداد':'enum','صحيح':'true','خطأ':'false' };
+const normalizeKw = (s: string) => s.replace(/[\u0621-\u0652]+/g, w => KW[w] ?? w);
 
 function parseValue(raw: string): SpecValue {
   const t = raw.trim();
@@ -52,16 +53,16 @@ function parseValue(raw: string): SpecValue {
 }
 function parseConds(raw: string): SpecCond[] {
   if (!raw.trim() || raw.trim() === 'always') return [];
-  return raw.split(/\s+(?:and|و)\s+/i).map(part => {
-    const m = part.trim().match(/^([\p{L}\p{N}_]+)\s*(==|!=|<=|>=|<|>)\s*(.+)$/u);
+  return raw.split(/\s+(?:and|و|&&)\s+/i).map(part => {
+    const m = part.trim().match(/^([\p{L}\p{M}\p{N}_]+)\s*(==|!=|<=|>=|<|>)\s*(.+)$/u);
     if (!m) throw new Error(`unparseable condition: ${part}`);
     return { field: m[1], op: m[2] as SpecCond['op'], value: parseValue(m[3]) };
   });
 }
 function parseEffects(raw: string): SpecEffect[] {
   if (!raw.trim()) return [];
-  return raw.split(',').map(part => {
-    const m = part.trim().match(/^([\p{L}\p{N}_]+)\s*(\+=|-=|=)\s*(.+)$/u);
+  return raw.split(/[,،]/).map(part => {
+    const m = part.trim().match(/^([\p{L}\p{M}\p{N}_]+)\s*(\+=|-=|=)\s*(.+)$/u);
     if (!m) throw new Error(`unparseable effect: ${part}`);
     return { field: m[1], kind: m[2] === '=' ? 'set' : m[2] === '+=' ? 'add' : 'sub',
       value: parseValue(m[3]) };
@@ -76,9 +77,9 @@ export function parseSpec(text: string): SpecIR {
     const line = normalizeKw(rawLine.trim());
     if (!line || line.startsWith('#') || line.startsWith('//')) continue;
     let m: RegExpMatchArray | null;
-    if ((m = line.match(/^Entity\s+([\p{L}\p{N}_]+)\s*:\s*(.+)$/iu))) {
-      const fields = m[2].split(/,(?![^\[]*\])/).map(part => {
-        const f = part.trim().match(/^([\p{L}\p{N}_]+)\s*:\s*(number|string|boolean|enum)(?:\[([^\]]*)\])?$/iu);
+    if ((m = line.match(/^Entity\s+([\p{L}\p{M}\p{N}_]+)\s*:\s*(.+)$/iu))) {
+      const fields = m[2].split(/[,،](?![^\[]*\])/).map(part => {
+        const f = part.trim().match(/^([\p{L}\p{M}\p{N}_]+)\s*:\s*(number|string|boolean|enum)(?:\[([^\]]*)\])?$/iu);
         if (!f) throw new Error(`unparseable field: ${part}`);
         const field: SpecField = { name: f[1], type: f[2].toLowerCase() as SpecField['type'] };
         if (field.type === 'number' && f[3]) {
@@ -86,18 +87,18 @@ export function parseSpec(text: string): SpecIR {
           if (!b) throw new Error(`unparseable bounds: ${part}`);
           field.min = Number(b[1]); field.max = Number(b[2]);
         }
-        if (field.type === 'enum') field.values = (f[3] ?? '').split(',').map(v => v.trim()).filter(Boolean);
+        if (field.type === 'enum') field.values = (f[3] ?? '').split(/[,،]/).map(v => v.trim()).filter(Boolean);
         return field;
       });
       entity = { name: m[1], fields };
-    } else if ((m = line.match(/^Action\s+([\p{L}\p{N}_]+)\s*(?:\(\s*Form\s+(X|IX|VIII|VII|VI|V|IV|III|II|I)\s*(?:,\s*root\s+([^\s)]+))?\s*\))?\s*:\s*(?:when\s+(.+?)\s+)?then\s+(.+)$/iu))) {
+    } else if ((m = line.match(/^Action\s+([\p{L}\p{M}\p{N}_]+)\s*(?:\(\s*Form\s+(X|IX|VIII|VII|VI|V|IV|III|II|I)\s*(?:,\s*root\s+([^\s)]+))?\s*\))?\s*:\s*(?:when\s+(.+?)\s+)?then\s+(.+)$/iu))) {
       actions.push({ name: m[1], form: (m[2]?.toUpperCase() as VerbForm) ?? 'IV',
         root: m[3] ?? '—', preconditions: parseConds(m[4] ?? ''), effects: parseEffects(m[5]) });
-    } else if ((m = line.match(/^Forbidden\s+([\p{L}\p{N}_]+)\s*:\s*never\s+([\p{L}\p{N}_]+)(?:\s+when\s+(.+))?$/iu))) {
+    } else if ((m = line.match(/^Forbidden\s+([\p{L}\p{M}\p{N}_]+)\s*:\s*never\s+([\p{L}\p{M}\p{N}_]+)(?:\s+when\s+(.+))?$/iu))) {
       forbidden.push({ name: m[1], action: m[2], when: parseConds(m[3] ?? '') });
-    } else if ((m = line.match(/^Override\s+([\p{L}\p{N}_]+)\s+precedence\s+(-?\d+)\s*:\s*([\p{L}\p{N}_]+)\s+when\s+(.+?)\s+bypass\s+([\p{L}\p{N}_,\s]+)$/iu))) {
+    } else if ((m = line.match(/^Override\s+([\p{L}\p{M}\p{N}_]+)\s+precedence\s+(-?\d+)\s*:\s*([\p{L}\p{M}\p{N}_]+)\s+when\s+(.+?)\s+bypass\s+([\p{L}\p{N}_,\s]+)$/iu))) {
       overrides.push({ name: m[1], precedence: Number(m[2]), action: m[3],
-        when: parseConds(m[4]), bypass: m[5].split(',').map(s => s.trim()).filter(Boolean) });
+        when: parseConds(m[4]), bypass: m[5].split(/[,،]/).map(s => s.trim()).filter(Boolean) });
     } else throw new Error(`unparseable spec line: ${rawLine.trim()}`);
   }
   if (!entity) throw new Error('spec has no Entity line');
@@ -410,4 +411,4 @@ export function compileSpec(text: string, moduleName = 'spec'): CompiledSpec {
 }
 /** Cheap gate: does this seed look like a spec (not prose/document/command)? */
 export const looksLikeSpec = (s: string) =>
-  /^\s*(Entity|كيان)\s+[\p{L}\p{N}_]+\s*:/imu.test(s) && /^\s*(Action|فعل)\s+[\p{L}\p{N}_]+/imu.test(s);
+  /^\s*(Entity|كيان)\s+[\p{L}\p{M}\p{N}_]+\s*:/imu.test(s) && /^\s*(Action|فعل)\s+[\p{L}\p{M}\p{N}_]+/imu.test(s);

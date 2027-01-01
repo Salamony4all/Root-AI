@@ -146,7 +146,14 @@ export function compileSoilClaims(
   // Whole-document compositional clauses (passive/negation/conditional/
   // coreference/multi-clause/Arabic) merge, deduped by predicate+args+polarity.
   const seen = new Set(out.map((a) => `${a.predicate}|${a.args.join(',')}|${a.polarity}`));
+  // A CLAUSE-* fallback atom for a claim the structured grammar already
+  // compiled is garbage (river(drought_reduces, flow)) — drop it; clause
+  // atoms for uncovered claims still merge.
+  const structuredClaims = new Set(out.filter((a) => !a.id.startsWith('CLAUSE-'))
+    .map((a) => a.provenance.claim.toLowerCase().replace(/[.!?\s]+$/g, '').trim()));
   for (const a of parseDocumentClaims(claims.join('. '), source, tier)) {
+    if (a.id.startsWith('CLAUSE-') &&
+        structuredClaims.has(a.provenance.claim.toLowerCase().replace(/[.!?\s]+$/g, '').trim())) continue;
     const k = `${a.predicate}|${a.args.join(',')}|${a.polarity}`;
     if (!seen.has(k)) { seen.add(k); out.push(a); }
   }

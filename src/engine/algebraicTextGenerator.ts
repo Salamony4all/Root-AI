@@ -2,6 +2,7 @@ import { AWZAN, formOfWazn, type VerbForm } from './awzanAlgebra';
 import { fasahaOf, rhetoricVector } from './balagha';
 import { resolveDiscourse } from './discourseGraph';
 import { fstGenerate } from './fstMorphology';
+import { EXTENDED_DICTIONARY_ROOTS } from './dictionary';
 import { DEFAULT_LEXICON, type Gender, type LexiconCorpus } from './lexicon';
 import { inferArabicEntityGender } from './morphologicalAlgebra';
 import type { MorphSlot, VerbFormId } from './phonology';
@@ -341,10 +342,19 @@ function isEnglishPluralSubject(np: string): boolean {
 
 /** Resolve the core English concept of a triliteral Arabic root from `LexiconCorpus` (purely structural fallback if unseen). */
 function resolveRootEnglishConcept(root: string, corpus: LexiconCorpus): string {
-  const entry = corpus.roots.find((r) => r.root === root);
+  // Seed corpus first, then the extended dictionary roots (ن-ظ-م lives
+  // there: 'system / organize' — blind gloss fell back to 'enact').
+  const entry = corpus.roots.find((r) => r.root === root)
+    ?? EXTENDED_DICTIONARY_ROOTS.find((r) => r.root === root);
   if (entry?.core_meaning) {
-    const first = entry.core_meaning.split(/[\/,;]/)[0].trim();
-    if (first && !hasArabicScript(first)) return first;
+    const segments = entry.core_meaning.split(/[\/,;]/).map((x) => x.trim())
+      .filter((x) => x && !hasArabicScript(x));
+    if (segments.length) {
+      // The concept slot is a verb: prefer a verb-shaped segment
+      // (organize) over a leading noun segment (system).
+      const verbLike = segments.find((x) => /(?:ize|ise|ify|ate)$/i.test(x));
+      return verbLike && !/(?:ize|ise|ify|ate)$/i.test(segments[0]) ? verbLike : segments[0];
+    }
   }
   return `enact [${root}]`;
 }
@@ -1172,23 +1182,29 @@ export function parseAlgebraicTextRequest(rawInput: string): ParsedAlgebraicText
   const asksForProse =
     /\b(compose|write|express|paragraph|prose|fluent|text|sentence|sentences|story|narrative)\b/i.test(s) ||
     /(?:اكتب|أكتب|عبّر|عبر|صُغ|صغ|فقرة|نص(?:ا|اً)?|جمل(?:ة|اً)?|فصيح|بليغ|توليد\s+نص)/.test(s);
+  // 3. Explicit proposition-graph expression (`Express: ...`, `Compose text from: ...`, `عبّر عن: ...`)
+  //    May appear as one bullet beside a root-compose bullet (blind
+  //    combined prompt) — both halves must run, neither dropped.
+  const propLine = s.split(/\n/).map((l) => l.replace(/^\s*[-*•]\s*/, '').trim())
+    .find((l) => /^(?:express|compose(?:\s+(?:fluent\s+)?(?:text|prose|paragraph))?(?:\s+from)?|generate\s+(?:fluent\s+)?(?:text|prose)(?:\s+from)?)\s*[:：]/i.test(l)
+      || /^(?:عبّر\s+عن|عبر\s+عن|صغ\s+نصاً\s+من|اكتب\s+نصاً\s+من|ولّد\s+نصاً\s+من)\s*[:：]/.test(l));
+  const propositionsText = propLine
+    ? propLine.replace(/^[^:：]+[:：]\s*/, '').trim() : undefined;
+  const hasProps = !!propositionsText && propositionsText.length >= 8;
+
   if (rootMatch && asksForProse) {
     return {
-      kind: 'ROOT_COMPOSE',
+      kind: hasProps ? 'PROPOSITION_COMPOSE' : 'ROOT_COMPOSE',
       root: `${rootMatch[1]}-${rootMatch[2]}-${rootMatch[3]}`,
+      ...(hasProps ? { propositionsText } : {}),
       preferredLanguage,
       preferredRegister,
     };
   }
-
-  // 3. Explicit proposition-graph expression (`Express: ...`, `Compose text from: ...`, `عبّر عن: ...`)
-  const propMatch =
-    s.match(/^(?:express|compose(?:\s+(?:fluent\s+)?(?:text|prose|paragraph))?(?:\s+from)?|generate\s+(?:fluent\s+)?(?:text|prose)(?:\s+from)?)\s*[:：]\s*([\s\S]+)$/i) ??
-    s.match(/^(?:عبّر\s+عن|عبر\s+عن|صغ\s+نصاً\s+من|اكتب\s+نصاً\s+من|ولّد\s+نصاً\s+من)\s*[:：]\s*([\s\S]+)$/);
-  if (propMatch && propMatch[1].trim().length >= 8) {
+  if (hasProps) {
     return {
       kind: 'PROPOSITION_COMPOSE',
-      propositionsText: propMatch[1].trim(),
+      propositionsText,
       preferredLanguage,
       preferredRegister,
     };
@@ -1229,13 +1245,34 @@ export function runAlgebraicTextGeneration(
       rawAtoms.filter((a) => !a.id.startsWith('CLAUSE-')).map((a) => normClaim(a.provenance.claim)).filter(Boolean)
     );
     const atoms = rawAtoms.filter((a) => !a.id.startsWith('CLAUSE-') || !structuredClaims.has(normClaim(a.provenance.claim)));
-    const bundle = composeFluentTextFromSoilAtoms(atoms, {
+    const propBundle = composeFluentTextFromSoilAtoms(atoms, {
       corpus,
       mode: 'PROPOSITION_GRAPH',
       preferredLanguage: req.preferredLanguage,
       preferredRegister: req.preferredRegister,
     });
-    if (!bundle) return null;
+    if (!propBundle) return null;
+    // Combined root-compose + Express prompt: merge both halves into
+    // one bundle (registers append, derivations/clauses concatenate,
+    // causal atoms carried for turn-2 reasoning).
+    let bundle = propBundle;
+    if (req.root) {
+      const rootBundle = composeFluentTextFromRoot(req.root, corpus, {
+        preferredLanguage: req.preferredLanguage,
+        preferredRegister: req.preferredRegister,
+      });
+      const registers = {} as Record<BalaghaRegister, RealizedRegister>;
+      for (const reg of Object.keys(rootBundle.registers) as BalaghaRegister[]) {
+        const r = rootBundle.registers[reg], p = propBundle.registers[reg];
+        registers[reg] = { ...r,
+          arabicText: `${r.arabicText} ${p.arabicText}`.trim(),
+          englishText: `${r.englishText} ${p.englishText}`.trim(),
+          rhetoricMarkers: [...new Set([...r.rhetoricMarkers, ...p.rhetoricMarkers])] };
+      }
+      bundle = { ...rootBundle, registers,
+        derivations: [...rootBundle.derivations, ...propBundle.derivations],
+        clauses: [...rootBundle.clauses, ...propBundle.clauses] };
+    }
     const active = bundle.registers[bundle.defaultRegister];
     const prose = formatBundleLeadProse(bundle, active);
     return { bundle, prose, atoms };

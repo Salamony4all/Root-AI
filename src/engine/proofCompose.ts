@@ -29,6 +29,20 @@ const weakest = (a: ProvenanceTier, b: ProvenanceTier): ProvenanceTier =>
   TIER_RANK[a] <= TIER_RANK[b] ? a : b;
 const key = (a: SoilAtom) => `${a.predicate}|${a.args.join(',')}|${a.polarity}`;
 const compPred = (p: string) => p.match(/^(less|more)_(.+)_than$/);
+/** Causal-direction verb classes (Form IV semantics): down-verbs and
+ *  up-verbs compose through a state-qualified middle entity —
+ *  reduce(drought, river_flow) ∘ lower(reduced_river_flow, reservoir)
+ *  ⇒ causes/lower(drought, reservoir). The middle term is entity ×
+ *  state (reduced/low/increased/high …); stripping the state prefix
+ *  must land exactly on the other side's entity. */
+const CAUSAL_DOWN = new Set(['reduce', 'reduces', 'lower', 'lowers', 'decrease', 'decreases',
+  'restrict', 'restricts', 'limit', 'limits', 'diminish', 'diminishes', 'shrink', 'shrinks']);
+const CAUSAL_UP = new Set(['increase', 'increases', 'raise', 'raises', 'boost', 'boosts',
+  'expand', 'expands', 'grow', 'grows', 'elevate', 'elevates']);
+const causalSign = (p: string): 'down' | 'up' | 'neutral' | null =>
+  p === 'causes' ? 'neutral' : CAUSAL_DOWN.has(p) ? 'down' : CAUSAL_UP.has(p) ? 'up' : null;
+const STATE_PREFIX = /^(?:reduced|lowered|decreased|diminished|restricted|limited|low|increased|raised|elevated|boosted|expanded|high)_/;
+const stateBase = (e: string) => e.replace(STATE_PREFIX, '');
 
 export function composeReasoning(atoms: readonly SoilAtom[]): SoilAtom[] {
   const base = atoms.filter((a) => a.args.length >= 1 && a.args.every(Boolean));
@@ -71,6 +85,22 @@ export function composeReasoning(atoms: readonly SoilAtom[]): SoilAtom[] {
     const bin = all.filter((a) => a.args.length === 2);
     let grew = false;
     for (const a of bin) for (const b of bin) {
+      // Causal state linking: exact middle, or state-qualified middle
+      // (river_flow ~ reduced_river_flow) with causal verbs both sides.
+      const sa = causalSign(a.predicate), sb = causalSign(b.predicate);
+      if (sa && sb && a.polarity === 'POSITIVE' && b.polarity === 'POSITIVE' &&
+          stateBase(a.args[1]) === stateBase(b.args[0]) &&
+          (a.args[1] !== b.args[0] || (a.predicate !== 'causes' && b.predicate !== 'causes'))) {
+        grew = add('causes', [a.args[0], b.args[1]], 'POSITIVE', a, b,
+          `causal-state:${a.predicate}∘${b.predicate}`) || grew;
+        // Same-direction chain keeps the final verb (down∘down ⇒ the
+        // head ultimately restricts/lowers the tail); sign-flip chains
+        // yield causes only, never the flipped verb.
+        if (sa === sb && sb !== 'neutral')
+          grew = add(b.predicate, [a.args[0], b.args[1]], 'POSITIVE', a, b,
+            `causal-state:${a.predicate}∘${b.predicate}`) || grew;
+        if (a.args[1] !== b.args[0]) continue;
+      }
       if (a.args[1] !== b.args[0]) continue;
       const ca = compPred(a.predicate); const cb = compPred(b.predicate);
       if (ca && cb && ca[2] === cb[2] && ca[1] === cb[1] && a.polarity === 'POSITIVE' && b.polarity === 'POSITIVE') {

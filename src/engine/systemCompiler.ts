@@ -51,7 +51,7 @@ export interface SystemIR { entities: SysEntity[]; relations: SysRelation[];
 export interface EmittedFile { path: string; content: string }
 export interface TargetGenerator { name: string; generate: (ir: SystemIR) => EmittedFile[] }
 
-const ID = '[\\p{L}\\p{N}_]+';
+const ID = '[\\p{L}\\p{M}\\p{N}_]+';
 const KW: Record<string, string> = { 'كيان':'Entity','فعل':'Action','ممنوع':'Forbidden',
   'أولوية':'Override','عندما':'when','ثم':'then','أبدا':'never','أبداً':'never','صيغة':'Form','جذر':'root',
   'تجاوز':'bypass','أسبقية':'precedence','علاقة':'Relation','يحتوي':'contains',
@@ -64,14 +64,14 @@ function parseValue(raw: string): { value: SpecValue; valueRef?: string } {
   if (/^-?\d+(\.\d+)?$/.test(t)) return { value: Number(t) };
   if (t === 'true') return { value: true };
   if (t === 'false') return { value: false };
-  if (new RegExp(`^${ID}(\\.${ID})?$`, 'u').test(t) && !/^['"]/.test(t))
+  if (new RegExp(`^${ID}(?:\\.${ID})*$`, 'u').test(t) && !/^['"]/.test(t))
     return { value: t, valueRef: t }; // param / path reference; audit resolves
   return { value: t.replace(/^['"]|['"]$/g, '') };
 }
 function parseConds(raw: string): SysCond[] {
   if (!raw.trim() || raw.trim() === 'always') return [];
-  return raw.split(/\s+(?:and|و)\s+/i).map(part => {
-    const m = part.trim().match(new RegExp(`^(${ID}(?:\\.${ID})?)\\s*(==|!=|<=|>=|<|>)\\s*(.+)$`, 'u'));
+  return raw.split(/\s+(?:and|و|&&)\s+/i).map(part => {
+    const m = part.trim().match(new RegExp(`^(${ID}(?:\\.${ID})*)\\s*(==|!=|<=|>=|<|>)\\s*(.+)$`, 'u'));
     if (!m) throw new Error(`unparseable condition: ${part}`);
     return { path: m[1], op: m[2] as SysCond['op'], ...parseValue(m[3]) };
   });
@@ -79,14 +79,14 @@ function parseConds(raw: string): SysCond[] {
 function parseEffects(raw: string): SysEffect[] {
   if (!raw.trim()) return [];
   return raw.split(/[,،]/).map(part => {
-    const m = part.trim().match(new RegExp(`^(${ID}(?:\\.${ID})?)\\s*(\\+=|-=|=)\\s*(.+)$`, 'u'));
+    const m = part.trim().match(new RegExp(`^(${ID}(?:\\.${ID})*)\\s*(\\+=|-=|=)\\s*(.+)$`, 'u'));
     if (!m) throw new Error(`unparseable effect: ${part}`);
     return { path: m[1], kind: m[2] === '=' ? 'set' : m[2] === '+=' ? 'add' : 'sub',
       ...parseValue(m[3]) } as SysEffect;
   });
 }
 function parseFields(raw: string): SysField[] {
-  return raw.split(/,(?![^\[]*\])/).map(part => {
+  return raw.split(/[,،](?![^\[]*\])/).map(part => {
     const f = part.trim().match(new RegExp(
       `^(${ID})\\s*:\\s*(number|string|boolean|enum|ref|collection)(?:\\[([^\\]]*)\\])?$`, 'iu'));
     if (!f) throw new Error(`unparseable field: ${part}`);
@@ -238,19 +238,38 @@ export function parseSystem(text: string): SystemIR {
 }
 
 export const looksLikeSystem = (s: string) =>
-  (s.match(/^\s*(Entity|كيان)\s+[\p{L}\p{N}_]+\s*:/gimu) ?? []).length >= 2 ||
+  (s.match(/^\s*(Entity|كيان)\s+[\p{L}\p{M}\p{N}_]+\s*:/gimu) ?? []).length >= 2 ||
   /^\s*(Relation|علاقة)\s+/imu.test(s) ||
-  /^\s*(Action|فعل)\s+[\p{L}\p{N}_]+\s*\([^)]*:/imu.test(s) ||
-  /^[\p{L}\p{N}_]+ has [\p{L}\p{N}_]+ (number between|one of|boolean|string|number)/imu.test(s) ||
-  /^[\p{L}\p{N}_]+ (?:references|contains) [\p{L}\p{N}_]+ as [\p{L}\p{N}_]+/imu.test(s) ||
-  /^[\p{L}\p{N}_]+ (?:لها|له|يملك|تملك) [\p{L}\p{N}_]+ (?:رقم من|(?:واحدة|واحد) من|منطقي|نص|رقم)/mu.test(s);
+  /^\s*(Action|فعل)\s+[\p{L}\p{M}\p{N}_]+\s*\([^)]*:/imu.test(s) ||
+  /^[\p{L}\p{M}\p{N}_]+ has [\p{L}\p{M}\p{N}_]+ (number between|one of|boolean|string|number)/imu.test(s) ||
+  /^[\p{L}\p{M}\p{N}_]+ (?:references|contains) [\p{L}\p{M}\p{N}_]+ as [\p{L}\p{M}\p{N}_]+/imu.test(s) ||
+  /^[\p{L}\p{M}\p{N}_]+ (?:لها|له|يملك|تملك) [\p{L}\p{M}\p{N}_]+ (?:رقم من|(?:واحدة|واحد) من|منطقي|نص|رقم)/mu.test(s);
 
 type Args = Record<string, SpecValue | string[] | Record<string, SpecValue | string[]>>;
 const getPath = (args: Args, path: string): SpecValue | undefined => {
-  const [head, field] = path.split('.');
-  const v = args[head];
-  return field ? (v as Record<string, SpecValue> | undefined)?.[field] : (v as SpecValue);
+  let v: unknown = args;
+  for (const seg of path.split('.'))
+    v = (v as Record<string, unknown> | undefined)?.[seg];
+  return v as SpecValue | undefined;
 };
+/** Resolve a (possibly nested ref) path to its terminal field, walking
+ *  ref[T] edges: o.scope.dome -> Telescope.dome. Null if any hop is
+ *  unknown or traverses a non-ref field. */
+function resolvePathField(ir: SystemIR, action: SysAction | undefined, path: string):
+  { field: SysField; entity: SysEntity } | null {
+  const segs = path.split('.');
+  const param = action?.params.find(p => p.name === segs[0]);
+  if (!param) return null;
+  let ent = ir.entities.find(e => e.name === param.type);
+  for (let i = 1; i < segs.length; i++) {
+    const f = ent?.fields.find(x => x.name === segs[i]);
+    if (!f || !ent) return null;
+    if (i === segs.length - 1) return { field: f, entity: ent };
+    if (f.type !== 'ref' || !f.target) return null;
+    ent = ir.entities.find(e => e.name === f.target);
+  }
+  return null;
+}
 const condValue = (c: SysCond, args: Args): SpecValue =>
   c.valueRef && getPath(args, c.valueRef) !== undefined ? getPath(args, c.valueRef)! : c.value;
 const condHolds = (c: SysCond, args: Args): boolean => {
@@ -278,28 +297,44 @@ export function evaluateSystem(ir: SystemIR, actionName: string, args: Args):
       return { ok: false, reason: `precondition:${c.path}${c.op}${String(c.value)}` };
   const next: Args = {};
   for (const p of action.params)
-    next[p.name] = typeof args[p.name] === 'object' ? { ...(args[p.name] as object) } : args[p.name];
+    next[p.name] = typeof args[p.name] === 'object' && args[p.name] !== null
+      ? structuredClone(args[p.name]) : args[p.name];
   for (const e of action.effects) {
-    const [head, field] = e.path.split('.');
-    const target = next[head] as Record<string, SpecValue>;
-    if (!target || !field) return { ok: false, reason: `effect:${e.path}` };
+    const segs = e.path.split('.');
+    let target = next as Record<string, unknown>;
+    for (const seg of segs.slice(0, -1))
+      target = target?.[seg] as Record<string, unknown>;
+    const field = segs[segs.length - 1];
+    if (!target || typeof target !== 'object' || segs.length < 2)
+      return { ok: false, reason: `effect:${e.path}` };
     const delta = e.valueRef && getPath(args, e.valueRef) !== undefined
       ? getPath(args, e.valueRef)! : e.value;
     target[field] = e.kind === 'set' ? delta
       : (target[field] as number) + (e.kind === 'add' ? 1 : -1) * (delta as number);
   }
+  const checkBounds = (ent: SysEntity, inst: Record<string, unknown>, prefix: string,
+      depth: number): string | null => {
+    if (!inst || typeof inst !== 'object' || depth > 4) return null;
+    for (const f of ent.fields) {
+      const v = inst[f.name];
+      if (f.type === 'number' && typeof v === 'number' &&
+          ((f.min !== undefined && v < f.min) || (f.max !== undefined && v > f.max)))
+        return `bound:${prefix}.${f.name}`;
+      if (f.type === 'enum' && f.values && typeof v === 'string' && !f.values.includes(v))
+        return `enum:${prefix}.${f.name}`;
+      if (f.type === 'ref' && f.target && v && typeof v === 'object') {
+        const sub = ir.entities.find(e => e.name === f.target);
+        const bad = sub && checkBounds(sub, v as Record<string, unknown>, `${prefix}.${f.name}`, depth + 1);
+        if (bad) return bad;
+      }
+    }
+    return null;
+  };
   for (const p of action.params) {
     const ent = ir.entities.find(e => e.name === p.type);
     if (!ent) continue;
-    const inst = next[p.name] as Record<string, SpecValue>;
-    for (const f of ent.fields) {
-      const v = inst[f.name];
-      if (f.type === 'number' && ((f.min !== undefined && (v as number) < f.min) ||
-          (f.max !== undefined && (v as number) > f.max)))
-        return { ok: false, reason: `bound:${p.name}.${f.name}` };
-      if (f.type === 'enum' && f.values && !f.values.includes(v as string))
-        return { ok: false, reason: `enum:${p.name}.${f.name}` };
-    }
+    const bad = checkBounds(ent, next[p.name] as Record<string, unknown>, p.name, 0);
+    if (bad) return { ok: false, reason: bad };
   }
   return { ok: true, state: next };
 }
@@ -331,11 +366,11 @@ export function auditSystem(ir: SystemIR): SpecAudit {
     const eq = new Map<string, SpecValue>(), ne = new Map<string, Set<SpecValue>>();
     const lo = new Map<string, { v: number; incl: boolean }>(), hi = new Map<string, { v: number; incl: boolean }>();
     for (const c of conds) {
-      const [head, field] = c.path.split('.');
-      const param = action?.params.find(p => p.name === head);
-      if (field) {
-        const ent = ir.entities.find(e => e.name === param?.type);
-        if (!param || !ent?.fields.some(f => f.name === field))
+      const segs = c.path.split('.');
+      const param = action?.params.find(p => p.name === segs[0]);
+      const resolved = segs.length > 1 ? resolvePathField(ir, action, c.path) : null;
+      if (segs.length > 1) {
+        if (!resolved)
           contradictions.push({ kind: 'unknown', rule, detail: `unknown path ${c.path}` });
       } else if (!param)
         contradictions.push({ kind: 'unknown', rule, detail: `unknown param ${c.path}` });
@@ -343,9 +378,8 @@ export function auditSystem(ir: SystemIR): SpecAudit {
         contradictions.push({ kind: 'unknown', rule, detail: `unknown value reference ${c.valueRef}` });
       // Enum literal audit: comparing an enum field to a non-member can
       // never hold (==) or always holds (!=) — flag before emission.
-      if (field && !c.valueRef) {
-        const ent = ir.entities.find(e => e.name === param?.type);
-        const fld = ent?.fields.find(f => f.name === field);
+      if (segs.length > 1 && !c.valueRef) {
+        const fld = resolved?.field;
         if (fld?.type === 'enum' && !(fld.values ?? []).includes(c.value as string))
           contradictions.push({ kind: 'contradiction', rule,
             detail: `${c.path} ${c.op} ${String(c.value)} is not a member of enum [${(fld.values ?? []).join(',')}]` });
@@ -377,12 +411,10 @@ export function auditSystem(ir: SystemIR): SpecAudit {
       if (!entityNames.has(p.type) && !['number', 'string', 'boolean'].includes(p.type))
         contradictions.push({ kind: 'unknown', rule: a.name, detail: `param ${p.name} has unknown type ${p.type}` });
     for (const e of a.effects) {
-      const [head, field] = e.path.split('.');
-      const param = a.params.find(p => p.name === head);
-      const ent = ir.entities.find(x => x.name === param?.type);
-      if (!field || !ent?.fields.some(f => f.name === field))
+      const resolved = resolvePathField(ir, a, e.path);
+      if (!resolved)
         contradictions.push({ kind: 'unknown', rule: a.name, detail: `effect on unknown path ${e.path}` });
-      const fld = ent?.fields.find(f => f.name === field);
+      const fld = resolved?.field;
       if (fld?.type === 'enum' && !e.valueRef &&
           (e.kind !== 'set' || !(fld.values ?? []).includes(e.value as string)))
         contradictions.push({ kind: 'contradiction', rule: a.name,
@@ -416,29 +448,42 @@ export function auditSystem(ir: SystemIR): SpecAudit {
 }
 
 /** Args satisfying an action's conditions (defaults + solving, incl. refs). */
+/** Default instance; ref[T] fields nest a default T (depth-capped so
+ *  cyclic refs terminate), matching the emitted nested TS types. */
+function defaultInstance(ir: SystemIR, ent: SysEntity, depth: number): Record<string, unknown> {
+  const inst: Record<string, unknown> = {};
+  for (const f of ent.fields) {
+    if (f.type === 'ref' && f.target && depth < 3) {
+      const sub = ir.entities.find(e => e.name === f.target);
+      inst[f.name] = sub ? defaultInstance(ir, sub, depth + 1) : '';
+    } else inst[f.name] = f.type === 'number' ? Math.min(f.max ?? 100, Math.max(f.min ?? 0, 50))
+      : f.type === 'boolean' ? false : f.type === 'enum' ? (f.values?.[0] ?? '')
+      : f.type === 'collection' ? [] : '';
+  }
+  return inst;
+}
+
 export function satisfyingArgs(ir: SystemIR, action: SysAction, extra: SysCond[] = []): Args {
   const args: Args = {};
   for (const p of action.params) {
     const ent = ir.entities.find(e => e.name === p.type);
-    if (ent) { const inst: Record<string, SpecValue | string[]> = {};
-      for (const f of ent.fields)
-        inst[f.name] = f.type === 'number' ? Math.min(f.max ?? 100, Math.max(f.min ?? 0, 50))
-          : f.type === 'boolean' ? false : f.type === 'enum' ? (f.values?.[0] ?? '')
-          : f.type === 'collection' ? [] : '';
-      args[p.name] = inst;
-    } else args[p.name] = p.type === 'number' ? 5 : p.type === 'boolean' ? false : '';
+    if (ent) args[p.name] = defaultInstance(ir, ent, 0) as Args[string];
+    else args[p.name] = p.type === 'number' ? 5 : p.type === 'boolean' ? false : '';
   }
   const setPath = (path: string, v: SpecValue) => {
-    const [head, field] = path.split('.');
-    if (field) (args[head] as Record<string, SpecValue>)[field] = v; else args[head] = v;
+    const segs = path.split('.');
+    let target = args as Record<string, unknown>;
+    for (const seg of segs.slice(0, -1)) {
+      if (!target[seg] || typeof target[seg] !== 'object') target[seg] = {};
+      target = target[seg] as Record<string, unknown>;
+    }
+    target[segs[segs.length - 1]] = v;
   };
   for (const c of [...action.preconditions, ...extra]) {
     const w = c.valueRef ? (getPath(args, c.valueRef) ?? 5) : c.value;
     if (c.op === '==') setPath(c.path, w);
     else if (c.op === '!=') {
-      const [head, field] = c.path.split('.');
-      const param = action.params.find(p => p.name === head);
-      const fld = ir.entities.find(e => e.name === param?.type)?.fields.find(f => f.name === field);
+      const fld = resolvePathField(ir, action, c.path)?.field;
       setPath(c.path, typeof w === 'number' ? w + 1
         : fld?.type === 'enum' ? (fld.values?.find(v => v !== w) ?? w)
         : typeof w === 'boolean' ? !w : 'other');
@@ -454,7 +499,7 @@ export function satisfyingArgs(ir: SystemIR, action: SysAction, extra: SysCond[]
 // ---- Target generators (plug-and-play: IR in, files out) ----
 const lit = (v: SpecValue) => JSON.stringify(v);
 const tsType = (f: SysField) => f.type === 'enum' ? (f.values ?? []).map(lit).join(' | ')
-  : f.type === 'ref' ? 'string' : f.type === 'collection' ? 'string[]' : f.type;
+  : f.type === 'ref' ? (f.target || 'string') : f.type === 'collection' ? 'string[]' : f.type;
 // read() defeats TS control-flow narrowing (TS2367) when a Forbidden guard
 // and a precondition test the same enum field: each guard re-reads the
 // typed snapshot instead of comparing against a narrowed literal type.
@@ -462,10 +507,14 @@ const condTs = (c: SysCond) =>
   `read(${c.path}) ${c.op === '==' ? '===' : c.op === '!=' ? '!==' : c.op} ${c.valueRef ?? lit(c.value)}`;
 
 export const typescriptTarget: TargetGenerator = { name: 'typescript', generate(ir) {
-  const files: EmittedFile[] = ir.entities.map(e => ({
+  const files: EmittedFile[] = ir.entities.map(e => {
+    const refImports = [...new Set(e.fields.filter(f => f.type === 'ref' && f.target && f.target !== e.name)
+      .map(f => f.target!))].map(t => `import type { ${t} } from './${t}.js';`).join('\n');
+    return {
     path: `domain/${e.name}.ts`,
     content: `// Generated by Mīzān Coding from Awzan IR. verified: false until tests pass; you verify.\n` +
-      `export interface ${e.name} {\n${e.fields.map(f => `  ${f.name}: ${tsType(f)};`).join('\n')}\n}\n` }));
+      (refImports ? `${refImports}\n` : '') +
+      `export interface ${e.name} {\n${e.fields.map(f => `  ${f.name}: ${tsType(f)};`).join('\n')}\n}\n` }; });
   files.push({ path: 'domain/index.ts', content:
     ir.entities.map(e => `export type { ${e.name} } from './${e.name}.js';`).join('\n') +
     `\nexport type Result<T> = { ok: true; state: T } | { ok: false; reason: string };\n` });
@@ -498,12 +547,13 @@ export const typescriptTarget: TargetGenerator = { name: 'typescript', generate(
     const pre = a.preconditions.map(c =>
       `  if (!(${condTs(c)})${hasOverride ? ` && !override?.bypass.includes(${lit(c.path)})` : ''}) ` +
       `return { ok: false, reason: ${lit(`precondition:${c.path}${c.op}${String(c.value)}`)} };`).join('\n');
-    const copies = entityParams.map(p => `  const ${p.name}Next: ${p.type} = { ...${p.name} };`).join('\n');
+    const copies = entityParams.map(p => `  const ${p.name}Next: ${p.type} = structuredClone(${p.name});`).join('\n');
     const eff = a.effects.map(e => {
-      const [head, field] = e.path.split('.');
+      const segs = e.path.split('.');
+      const lhs = `${segs[0]}Next${segs.slice(1).map(s => `.${s}`).join('')}`;
       const rhs = e.valueRef ?? lit(e.value);
-      return e.kind === 'set' ? `  ${head}Next.${field} = ${rhs};`
-        : `  ${head}Next.${field} ${e.kind === 'add' ? '+=' : '-='} ${rhs};`;
+      return e.kind === 'set' ? `  ${lhs} = ${rhs};`
+        : `  ${lhs} ${e.kind === 'add' ? '+=' : '-='} ${rhs};`;
     }).join('\n');
     const bounds = entityParams.flatMap(p => {
       const ent = ir.entities.find(e => e.name === p.type)!;
@@ -602,8 +652,10 @@ function unitTests(ir: SystemIR): string {
     for (const c of a.preconditions.filter(c => typeof c.value === 'number' && !c.valueRef))
       for (const v of [(c.value as number) - 1, c.value as number, (c.value as number) + 1]) {
         const args = structuredClone(base);
-        const [head, field] = c.path.split('.');
-        if (field) (args[head] as Record<string, SpecValue>)[field] = v; else args[head] = v;
+        const segs = c.path.split('.');
+        let target = args as Record<string, unknown>;
+        for (const seg of segs.slice(0, -1)) target = target[seg] as Record<string, unknown>;
+        target[segs[segs.length - 1]] = v;
         push(`${a.name}: boundary ${c.path}=${v}`, a, args);
       }
     for (const p of a.params) {
@@ -837,14 +889,14 @@ export const prismaTarget: TargetGenerator = { name: 'prisma', generate(ir) {
 /** Ingest Prisma schema -> partial IR (models, enums, relations). */
 export function ingestPrisma(text: string): SystemIR {
   const enums = new Map<string, string[]>();
-  for (const m of text.matchAll(/enum\s+([\p{L}\p{N}_]+)\s*\{([^}]*)\}/gu))
+  for (const m of text.matchAll(/enum\s+([\p{L}\p{M}\p{N}_]+)\s*\{([^}]*)\}/gu))
     enums.set(m[1], m[2].split(/\s+/).filter(Boolean));
   const entities: SysEntity[] = [], relations: SysRelation[] = [];
-  const modelNames = [...text.matchAll(/model\s+([\p{L}\p{N}_]+)\s*\{/gu)].map(m => m[1]);
-  for (const m of text.matchAll(/model\s+([\p{L}\p{N}_]+)\s*\{([^}]*)\}/gu)) {
+  const modelNames = [...text.matchAll(/model\s+([\p{L}\p{M}\p{N}_]+)\s*\{/gu)].map(m => m[1]);
+  for (const m of text.matchAll(/model\s+([\p{L}\p{M}\p{N}_]+)\s*\{([^}]*)\}/gu)) {
     const fields: SysField[] = [];
     for (const line of m[2].split('\n')) {
-      const f = line.trim().match(/^([\p{L}\p{N}_]+)\s+([\p{L}\p{N}_]+)(\[\]|\?)?/u);
+      const f = line.trim().match(/^([\p{L}\p{M}\p{N}_]+)\s+([\p{L}\p{M}\p{N}_]+)(\[\]|\?)?/u);
       // Synthetic back-relations are emitter scaffolding, never IR fields:
       // ignoring *_back keeps IR -> Prisma -> IR -> Prisma idempotent
       // (no *_back_back growth).
@@ -870,12 +922,12 @@ export function ingestPrisma(text: string): SystemIR {
 /** Ingest SQL DDL (our emitted shape + plain CREATE TABLE) -> partial IR. */
 export function ingestSql(text: string): SystemIR {
   const entities: SysEntity[] = [], relations: SysRelation[] = [];
-  for (const m of text.matchAll(/CREATE TABLE\s+"?([\p{L}\p{N}_]+)"?\s*\(([\s\S]*?)\);/gu)) {
+  for (const m of text.matchAll(/CREATE TABLE\s+"?([\p{L}\p{M}\p{N}_]+)"?\s*\(([\s\S]*?)\);/gu)) {
     const fields: SysField[] = [];
     for (const part of m[2].split(/,\n/)) {
-      const f = part.trim().match(/^"?([\p{L}\p{N}_]+)"?\s+(TEXT|REAL|INTEGER|NUMERIC|BOOLEAN)/iu);
+      const f = part.trim().match(/^"?([\p{L}\p{M}\p{N}_]+)"?\s+(TEXT|REAL|INTEGER|NUMERIC|BOOLEAN)/iu);
       if (!f || f[1] === 'id') continue;
-      const ref = part.match(/REFERENCES\s+"?([\p{L}\p{N}_]+)"?/iu);
+      const ref = part.match(/REFERENCES\s+"?([\p{L}\p{M}\p{N}_]+)"?/iu);
       const enumVals = part.match(/IN\s*\(([^)]*)\)/i)?.[1]
         .split(',').map(v => v.trim().replace(/^'|'$/g, '')).filter(v => v && !/^\d+$/.test(v));
       const lo = part.match(/>=\s*(-?[\d.]+)/), hi = part.match(/<=\s*(-?[\d.]+)/);
@@ -896,10 +948,10 @@ export function ingestSql(text: string): SystemIR {
 /** Ingest TypeScript interfaces -> partial IR (domain/*.ts round-trips). */
 export function ingestTypeScriptInterfaces(text: string): SystemIR {
   const entities: SysEntity[] = [];
-  for (const m of text.matchAll(/interface\s+([\p{L}\p{N}_]+)\s*\{([^}]*)\}/gu)) {
+  for (const m of text.matchAll(/interface\s+([\p{L}\p{M}\p{N}_]+)\s*\{([^}]*)\}/gu)) {
     const fields: SysField[] = [];
     for (const line of m[2].split('\n')) {
-      const f = line.trim().match(/^([\p{L}\p{N}_]+)\??:\s*(.+?);?$/u);
+      const f = line.trim().match(/^([\p{L}\p{M}\p{N}_]+)\??:\s*(.+?);?$/u);
       if (!f) continue;
       const t = f[2].replace(/;$/, '').trim();
       const union = t.split('|').map(v => v.trim().replace(/^['"]|['"]$/g, ''));
@@ -979,7 +1031,7 @@ export function adaptExistingRepo(
   const openApiPath = findPath(p => p === 'openapi.json' || p.endsWith('/openapi.json'));
   if (openApiPath) { try { partials.push(ingestOpenApi(have.get(openApiPath)!)); ingested.push(openApiPath); } catch { /* malformed JSON: not ingested */ } }
   for (const [path, content] of have)
-    if (path.endsWith('.ts') && /interface\s+[\p{L}\p{N}_]+\s*\{/u.test(content) &&
+    if (path.endsWith('.ts') && /interface\s+[\p{L}\p{M}\p{N}_]+\s*\{/u.test(content) &&
         !/^(actions|targets|policies|tests)\//.test(path) && !path.endsWith('.test.ts')) {
       const part = ingestTypeScriptInterfaces(content);
       if (part.entities.length) { partials.push(part); ingested.push(path); }
