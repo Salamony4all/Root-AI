@@ -78,23 +78,28 @@ export function hardReject(a: SoilAtom, args: string[]): boolean {
   const chunks = npChunks(a.provenance.claim);
   const objChunk = obj ? chunks.find((c) => c.k === obj) : undefined;
   // governed prep may follow subject span: V Subj Prep Obj
-  let govPrep = '';
+  let govPrep = ''; let govPrepPos = -1;
   if (pPos >= 0) {
     for (let q = pPos + 1; q < t.length; q++) {
       const w = t[q].replace(/^و/, '');
-      if (PREP.has(w)) { govPrep = w; break; }
+      if (PREP.has(w)) { govPrep = w; govPrepPos = q; break; }
       if (objChunk && q >= objChunk.pos) break;
       if (q > pPos + 3) break; // subject span is bounded
     }
   }
   const governed = PREP.has(govPrep);
+  // V Subj Prep Obj governed PP licenses the object for every
+  // form (I/IV/VIII/X too: تعتمد البوصلة على المجال, تصنع
+  // الإبرة من الحديد), not only intransitive V/VI/VII/IX.
+  const governedObj = governed && objChunk?.prep && govPrepPos === objChunk.pos - 1
+    && ['على', 'إلى', 'الى', 'عن', 'من', 'مع', 'ل', 'ب'].includes(govPrep); // في stays locative adjunct for transitive verbs (يكتب الطالب في المكتبة); intransitive في licensed above
   const form = arFormOf(pred);
   if (obj && ['V', 'VII', 'VI', 'IX'].includes(form)) {
     if (!objChunk?.prep) return true; // direct object on intransitive form
     if (!governed || !['مع', 'على', 'بين', 'ل', 'إلى', 'الى', 'من', 'عن', 'في'].includes(govPrep)) return true;
   }
   const governedImmediate = pPos >= 0 && PREP.has((t[pPos + 1] ?? '').replace(/^و/, ''));
-  if (obj && objChunk?.prep && !governedImmediate && !['V','VII','VI','IX'].includes(form)) return true; // adjunct PP as object (V Subj Prep Obj licenses only intransitive governed)
+  if (obj && objChunk?.prep && !governedImmediate && !governedObj && !['V','VII','VI','IX'].includes(form)) return true; // adjunct PP as object; governed V Subj Prep Obj is licensed
   if (subj && /^[يت]/.test(pred) && !arEncliticObject(pred)) {
     const vc = unzipWord(pred, DEFAULT_LEXICON).candidates.find((c) => c.pos === 'V');
     const verbFem = vc ? vc.gender === 'F' : /^ت/.test(pred);
@@ -132,7 +137,8 @@ export function equationScore(a: SoilAtom, args: string[]): number {
   if (subj && sPos < 0) s -= 1;
   if (obj && oPos < 0) s -= 1;
   if (subj && prepOf(subj)) s -= 3;
-  const governed = pPos >= 0 && PREP.has((t[pPos + 1] ?? '').replace(/^و/, '')); // verb+prep governs its object: يختلف عن X, ينطبق على X
+  const governed = pPos >= 0 && (PREP.has((t[pPos + 1] ?? '').replace(/^و/, ''))
+    || (oPos > pPos + 1 && oPos <= pPos + 4 && PREP.has((t[oPos - 1] ?? '').replace(/^و/, '')))); // V Prep Obj / V Subj Prep Obj governs: تعتمد البوصلة على المجال
   if (obj && prepOf(obj) && !REL_OK.has(a.predicate) && !governed) s -= 3;
   if (subj) s += isDef(subj) ? 1 : -1;
   if (subj && /^[يت]/.test(pred)) {

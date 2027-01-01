@@ -131,3 +131,19 @@ test('partition nominal/copula + no verb-reject fallback (smoke)', () => {
   const wish = parseDocumentClaimsPartition('ليت العلم نور.', 'smoke');
   assert.ok(!wish.some((a) => a.predicate === 'is_a'), JSON.stringify(wish));
 });
+
+test('partition scope/multi/governed-prep (smoke)', () => {
+  // governed PP object licensed for VIII/I too, V Subj Prep Obj
+  const gov = parseDocumentClaimsPartition('تعتمد البوصلة على المجال المغناطيسي وتصنع الإبرة من الحديد.', 'smoke');
+  assert.ok(gov.some((a) => a.predicate === 'تعتمد' && a.args[0] === 'البوصلة' && a.args[1]?.includes('مجال')), JSON.stringify(gov));
+  assert.ok(gov.some((a) => a.predicate === 'تصنع' && a.args[1]?.includes('حديد')), JSON.stringify(gov));
+  // trailing subordinate tokens not charged to main clause; all disjoint clauses emitted
+  const multi = parseDocumentClaimsPartition('تحدث الظاهرة عندما يسخن الماء وتستخدم الأداة لتحديد الحرارة بينما يراقب الطالب التجربة.', 'smoke');
+  assert.ok(multi.length >= 4, JSON.stringify(multi.map((a) => [a.predicate, a.args])));
+  assert.ok(multi.some((a) => a.predicate === 'يسخن' && a.args[0] === 'الماء'));
+  assert.ok(!multi.some((a) => a.args.some((x) => x.includes('لتحديد'))), JSON.stringify(multi));
+  const rel = parseDocumentClaimsPartition('العلم هو النور الذي يهدي الناس لأن الجهل ظلام.', 'smoke');
+  assert.ok(rel.some((a) => a.predicate === 'يهدي' && a.args[0] === 'العلم' && a.args[1] === 'الناس'), JSON.stringify(rel));
+  assert.ok(rel.some((a) => a.predicate === 'is_a' && a.args[0] === 'الجهل'), JSON.stringify(rel));
+  assert.ok(multi.every((a) => a.verified === false));
+});

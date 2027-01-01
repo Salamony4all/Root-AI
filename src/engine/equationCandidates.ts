@@ -29,7 +29,7 @@ import { VERB_FORMS_I_TO_X } from './morphology';
  * tier inherited, root by wazn algebra.
  */
 const PREP = new Set(['في','على','من','إلى','الى','عن','مع','عند','لدى','بين','حول','نحو','ضد','دون','خلال','أمام','خلف','فوق','تحت']);
-const PARTICLE = new Set(['أن','إن','ان','أنها','أنه','أنهم','ما','لا','لم','لن','هو','هي','هذا','هذه','ذلك','تلك','التي','الذي','كان','يكون','تكون','أي','كل','بعد','قبل','عندما','حيث','بينما','لذا','لذلك','كما','قد','لقد','سوف','يمكن','يتم','تم','أيضا','مثلا','جدا','ذات','نتيجة','بسبب','عندها','فيها','فيه','منها','منه','بها','به','عليها','عليه','إليها','إليه','أو','و','ثم','بل','لكن','حتى','إذا','لو','هل','غير','نحو','حوالي','ذو','ذات','أيضا','عادة','غالبا']);
+const PARTICLE = new Set(['أن','إن','ان','أنها','أنه','أنهم','ما','لا','لم','لن','هو','هي','هذا','هذه','ذلك','تلك','التي','الذي','كان','يكون','تكون','أي','كل','بعد','قبل','عندما','حيث','بينما','لذا','لذلك','كما','قد','لقد','سوف','يمكن','يتم','تم','أيضا','مثلا','جدا','ذات','نتيجة','بسبب','عندها','فيها','فيه','منها','منه','بها','به','عليها','عليه','إليها','إليه','أو','و','ثم','بل','لكن','حتى','إذا','لو','هل','لأن','لأنها','لأنه','غير','نحو','حوالي','ذو','ذات','أيضا','عادة','غالبا']);
 const strip = (s: string) => s.replace(/[\u064b-\u0652\u0640]/g, '');
 const key = (s: string) => normalizeSoilKey(strip(s));
 const toks = (claim: string) => strip(claim).replace(/[.,;:!?؟،؛()«»""]/g, ' ').split(/\s+/).filter(Boolean)
@@ -372,12 +372,19 @@ export function partitionClause(sentence: string, topic = '', source = 'partitio
       ...(relAntecedent ? [{ k: relAntecedent.k, span: [relAntecedent.pos, relAntecedent.end] as [number, number] }] : []),
       ...(before.length ? [{ k: before[before.length - 1].k, span: [before[before.length - 1].pos, before[before.length - 1].end] as [number, number] }] : []),
       ...(after.length ? [{ k: after[0].k, span: [after[0].pos, after[0].end] as [number, number] }] : []),
-      ...(topic ? [{ k: topic, span: null }] : []),
+      // topic subject is pro-drop fallback only: an explicit NP
+      // in the clause saturates the subject slot (يسخن الماء,
+      // not topic-as-subject + الماء-as-object)
+      ...(topic && !relAntecedent && (!before.length && !after.length
+        || /^(الذي|التي|الذين|اللذان|اللتان)$/.test(prevTok) // antecedent in previous segment = topic
+        || (!before.length && after.length && !/^ال/.test(after[0].k))) // indefinite after-NP is object, subject pro-dropped to topic: تنتج الشمس طاقة
+        ? [{ k: topic, span: null }] : []),
     ];
     const objCands: (Role & { governed: boolean })[] = [
       // enclitic object binds antecedent/topic: الكتاب الذي قرأه الطالب
       ...(enclitic && (relAntecedent || topic) ? [{ k: relAntecedent?.k || topic, span: relAntecedent ? [relAntecedent.pos, relAntecedent.end] as [number, number] : null, governed: false }] : []),
-      ...after.map((c) => ({ k: c.k, span: [c.pos, c.end] as [number, number], governed: false })),
+      ...after.filter((c) => !/^[بل][\u0621-\u064a]{3,}$/.test(t[c.pos]) || /^ال/.test(t[c.pos].slice(1)))
+        .map((c) => ({ k: c.k, span: [c.pos, c.end] as [number, number], governed: false })), // ل+masdar purpose (لتحديد الحرارة) is adjunct, never object
       ...(governedChunk ? [{ k: governedChunk.k, span: [governedChunk.pos, governedChunk.end] as [number, number], governed: true }] : []),
       { k: '', span: null, governed: false },
     ];
@@ -402,17 +409,26 @@ export function partitionClause(sentence: string, topic = '', source = 'partitio
           adjuncts.push([prepPos, c.end]); covered.add(prepPos); cover([c.pos, c.end]);
         }
       }
-      const unexplained = t.filter((w, q) => CONTENT(w) && !covered.has(q) && q !== i);
+      // Scope unexplained to this clause's own span: trailing
+      // relative/subordinate/purpose tokens (تحدث عندما...,
+      // تستخدم لتحديد...) belong to another clause, not this
+      // partition, and must not be charged -2 each here.
+      const spanToks = [i, ...(subj.span ?? []), ...(obj.span ?? []), ...(obj.governed && govPrepTok >= 0 ? [govPrepTok] : [])];
+      const lo = Math.min(...spanToks), hi = Math.max(...spanToks);
+      const unexplained = t.filter((w, q) => q >= lo && q <= hi && CONTENT(w) && !covered.has(q) && q !== i);
       let score = 0;
       const valency = formValency(info.form);
       if (info.passive) score += obj.k ? -2 : 3;
-      else if (valency === 'transitive') score += obj.k ? 3 : 0;
+      else if (valency === 'transitive') score += obj.k ? 3 : subj.span ? 2 : 0; // explicit subject saturates VSO/SVO, object pro-dropped/passive
       else score += obj.k ? (obj.governed ? 3 : -100) : 3;
       if (score < 0) continue;
       const sPos = subj.span?.[0] ?? -1, oPos = obj.span?.[0] ?? -1;
       if (sPos >= 0 && oPos >= 0 && ((i < sPos && sPos < oPos) || (sPos < i && i < oPos))) score += 2; // VSO / SVO order
       else if (sPos >= 0 && Math.abs(sPos - i) <= 2) score += 1;
       if (topic && subj.k === topic) score += 2; // topic continuity
+      const boundTopic = !subj.span && topic && subj.k === topic && /^(الذي|التي|الذين|اللذان|اللتان)$/.test(prevTok);
+      if (!subj.span && !boundTopic) score -= 3; // implicit topic loses to explicit NP, unless relative-bound
+      if (boundTopic) score += 3; // antecedent (previous segment) binds relative subject
       if (relAntecedent && subj.k === relAntecedent.k) score += 3; // relative binding
       if (enclitic && obj.k && obj.k !== subj.k) score += 2; // enclitic object saturated
       if (/^ال/.test(subj.k)) score += 1;
@@ -465,7 +481,8 @@ export function partitionClause(sentence: string, topic = '', source = 'partitio
       const prepPos = c.pos - 1;
       if (prepPos >= 0 && !covered.has(c.pos) && !covered.has(prepPos)) { adjuncts.push([prepPos, c.end]); covered.add(prepPos); for (let q = c.pos; q <= c.end; q++) covered.add(q); }
     }
-    const unexplained = t.filter((w, q) => CONTENT(w) && !covered.has(q));
+    const lo = Math.min(opPos, subj.span[0], pred.span[0]), hi = Math.max(opPos, subj.span[1], pred.span[1]);
+    const unexplained = t.filter((w, q) => q >= lo && q <= hi && CONTENT(w) && !covered.has(q));
     let score = 6 + bonus - 2 * unexplained.length;
     if (/^ال/.test(subj.k)) score += 1;
     if (topic && subj.k === topic) score += 2;
@@ -498,7 +515,7 @@ export function partitionClause(sentence: string, topic = '', source = 'partitio
   }
   // Bare nominal: definite subject NP + predicate NP, no verb.
   if (!t.some((w) => verbInfo(w)) && chunks.length) {
-    const subjC = chunks.find((c) => c.pos === 0 && !c.prep);
+    const subjC = chunks.find((c) => !c.prep && t.slice(0, c.pos).every((w) => PARTICLE.has(w.replace(/^و/, '')))); // sentence-initial, or after لأن/حيث subordinator
     if (subjC && /^ال/.test(subjC.k)) {
       const pred = npAfter(subjC.end);
       if (pred && pred.span[0] === subjC.end + 1) nominal(subjC.end, { k: subjC.k, span: [subjC.pos, subjC.end] }, pred, 'is_a', 'POSITIVE');
@@ -520,7 +537,8 @@ export function parseDocumentClaimsPartition(text: string, source: string, tier:
     const segments: string[] = []; let cur: string[] = [];
     for (let q = 0; q < rawToks.length; q++) {
       const w = rawToks[q].replace(/[.,;:!?؟،؛()«»""]/g, '');
-      const isBoundary = q > 0 && (/[،؛]$/.test(rawToks[q - 1]) || (/^و/.test(w) && verbInfo(w)) || /^(الذي|التي|الذين)$/.test(w));
+      const isBoundary = q > 0 && (/[،؛]$/.test(rawToks[q - 1]) || (/^و/.test(w) && verbInfo(w)) || /^(الذي|التي|الذين)$/.test(w)
+        || /^(عندما|حيث|لأن|لأنها|لأنه|بينما|إذا|اذ|إذ)$/.test(w.replace(/^و/, ''))); // subordinator opens its own clause
       if (isBoundary && cur.length >= 2) { segments.push(cur.join(' ')); cur = []; }
       cur.push(rawToks[q]);
     }
