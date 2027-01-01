@@ -6,7 +6,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { compileSystem, parseSystem, auditSystem, evaluateSystem,
   emitProjectTree, synthesizeWorkflows, looksLikeSystem, TARGETS, adaptProjectTree,
-  ingestOpenApi, ingestPrisma, ingestSql, ingestTypeScriptInterfaces } from './systemCompiler';
+  ingestOpenApi, ingestPrisma, ingestSql, ingestTypeScriptInterfaces,
+  adaptExistingRepo, satisfyingArgs } from './systemCompiler';
 
 // Milestone 2 probe — authored multi-entity specs (smoke/probe, NOT sealed
 // validation): materialize the emitted folder tree, compile cross-file
@@ -53,6 +54,7 @@ function oracle(name: string, spec: string) {
     'tests/unit.test.ts', 'tests/workflows.test.ts', 'package.json', 'tsconfig.json'])
     assert.ok(paths.includes(p), `${name} missing ${p}`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `mizan-sys-${name}-`));
+  try {
   for (const f of compiled.files) {
     const full = path.join(dir, f.path);
     fs.mkdirSync(path.dirname(full), { recursive: true });
@@ -77,6 +79,7 @@ function oracle(name: string, spec: string) {
   const pass = Number(out.match(/# pass (\d+)/)?.[1] ?? 0);
   assert.ok(pass >= 10, `${name}: only ${pass} generated tests`);
   return { compiled, pass };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
 test('milestone2 oracle: banking multi-entity tree compiles + tests 100%', () => {
@@ -196,4 +199,146 @@ test('adapt existing tree non-destructively; greenfield unchanged', () => {
   assert.deepEqual(adapted.conflicts, ['domain/Book.ts']);
   assert.ok(adapted.kept.includes('package.json'));
   assert.ok(adapted.added.includes('targets/api/openapi.json'));
+});
+
+// Adversarial regressions (builder round, authored smoke): enum != +
+// narrowing, Prisma idempotency, real OpenAPI, enum-literal audit,
+// adaptExistingRepo.
+test('adversarial 1: enum != picks a member; forbidden+precondition same enum compiles strict', () => {
+  const spec = `
+Entity Ticket: status:enum[open,closed], priority:number[0..5]
+Entity Agent: load:number[0..10]
+Action close(ticket: Ticket, agent: Agent): when ticket.status != closed then ticket.status = closed, agent.load += 1
+Forbidden noClosedClose: never close when ticket.status == closed`;
+  const ir = parseSystem(spec);
+  const args = satisfyingArgs(ir, ir.actions[0]);
+  assert.equal((args.ticket as Record<string, unknown>).status, 'open'); // member, never 'other'
+  const { pass } = oracle('enumne', spec); // tsc --strict: no TS2367 narrowing crash
+  assert.ok(pass >= 10);
+});
+
+test('adversarial 2: Prisma round-trip idempotent, no *_back_back; DateTime/BigInt/Json ingest', () => {
+  const ir = parseSystem(DOMAINS.banking);
+  const prisma1 = emitProjectTree(ir).find(f => f.path === 'targets/db/schema.prisma')!.content;
+  const back = ingestPrisma(prisma1);
+  assert.ok(!back.entities.some(e => e.fields.some(f => f.name.endsWith('_back'))));
+  const prisma2 = emitProjectTree(back).find(f => f.path === 'targets/db/schema.prisma')!.content;
+  assert.equal(prisma2, prisma1);
+  const foreign = ingestPrisma(`
+model Event {
+  id String @id
+  at DateTime
+  big BigInt
+  payload Json
+  count Int
+}`);
+  assert.deepEqual(foreign.entities[0].fields.map(f => [f.name, f.type]),
+    [['at', 'string'], ['big', 'number'], ['payload', 'string'], ['count', 'number']]);
+});
+
+test('adversarial 3: real-world OpenAPI integer/$ref/items.$ref/all methods', () => {
+  const ir = ingestOpenApi(JSON.stringify({
+    openapi: '3.1.0', info: { title: 'x', version: '1' },
+    paths: {
+      '/orders': {
+        get: { operationId: 'listOrders', parameters: [{ name: 'limit', schema: { type: 'integer' } }] },
+        post: { operationId: 'createOrder', requestBody: { content: { 'application/json':
+          { schema: { type: 'object', properties: { order: { $ref: '#/components/schemas/Order' } } } } } } },
+      },
+      '/orders/{id}': {
+        put: { operationId: 'replaceOrder', requestBody: { content: { 'application/json':
+          { schema: { type: 'object', properties: { qty: { type: 'integer' } } } } } } },
+        patch: { operationId: 'patchOrder', requestBody: { content: { 'application/json':
+          { schema: { type: 'object', properties: { note: { type: 'string' } } } } } } },
+        delete: { operationId: 'deleteOrder', parameters: [{ name: 'id', schema: { type: 'string' } }] },
+      },
+    },
+    components: { schemas: {
+      Customer: { type: 'object', properties: { name: { type: 'string' } } },
+      Order: { type: 'object', properties: {
+        qty: { type: 'integer', minimum: 0, maximum: 99 },
+        customer: { $ref: '#/components/schemas/Customer' },
+        lines: { type: 'array', items: { $ref: '#/components/schemas/Line' } } } },
+      Line: { type: 'object', properties: { sku: { type: 'string' } } },
+    } },
+  }));
+  const order = ir.entities.find(e => e.name === 'Order')!;
+  assert.deepEqual(order.fields.find(f => f.name === 'qty'),
+    { name: 'qty', type: 'number', min: 0, max: 99 });
+  assert.deepEqual(order.fields.find(f => f.name === 'customer'),
+    { name: 'customer', type: 'ref', target: 'Customer' });
+  assert.deepEqual(order.fields.find(f => f.name === 'lines'),
+    { name: 'lines', type: 'collection', target: 'Line' });
+  assert.ok(ir.relations.some(r => r.kind === 'contains' && r.to === 'Line'));
+  assert.deepEqual(ir.actions.map(a => a.name),
+    ['listOrders', 'createOrder', 'replaceOrder', 'patchOrder', 'deleteOrder']);
+  assert.deepEqual(ir.actions[0].params, [{ name: 'limit', type: 'number' }]);
+});
+
+test('adversarial 4: audit flags invalid enum literals everywhere', () => {
+  const bad = compileSystem(`
+Entity Ticket: status:enum[open,closed]
+Entity Agent: load:number[0..10]
+Action close(ticket: Ticket, agent: Agent): when ticket.status == pending then ticket.status = archived
+Forbidden noWeird: never close when ticket.status != bogus
+Override oops precedence 1: close when ticket.status == strange bypass ticket.status`);
+  const details = bad.audit.contradictions.map(c => c.detail).join('; ');
+  for (const lit of ['pending', 'archived', 'bogus', 'strange'])
+    assert.match(details, new RegExp(`${lit} is not a member of enum`));
+  const clean = compileSystem(DOMAINS.library);
+  assert.equal(clean.audit.contradictions.length, 0);
+});
+
+test('adversarial 5: adaptExistingRepo ingests prisma+openapi, merges rules, respects paths', () => {
+  const existing = [
+    { path: 'README.md', content: '# mine\n' },
+    { path: 'prisma/schema.prisma', content: `// hand-written
+generator client { provider = "prisma-client-js" }
+datasource db { provider = "sqlite" url = env("DATABASE_URL") }
+enum Account_status { open frozen }
+model Account {
+  id String @id @default(cuid())
+  balance Float
+  status Account_status
+}
+model Order {
+  id String @id @default(cuid())
+  total Float
+  accountId String?
+  account Account? @relation(fields: [accountId], references: [id])
+  Account_account_back Account[]
+}
+` },
+    { path: 'openapi.json', content: JSON.stringify({ openapi: '3.1.0',
+      info: { title: 'shop', version: '1' },
+      paths: { '/orders': { get: { operationId: 'listOrders',
+        parameters: [{ name: 'limit', schema: { type: 'integer' } }] } } },
+      components: { schemas: { Order: { type: 'object', properties: {
+        qty: { type: 'integer' } } } } } }) },
+  ];
+  const adapted = adaptExistingRepo(existing, `
+Action pay(order: Order, account: Account): when account.balance >= order.total then account.balance -= order.total
+Forbidden noNegative: never pay when account.balance < 0`);
+  assert.equal(adapted.audit.contradictions.length, 0,
+    JSON.stringify(adapted.audit.contradictions));
+  assert.deepEqual(adapted.ingested.sort(), ['openapi.json', 'prisma/schema.prisma']);
+  assert.ok(adapted.ir!.entities.some(e => e.name === 'Account' &&
+    e.fields.some(f => f.name === 'status' && f.values?.includes('frozen'))));
+  assert.ok(adapted.ir!.actions.some(a => a.name === 'pay'));
+  assert.ok(adapted.ir!.actions.some(a => a.name === 'listOrders')); // ingested signature kept
+  // Existing paths respected, nothing overwritten.
+  assert.equal(adapted.files.find(f => f.path === 'README.md')!.content, '# mine\n');
+  assert.match(adapted.files.find(f => f.path === 'prisma/schema.prisma')!.content, /hand-written/);
+  assert.ok(adapted.conflicts.includes('prisma/schema.prisma'));
+  assert.ok(adapted.files.some(f => f.path === 'prisma/schema.prisma.mizan-new'));
+  assert.ok(!adapted.files.some(f => f.path === 'targets/db/schema.prisma'));
+  assert.ok(adapted.added.includes('actions/pay.ts'));
+  assert.match(adapted.prose, /Ingested/);
+  assert.equal(adapted.verified, false);
+  // Malformed rules: clean packet, existing files untouched.
+  const broken = adaptExistingRepo(existing, 'Action broken line');
+  assert.equal(broken.ir, null);
+  assert.equal(broken.files.length, existing.length);
+  // compileSystem prose mentions OpenAPI & Prisma.
+  assert.match(compileSystem(DOMAINS.library).prose, /Prisma, OpenAPI 3\.1/);
 });
