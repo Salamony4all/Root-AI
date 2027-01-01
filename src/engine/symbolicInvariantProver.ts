@@ -40,7 +40,7 @@
  */
 import {
   rational, parseRational, addRational, subRational, negRational,
-  cmpRational, rationalToString, R_ZERO, type Rational,
+  cmpRational, rationalToString, rationalToExactDecimal, R_ZERO, type Rational,
 } from './exactAlgebraSolver';
 import type {
   SysAction, SysCond, SysEffect, SysField, SystemIR,
@@ -657,6 +657,13 @@ function transfer(ir: SystemIR, action: SysAction, variant: Variant,
   const forms = new Map<string, { coeffs: Map<string, Rational>; constant: Rational }>();
   for (const [k, e] of env)
     if (e.abs.kind === 'num') forms.set(k, { coeffs: new Map([[k, rational(1n)]]), constant: R_ZERO });
+  // Pre-state snapshot: evaluateSystem reads every effect valueRef
+  // from the PRE-state args, while the effect target base updates
+  // sequentially. Source abs/forms must therefore come from the
+  // snapshot taken before any effect writes, never the mutated env.
+  const preAbs = new Map([...env].map(([k, e]) => [k, cloneAbs(e.abs)]));
+  const preForms = new Map([...forms].map(([k, f]) =>
+    [k, { coeffs: new Map(f.coeffs), constant: f.constant }]));
   const sourceForm = (ef: SysEffect): { coeffs: Map<string, Rational>; constant: Rational } | null => {
     if (!ef.valueRef) {
       const tgt = resolvePath(ir, action, ef.path, canon)!;
@@ -666,7 +673,7 @@ function transfer(ir: SystemIR, action: SysAction, variant: Variant,
         ? dateDays(ef.value as string) : ratOf(ef.value as number) };
     }
     const src = resolvePath(ir, action, ef.valueRef, canon)!;
-    const f = forms.get(src.key);
+    const f = preForms.get(src.key);
     return f ? { coeffs: new Map(f.coeffs), constant: f.constant } : null;
   };
   const written = new Map<string, { abs: Abs; field: SysField }>();
@@ -677,7 +684,7 @@ function transfer(ir: SystemIR, action: SysAction, variant: Variant,
     let srcAbs: Abs;
     if (ef.valueRef) {
       const src = resolvePath(ir, action, ef.valueRef, canon)!;
-      srcAbs = cloneAbs(env.get(src.key)!.abs);
+      srcAbs = cloneAbs(preAbs.get(src.key)!); // pre-state, as evaluateSystem
     } else srcAbs = literalAbs(ef.value, cat as 'num' | 'date' | 'set');
     if (ef.kind === 'set') {
       entry.abs = srcAbs.kind === 'num'
@@ -716,8 +723,15 @@ function transfer(ir: SystemIR, action: SysAction, variant: Variant,
       if (fb) entry.abs = integerTighten({ ...entry.abs,
         lo: maxLo(entry.abs.lo, fb.lo), hi: minHi(entry.abs.hi, fb.hi) });
     }
-    written.set(fieldKey(tgt.entity!, tgt.field!.name),
-      { abs: cloneAbs(entry.abs), field: tgt.field! });
+    // Distinct params of the same entity write the same entity.field
+    // key: JOIN their post values, never overwrite — overwriting hid
+    // the first param's bound violation behind the second param's
+    // safe post (false SAFE). Join is the sound universal summary.
+    const wk = fieldKey(tgt.entity!, tgt.field!.name);
+    const prevWritten = written.get(wk);
+    written.set(wk, { field: tgt.field!, abs: prevWritten
+      ? joinAbs(prevWritten.abs, cloneAbs(entry.abs), tgt.field!)
+      : cloneAbs(entry.abs) });
   }
   return { reachable: true, post: written };
 }
@@ -857,23 +871,40 @@ function wpRepairCandidates(ir: SystemIR): RepairCandidate[] {
       if (!tgt?.field || tgt.field.type !== 'number' || ef.valueRef ||
           typeof ef.value !== 'number') continue;
       const d = ef.value, f = tgt.field;
-      // Weakest precondition over rational bounds: x + d <= max etc.
-      if (ef.kind === 'add' && d > 0 && f.max !== undefined)
-        out.push({ action: a.name, cond: { path: ef.path, op: '<=', value: f.max - d },
+      // Weakest precondition over EXACT rational bounds: bound - delta
+      // in BigInt rationals (0.3 - 0.1 = 1/5 exactly, never the float
+      // 0.19999999999999998). Decimal spec inputs give terminating
+      // decimals, so the exact decimal is the guard value.
+      const exact = (bound: number, delta: Rational): { value: number; text: string } => {
+        const r = subRational(ratOf(bound), delta);
+        const text = rationalToExactDecimal(r) ?? rationalToString(r);
+        return { value: Number(text), text };
+      };
+      const dR = ratOf(d), negDR = negRational(dR);
+      if (ef.kind === 'add' && d > 0 && f.max !== undefined) {
+        const b = exact(f.max, dR);
+        out.push({ action: a.name, cond: { path: ef.path, op: '<=', value: b.value },
           guard: `${ef.path} + ${d} <= ${f.max}`,
-          detail: `weakest-precondition guard ${ef.path} <= ${f.max - d} keeps ${ef.path} within max ${f.max}` });
-      if (ef.kind === 'sub' && d > 0 && f.min !== undefined)
-        out.push({ action: a.name, cond: { path: ef.path, op: '>=', value: f.min + d },
+          detail: `weakest-precondition guard ${ef.path} <= ${b.text} keeps ${ef.path} within max ${f.max}` });
+      }
+      if (ef.kind === 'sub' && d > 0 && f.min !== undefined) {
+        const b = exact(f.min, negDR);
+        out.push({ action: a.name, cond: { path: ef.path, op: '>=', value: b.value },
           guard: `${ef.path} - ${d} >= ${f.min}`,
-          detail: `weakest-precondition guard ${ef.path} >= ${f.min + d} keeps ${ef.path} within min ${f.min}` });
-      if (ef.kind === 'add' && d < 0 && f.min !== undefined)
-        out.push({ action: a.name, cond: { path: ef.path, op: '>=', value: f.min - d },
+          detail: `weakest-precondition guard ${ef.path} >= ${b.text} keeps ${ef.path} within min ${f.min}` });
+      }
+      if (ef.kind === 'add' && d < 0 && f.min !== undefined) {
+        const b = exact(f.min, dR);
+        out.push({ action: a.name, cond: { path: ef.path, op: '>=', value: b.value },
           guard: `${ef.path} + ${d} >= ${f.min}`,
-          detail: `weakest-precondition guard keeps ${ef.path} within min ${f.min}` });
-      if (ef.kind === 'sub' && d < 0 && f.max !== undefined)
-        out.push({ action: a.name, cond: { path: ef.path, op: '<=', value: f.max + d },
+          detail: `weakest-precondition guard ${ef.path} >= ${b.text} keeps ${ef.path} within min ${f.min}` });
+      }
+      if (ef.kind === 'sub' && d < 0 && f.max !== undefined) {
+        const b = exact(f.max, negDR);
+        out.push({ action: a.name, cond: { path: ef.path, op: '<=', value: b.value },
           guard: `${ef.path} - ${d} <= ${f.max}`,
-          detail: `weakest-precondition guard keeps ${ef.path} within max ${f.max}` });
+          detail: `weakest-precondition guard ${ef.path} <= ${b.text} keeps ${ef.path} within max ${f.max}` });
+      }
     }
     for (const rule of ir.forbidden.filter(x => x.action === a.name))
       for (const c of rule.when) {

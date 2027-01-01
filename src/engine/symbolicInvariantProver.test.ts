@@ -112,3 +112,26 @@ Forbidden no_take_sealed: never take when v.state == sealed`);
   assert.ok(r.repair);
   assert.equal(r.repair!.eliminatesCounterexample, true);
 });
+
+test('regression (spent sealed audit): same-entity params join, never overwrite (false SAFE)', () => {
+  // Violating write first (to.balance += 10 unguarded), safe write
+  // second: overwriting `written` hid the breach behind the safe post.
+  const ir = parseSystem(`
+Entity Account: balance:number[0..100]
+Action Move(from:Account, to:Account): when from.balance >= 50 then to.balance += 10, from.balance -= 50`);
+  const r = proveUnbounded(ir, { skipBoundedFallback: true });
+  assert.notEqual(r.status, 'proven_unbounded');
+  if (r.certificate) assert.equal(verifyUnboundedCertificate(ir, r.certificate), false);
+});
+
+test('regression (spent sealed audit): valueRef reads pre-state, WP bound exact', () => {
+  const ir = parseSystem(`
+Entity E: x:number[0..10], y:number[0..5]
+Action F(a:E, b:E): when a.x >= 9 then a.x = 0, b.y = a.x`);
+  // evaluateSystem: b.y = pre-state a.x >= 9 breaches y <= 5.
+  assert.notEqual(proveUnbounded(ir, { skipBoundedFallback: true }).status, 'proven_unbounded');
+  const wp = proveUnbounded(parseSystem(`
+Entity E: x:number[0..0.3]
+Action G(a:E): when a.x >= 0 then a.x += 0.1`));
+  assert.equal(wp.repair?.cond?.value, 0.2); // 0.3 - 0.1 exact, not 0.19999999999999998
+});

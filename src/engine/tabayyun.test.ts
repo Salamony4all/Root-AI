@@ -87,3 +87,23 @@ test('spent-trap regression: temporal cycle, negated causal multihop, Arabic att
   assert.ok(t5.taarud.some((c) => c.kind === 'numeric' && c.detail.includes('incompatible')), t5.reportEn);
   assert.ok(t5.mutashabih.some((c) => c.reasons.some((r) => r.includes('temporal anchor'))), t5.reportEn);
 });
+
+test('regression (spent sealed audit): volume/compound units exact, kind never temporal', () => {
+  const eq = analyzeTabayyunSources([
+    { source: 'A', text: 'The tank volume is 2000 L.' },
+    { source: 'B', text: 'The tank volume is 2 m^3.' },
+  ]);
+  assert.equal(eq.taarud.length, 0, eq.reportEn);
+  assert.equal(eq.muhkam.length, 1, eq.reportEn);
+  const ne = analyzeTabayyunSources([
+    { source: 'A', text: 'The tank volume is 2000 L.' },
+    { source: 'B', text: 'The tank volume is 3 m^3.' },
+  ]);
+  assert.equal(ne.taarud.length, 1, ne.reportEn);
+  assert.equal(ne.taarud[0].kind, 'numeric', ne.reportEn);
+  const speed = analyzeTabayyunSources([
+    { source: 'A', text: 'The wind speed is 36 km/h.' },
+    { source: 'B', text: 'The wind speed is 10 m/s.' },
+  ]);
+  assert.equal(speed.taarud.length, 0, speed.reportEn);
+});

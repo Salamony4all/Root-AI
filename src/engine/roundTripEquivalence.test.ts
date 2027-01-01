@@ -256,3 +256,23 @@ test('smoke: clauseParser fronting roles (PP, passive, OVS, agreement)', async (
   assert.ok(!atoms('ضرب موسى عيسى.').some((a) => a.args.length === 2
     && a.args.includes('موسى') && a.args.includes('عيسى')));
 });
+
+test('regression (spent sealed audit): silent-e/irregular participles, hollow maful, lexical yalzam', () => {
+  assert.equal(compareMeaning('The bridge becomes built', 'The bridge is built').equivalent, true);
+  assert.equal(compareMeaning('The letter becomes read', 'The letter is read').equivalent, true);
+  assert.equal(compareMeaning('The team arrived', 'The team arrive').equivalent, true);
+  assert.equal(compareMeaning('The city seized the port', 'The port was seized by the city').equivalent, true);
+  // Hollow مفعول مبيع + Form VII resultant منباع: no invented patient.
+  const hollow = extractSemanticSignature('الْمَبِيعُ مُنْبَاعٌ').frames[0];
+  assert.equal(hollow.relation, 'RESULTANT');
+  assert.equal(hollow.patient, undefined);
+  assert.equal(extractSemanticSignature('الكتاب مبيع').frames[0].root, 'ب-ي-ع');
+  // Lexical يُلْزِمُ (Form IV, root ل-ز-م) is causative, not must-modal;
+  // modal يلزم على stays obligation.
+  const lex = extractSemanticSignature('المدير يُلْزِمُ الموظفين بالحضور').frames[0];
+  assert.equal(lex.root, 'ل-ز-م');
+  assert.equal(lex.modality, 'none');
+  const modal = extractSemanticSignature('يلزم على الموظفين الحضور').frames[0];
+  assert.equal(modal.modality, 'must');
+  assert.equal(compareMeaning('المدير يُلْزِمُ الموظفين بالحضور', 'يجب على الموظفين الحضور').equivalent, false);
+});

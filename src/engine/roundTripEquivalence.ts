@@ -183,9 +183,7 @@ function lemmaEn(w: string): string {
   if (/s$/.test(x) && !/(ss|us|is)$/.test(x) && x.length > 3) return x.slice(0, -1);
   return x;
 }
-function verbLemmaEn(w: string): string {
-  let x = w.toLowerCase().replace(/[^a-z-]/g, '');
-  const irregular: Record<string, string> = {
+const EN_IRREGULAR: Record<string, string> = {
     wrote: 'write', written: 'write', sent: 'send', paid: 'pay', bought: 'buy',
     brought: 'bring', taught: 'teach', gave: 'give', given: 'give', took: 'take',
     taken: 'take', made: 'make', did: 'do', done: 'do', went: 'go', gone: 'go',
@@ -194,8 +192,15 @@ function verbLemmaEn(w: string): string {
     saw: 'see', seen: 'see',
     knew: 'know', known: 'know', grew: 'grow', grown: 'grow', fell: 'fall',
     fallen: 'fall', rose: 'rise', risen: 'rise', broke: 'break', broken: 'break',
-  };
-  if (irregular[x]) return irregular[x];
+};
+/** Irregular participle/past surface (built, read, sent): lemma may
+ *  equal the surface (read -> read), so participle-hood is carried
+ *  by membership in the closed irregular morphology, not the lemma. */
+const isParticipleEn = (w: string): boolean =>
+  /(?:ed|en)$/i.test(w) || w.toLowerCase() in EN_IRREGULAR;
+function verbLemmaEn(w: string): string {
+  let x = w.toLowerCase().replace(/[^a-z-]/g, '');
+  if (EN_IRREGULAR[x]) return EN_IRREGULAR[x];
   if (/ied$/.test(x)) x = x.replace(/ied$/, 'y');
   // Orthographic undoubling only for consonants English doubles
   // before -ed/-ing (stopped/planned/running); base-final ss/ll/ff
@@ -203,8 +208,17 @@ function verbLemmaEn(w: string): string {
   else if (/ing$/.test(x) && x.length > 5) x = x.replace(/ing$/, '').replace(/([bdgmnprt])\1$/, '$1');
   else if (/ed$/.test(x) && x.length > 4) x = x.replace(/ed$/, '').replace(/([bdgmnprt])\1$/, '$1');
   else x = lemmaEn(x);
-  // share/sharing -> shar -> share; approve/approved -> approv -> approve
-  if (EN_TO_ROOT.has(`${x}e`) && !EN_TO_ROOT.has(x)) x = `${x}e`;
+  // Silent-e restoration, general orthography (no dictionary gate):
+  // arrived -> arriv -> arrive, seized -> seiz -> seize,
+  // approved -> approv -> approve, closed -> clos -> close.
+  // A stem ending in a single fricative/affricate consonant after a
+  // vowel, from an -ed/-ing surface, regains its silent e; doubled
+  // finals (passed, called) and plain consonant stems (sealed ->
+  // seal, visited -> visit) never do.
+  if (/(?:ed|ing)$/.test(w.toLowerCase()) && /[aeiou][vzcgs]$/.test(x) && !/(ss|zz)$/.test(x))
+    x = `${x}e`;
+  // share/sharing -> shar -> share (dictionary-confirmed)
+  else if (EN_TO_ROOT.has(`${x}e`) && !EN_TO_ROOT.has(x)) x = `${x}e`;
   // Latinate -ate verbs: illuminated/illuminating -> illuminate
   // (consonant + at, long stem; treat/defeat keep no -e).
   else if (/[^aeiou]at$/.test(x) && x.length >= 6) x = `${x}e`;
@@ -415,8 +429,27 @@ function arDetectSurface(clause: string): string {
     .replace(/(^|\s)ل(?=(?:بعض|جميع|كل|كافة|معظم)(?:\s|$))/g, '$1');
 }
 
-function detectModality(clause: string): Modality {
+/** Lexical Form IV يُلْزِمُ (root ل-ز-م, "binds/obliges X") vs the
+ *  impersonal modal يَلْزَمُ ("must"). Vocalization decides when
+ *  present (يُـ damma + kasra stem = Form IV active); unvocalized,
+ *  modal syntax is يلزم على NP / يلزم أن, while an explicit subject
+ *  before يلزم or a بـ-complement after its object is lexical. */
+function isLexicalYalzam(clause: string): boolean {
+  if (/يُلْزِم|تُلْزِم|نُلْزِم|أُلْزِم/.test(clause)) return true;
   const s = arDetectSurface(clause);
+  const toks = s.split(/\s+/).filter(Boolean);
+  const i = toks.indexOf('يلزم');
+  if (i < 0) return false;
+  if (toks[i + 1] === 'على' || toks[i + 1] === 'أن' || toks[i + 1] === 'ان') return false;
+  if (i > 0 && !/^(?:إن|ان|إنما|انما|لقد|قد|و|ف|ثم)$/.test(toks[i - 1])) return true;
+  return toks.slice(i + 1).some((t) => /^ب[ء-ي]{3,}$/.test(t) && !/^بـ?$/.test(t));
+}
+
+function detectModality(clause: string): Modality {
+  let s = arDetectSurface(clause);
+  // Lexical يُلْزِمُ is a causative verb, not the must-modal: remove
+  // it from the detection surface so it cannot mint modality.
+  if (isLexicalYalzam(clause)) s = s.replace(/(^|\s)يلزم(?=\s|$)/g, '$1');
   // Leading "No <noun> may/can/shall" is a prohibition, not permission.
   if (/^\s*no\s+\w+\s+(?:may|can|shall|must)\b/i.test(s)) return 'must_not';
   if (/\b(?:must not|shall not|may not|mustn't|is prohibited|are prohibited|is forbidden|are forbidden|not allowed|not permitted|prohibited from|forbidden from)\b/i.test(s)
@@ -633,7 +666,10 @@ function takeArabicNP(toks: string[], i: number): [string, number] | null {
  *  triliteral and a definite NP follows (علم العالم، كتب الطالب). */
 function arVerbLike(t: string, next?: string, allowA = true): { form: string; root: string } | null {
   if (!t || AR_PARTICLES.has(t) || /^ال/.test(t) || /ة$/.test(t)) return null;
-  if (/^(?:يجب|يلزم|يتعين|يجوز|يمكن|يسمح|يحظر|يمنع|ينبغي|يكون|تكون|يتم)$/.test(t)) return null;
+  if (/^(?:يجب|يتعين|يجوز|يمكن|يسمح|يحظر|يمنع|ينبغي|يكون|تكون|يتم)$/.test(t)) return null;
+  // يلزم: modal only in impersonal syntax (يلزم على NP / يلزم أن);
+  // otherwise the lexical Form IV verb of root ل-ز-م.
+  if (t === 'يلزم' && (next === 'على' || next === 'أن' || next === 'ان')) return null;
   let form: string | null = null;
   // Ilal-merged two-letter past (آب أ-و-ب, بآ ب-أ-و, وآ و-أ-و):
   // hamza/weak radicals merge into آ, verb slot before a definite
@@ -700,11 +736,17 @@ function arabicParticipleFrame(s: string, rawClause = ''): FrameDraft | null {
   const rest = toks.slice(np[1] + 1).join(' ');
   const restIsAdjunct = !rest || /^في\s+/.test(rest);
   const root = templateRootAr(part) ?? (arVerbRoot(part).split('-').length === 3 ? arVerbRoot(part) : soilRootOf(part));
-  const mafulShape = /^م[ء-ي]{2}و[ء-ي]ة?$/.test(part) || /^م[ء-ي]{2}يي$/.test(part);
-  // Voice from vocalization when present: derived participle
-  // مُفعِل/مُستفعِل/مُفتعِل (kasra) vs مُفعَل/مُستفعَل (fatha).
   const rawPart = rawClause.split(/\s+/).filter(Boolean)
     .find((t) => stripAr(t).replace(/[.,;:!?؟،؛"«»]/g, '') === part);
+  // مفعول shapes: sound مكتوب, final-weak مضظيي, and HOLLOW
+  // مَبِيع / مَقُول (م + C1 + weak C2 + C3, pattern و merged into
+  // the weak radical). A damma-م vocalization (مُقِيم) is instead
+  // the derived active participle, so hollow shape counts as
+  // مفعول only without the derived-participle damma prefix.
+  const mafulShape = /^م[ء-ي]{2}و[ء-ي]ة?$/.test(part) || /^م[ء-ي]{2}يي$/.test(part)
+    || (/^م[^ا][يو][ء-ي]ة?$/.test(part) && !(rawPart && /^مُ/.test(rawPart)));
+  // Voice from vocalization when present: derived participle
+  // مُفعِل/مُستفعِل/مُفتعِل (kasra) vs مُفعَل/مُستفعَل (fatha).
   let voice: 'active' | 'passive' | null = null;
   // Derived participles carry damma on the م prefix (مُفعِل/مُفعَل);
   // fatha-prefix مَءِيب is مفعول of a weak-middle root, whose kasra
@@ -716,6 +758,12 @@ function arabicParticipleFrame(s: string, rawClause = ''): FrameDraft | null {
     if (penult === 'ِ') voice = 'active';
     else if (penult === 'َ') voice = 'passive';
   }
+  // Form VII participle مُنْفَعِل (منكسر، hollow منباع): resultant
+  // voice by wazn — the subject is the undergoer, no patient is
+  // invented (الْمَبِيعُ مُنْبَاعٌ == the sold work becomes sold).
+  if (((/^من[ء-ي]{3}$/.test(part) && part[3] !== 'و') || /^من[ء-ي]ا[ء-ي]$/.test(part))
+    && restIsAdjunct && root.split('-').length === 3)
+    return draft('RESULTANT', part, np[0], undefined, root);
   const active = !mafulShape && voice !== 'passive' && (voice === 'active'
     || /^مت[ء-ي]{3,}$/.test(part) || /^مست[ء-ي]{3}$/.test(part)
     || /^آ[ء-ي]{2}$/.test(part) // آئب فاعل of أ-و-ب, hamza+ا merged
@@ -743,7 +791,18 @@ function arabicParticipleFrame(s: string, rawClause = ''): FrameDraft | null {
  *  SVO العالم يعلم العلم, intransitive يتعلم المعلوم (Form V/VII/VI
  *  agent only), transitive pro-drop يعلم العلم (patient only, subject
  *  inherited from the preceding clause). */
-function arabicVerbalFrame(s: string): FrameDraft | null {
+function arabicVerbalFrame(s: string, clauseRaw = ''): FrameDraft | null {
+  // Vocalized derived-form voice: يُفْعِلُ (prefix damma, sukun C1,
+  // kasra C2) is Form IV causative — يُلْزِمُ root ل-ز-م, not the
+  // modal and not Form I; يُفَعِّلُ (shadda C2) is Form II.
+  const vocalForm = (bare: string): string | null => {
+    const raw = clauseRaw.split(/\s+/).filter(Boolean)
+      .find((t) => stripAr(t).replace(/[.,;:!?؟،؛"«»]/g, '') === bare);
+    if (!raw) return null;
+    if (/^[يتنأ]ُ[ء-ي]ْ[ء-ي]ِ/.test(raw)) return 'IV';
+    if (/^[يتنأ]ُ[ء-ي]َ[ء-ي]ّ/.test(raw)) return 'II';
+    return null;
+  };
   const toks = s.split(/\s+/).filter(Boolean);
   if (toks.length < 2) return null;
   const intransitive = (form: string) => ['V', 'VII', 'VI', 'IX', 'VIII'].includes(form);
@@ -774,7 +833,8 @@ function arabicVerbalFrame(s: string): FrameDraft | null {
     return fallback;
   };
   // VSO
-  const v0 = arVerbLike(toks[0], toks[1]);
+  const v0raw = arVerbLike(toks[0], toks[1]);
+  const v0 = v0raw ? { ...v0raw, form: vocalForm(toks[0]) ?? v0raw.form } : null;
   if (v0) {
     const np1 = takeArabicNP(toks, 1);
     if (!np1) {
@@ -796,7 +856,8 @@ function arabicVerbalFrame(s: string): FrameDraft | null {
   const np = takeArabicNP(toks, 0);
   if (np) {
     const verb = toks[np[1]];
-    const v = verb ? arVerbLike(verb, toks[np[1] + 1], false) : null;
+    const vRaw = verb ? arVerbLike(verb, toks[np[1] + 1], false) : null;
+    const v = vRaw && verb ? { ...vRaw, form: vocalForm(verb) ?? vRaw.form } : null;
     if (v) {
       const rest = toks.slice(np[1] + 1).join(' ');
       const patient = rest && !/^في\s+/.test(rest) ? rest : undefined;
@@ -900,7 +961,8 @@ function extractFrame(clauseRaw: string, modality: Modality): FrameDraft {
     return d;
   }
   // --- English resultant: X becomes/stands/remains <participle>
-  if ((m = s.match(/^(.+?)\s+(?:becomes|become|became|stands|stand|stood|remains|remain|remained)\s+(?:not\s+)?([a-z]+(?:ed|en)|known|grown|fallen|broken)\b.*$/i))) {
+  if ((m = s.match(/^(.+?)\s+(?:becomes|become|became|stands|stand|stood|remains|remain|remained)\s+(?:not\s+)?([a-z]+)\b.*$/i))
+    && isParticipleEn(m[2])) {
     const verb = verbLemmaEn(m[2]);
     return draft('RESULTANT', verb, m[1], undefined, EN_TO_ROOT.get(verb));
   }
@@ -913,7 +975,8 @@ function extractFrame(clauseRaw: string, modality: Modality): FrameDraft {
   }
 
   // --- Obligation / prohibition, English passive: X must be VERBed by Y
-  if ((m = s.match(/^(.+?)\s+(?:must|shall|should|may|can)\s+(?:not\s+)?be\s+([a-z]+(?:ed|en)|known|grown|fallen|broken)\s+by\s+(.+)$/i))) {
+  if ((m = s.match(/^(.+?)\s+(?:must|shall|should|may|can)\s+(?:not\s+)?be\s+([a-z]+)\s+by\s+(.+)$/i))
+    && isParticipleEn(m[2])) {
     const verb = verbLemmaEn(m[2]);
     return draft(modality === 'must_not' ? 'PROHIBITION' : 'OBLIGATION', verb, m[3], m[1], EN_TO_ROOT.get(verb));
   }
@@ -1035,7 +1098,10 @@ function extractFrame(clauseRaw: string, modality: Modality): FrameDraft {
     return draft('IS_A', 'is_a', m[1], m[2]);
   }
   if ((m = s.match(/^(.+?)\s+(?:is|are|was|were)\s+(?:not\s+)?([a-z][a-z-]*)$/i))) {
-    return draft('PROPERTY', lemmaEn(m[2]), m[1], undefined);
+    // Participial property (was seized / is built) lemmatizes as a
+    // verb, so active seized == passive was seized predicate-wise.
+    return draft('PROPERTY',
+      isParticipleEn(m[2]) ? verbLemmaEn(m[2]) : lemmaEn(m[2]), m[1], undefined);
   }
   // Arabic nominal: X هو Y / (?:إن|ان) X لY / (?:(?:إن|ان)ما|انما) X Y / X مصنف ضمن Y / X ليس Y
   if ((m = s.match(/^(.+?)\s+(?:غير\s+)?(?:مصنف|مُصَنَّف|مصنفة|مُصَنَّفَة)\s+ضمن\s+(.+)$/))) {
@@ -1055,7 +1121,8 @@ function extractFrame(clauseRaw: string, modality: Modality): FrameDraft {
   if ((m = s.match(/^(.+?)\s+(?:is|are|was|were)\s+(?:not\s+)?(?:brought about|caused)\s+by\s+(.+)$/i))) {
     return draft('CAUSATIVE', 'causes', m[2], m[1], 'س-ب-ب');
   }
-  if ((m = s.match(/^(.+?)\s+(?:is|are|was|were)\s+(?:not\s+)?([a-z]+(?:ed|en)|known|grown|fallen|broken)\s+by\s+(.+)$/i))) {
+  if ((m = s.match(/^(.+?)\s+(?:is|are|was|were)\s+(?:not\s+)?([a-z]+)\s+by\s+(.+)$/i))
+    && isParticipleEn(m[2])) {
     const verb = verbLemmaEn(m[2]);
     return draft('ACTION', verb, m[3], m[1], EN_TO_ROOT.get(verb));
   }
@@ -1067,7 +1134,7 @@ function extractFrame(clauseRaw: string, modality: Modality): FrameDraft {
       const raw = toks[i].toLowerCase().replace(/[^a-z-]/g, '');
       if (['is', 'are', 'was', 'were', 'does', 'do', 'did', 'has', 'have', 'not', 'never'].includes(raw)) continue;
       const lemma = verbLemmaEn(raw);
-      const isVerbShape = /(?:s|ed|ing)$/.test(raw) || EN_VERB_FORMS.has(raw) || EN_VERB_FORMS.has(lemma) || lemma !== raw;
+      const isVerbShape = /(?:s|ed|ing)$/.test(raw) || EN_VERB_FORMS.has(raw) || EN_VERB_FORMS.has(lemma) || lemma !== raw || /[aeiou][vzcgs]e$/.test(raw);
       if (!isVerbShape) continue;
       const subject = toks.slice(0, i).join(' ');
       let object = toks.slice(i + 1).join(' ')
@@ -1082,7 +1149,7 @@ function extractFrame(clauseRaw: string, modality: Modality): FrameDraft {
   if (/[؀-ۿ]/.test(s)) {
     const part = arabicParticipleFrame(s, clauseRaw);
     if (part) return part;
-    const verbal = arabicVerbalFrame(s);
+    const verbal = arabicVerbalFrame(s, clauseRaw);
     if (verbal) return verbal;
   }
 

@@ -1,4 +1,8 @@
 import { compileSoilClaims, normalizeSoilKey, TIER_RANK, weakestTier, type ProvenanceTier, type SoilAtom } from './soilIr';
+import {
+  parseQuantity, parseRational, mulRational, cmpRational, dimToString,
+  rationalToString, type Rational,
+} from './exactAlgebraSolver';
 
 /**
  * Tabayyun (تَبَيُّن) — multi-source contradiction & source-verification
@@ -90,16 +94,37 @@ unit(['h', 'hr', 'hour', 'hours', 'ساعة', 'ساعات'], 's', 3600);
 unit(['day', 'days', 'يوم', 'أيام', 'ايام'], 's', 86400);
 unit(['year', 'years', 'سنة', 'سنوات', 'عام'], 's', 31557600);
 unit(['%', 'percent', 'بالمئة', 'بالمائة'], '%', 1);
+/** Exact unit normalisation via exactAlgebraSolver.parseQuantity:
+ *  compound/volume units share one dimension algebra, so
+ *  2000 L == 2 m^3 and 36 km/h == 10 m/s exactly (BigInt rational,
+ *  no float factor table). The legacy table is only a fallback for
+ *  surface names the exact lexicon lacks (e.g. عام), with its base
+ *  translated into the same dimension string. */
+export function normalizeUnitExact(value: number, unitName: string):
+    { rational: Rational; base: string; currencyCode?: string } | null {
+  const unit = unitName.trim().replace(/\.$/, '');
+  if (!unit) return null;
+  try {
+    const q = parseQuantity(`${value} ${unit}`);
+    return { rational: q.value, base: dimToString(q.dim),
+      ...(q.currencyCode ? { currencyCode: q.currencyCode } : {}) };
+  } catch { /* fall through to legacy surface table */ }
+  const u = UNITS[unit.toLowerCase()];
+  if (!u) return null;
+  const base = u.base === 'l' ? 'm^3' : u.base === '%' ? 'dimensionless' : u.base;
+  const factor = u.base === 'l' ? parseRational('1/1000') : parseRational(String(u.factor));
+  return { rational: mulRational(parseRational(String(value)), factor), base };
+}
 export function normalizeUnitValue(value: number, unitName: string): { value: number; base: string } | null {
-  const u = UNITS[unitName.trim().toLowerCase().replace(/\.$/, '')];
-  return u ? { value: value * u.factor, base: u.base } : null;
+  const n = normalizeUnitExact(value, unitName);
+  return n ? { value: Number(n.rational.num) / Number(n.rational.den), base: n.base } : null;
 }
 
 const DIMENSION_KIND: Array<[RegExp, string, string]> = [
   [/(length|diameter|span|height|distance|width|depth|radius|طول|قطر|عرض|ارتفاع|مسافة|عمق|محيط)/, 'm', 'length'],
   [/(mass|weight|وزن|كتلة)/, 'kg', 'mass'],
   [/(duration|elapsed|مدة)/, 's', 'time'],
-  [/(volume|حجم)/, 'l', 'volume'],
+  [/(volume|حجم)/, 'm^3', 'volume'],
 ];
 export function expectedDimension(entity: string, attrName: string): { base: string; kind: string } | null {
   const hay = `${entity} ${attrName}`;
@@ -196,21 +221,46 @@ export function analyzeTabayyun(atoms: readonly SoilAtom[]): TabayyunReport {
     const entA = canons[A.i].args[0], entB = canons[B.i].args[0];
     const nameA = canonEntity(A.a.attr!.name), nameB = canonEntity(B.a.attr!.name);
     if (entA !== entB || nameA !== nameB) continue;
-    const na = normalizeUnitValue(A.a.attr!.value, A.a.attr!.unit);
-    const nb = normalizeUnitValue(B.a.attr!.value, B.a.attr!.unit);
-    const va = na?.value ?? A.a.attr!.value, vb = nb?.value ?? B.a.attr!.value;
-    if ((na && nb && na.base !== nb.base) || (!A.a.attr!.unit !== !B.a.attr!.unit)) {
+    const na = normalizeUnitExact(A.a.attr!.value, A.a.attr!.unit);
+    const nb = normalizeUnitExact(B.a.attr!.value, B.a.attr!.unit);
+    if ((na && nb && (na.base !== nb.base || na.currencyCode !== nb.currencyCode)) ||
+        (!A.a.attr!.unit !== !B.a.attr!.unit)) {
       add('numeric', [A.i], [B.i],
         `${entA}.${nameA}: incompatible unit dimensions ${A.a.attr!.value} ${A.a.attr!.unit || '(unitless)'} vs ${B.a.attr!.value} ${B.a.attr!.unit || '(unitless)'}` +
         (na && nb ? ` (${na.base} vs ${nb.base})` : ' (unitless vs stated unit)'));
       continue;
     }
-    const tol = Math.max(0.01 * Math.max(Math.abs(va), Math.abs(vb)), 1e-9);
-    if (Math.abs(va - vb) > tol) {
-      const temporal = /date|year|time|تاريخ|سنة|عام/.test(nameA) || /^\d{4}$/.test(String(A.a.attr!.value));
+    // Exact rational comparison with 1% relative tolerance:
+    // 2000 L vs 2 m^3 is equality, never a float-factor near-miss.
+    let differs: boolean; let normText = '';
+    if (na && nb) {
+      const diff = cmpRational(na.rational, nb.rational) >= 0
+        ? { num: na.rational.num * nb.rational.den - nb.rational.num * na.rational.den,
+            den: na.rational.den * nb.rational.den }
+        : { num: nb.rational.num * na.rational.den - na.rational.num * nb.rational.den,
+            den: na.rational.den * nb.rational.den };
+      const mag = cmpRational(
+        na.rational.num < 0n ? { num: -na.rational.num, den: na.rational.den } : na.rational,
+        nb.rational.num < 0n ? { num: -nb.rational.num, den: nb.rational.den } : nb.rational) >= 0
+        ? na.rational : nb.rational;
+      const magAbs = mag.num < 0n ? { num: -mag.num, den: mag.den } : mag;
+      differs = cmpRational(diff, { num: magAbs.num, den: magAbs.den * 100n }) > 0
+        && diff.num !== 0n;
+      normText = ` (normalised ${rationalToString(na.rational)} vs ${rationalToString(nb.rational)} ${na.base})`;
+    } else {
+      const va = A.a.attr!.value, vb = B.a.attr!.value;
+      differs = Math.abs(va - vb) > Math.max(0.01 * Math.max(Math.abs(va), Math.abs(vb)), 1e-9);
+    }
+    if (differs) {
+      // Temporal kind ONLY for genuine date/time claims: a date-named
+      // attribute with no unit or a time unit. A numeric/unit
+      // mismatch (2000 L vs 3 m^3) is numeric, never temporal —
+      // a 4-digit quantity is not a calendar year.
+      const unitBase = na?.base ?? nb?.base;
+      const temporal = /date|year|time|تاريخ|سنة|عام/.test(nameA) &&
+        (!unitBase || unitBase === 's');
       add(temporal ? 'temporal' : 'numeric', [A.i], [B.i],
-        `${entA}.${nameA}: ${A.a.attr!.value} ${A.a.attr!.unit} vs ${B.a.attr!.value} ${B.a.attr!.unit}` +
-        (na && nb ? ` (normalised ${va} vs ${vb} ${na.base})` : ''));
+        `${entA}.${nameA}: ${A.a.attr!.value} ${A.a.attr!.unit} vs ${B.a.attr!.value} ${B.a.attr!.unit}` + normText);
     }
   }
 

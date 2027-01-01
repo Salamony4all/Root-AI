@@ -34,6 +34,9 @@ import {
   type SysAction, type SysCond, type SysEntity, type SysField, type SystemIR,
 } from './systemCompiler';
 import type { SpecValue } from './specCompiler';
+import {
+  parseRational, subRational, addRational, rationalToExactDecimal, rationalToString,
+} from './exactAlgebraSolver';
 
 type Inst = Record<string, unknown>;
 type World = Record<string, Inst[]>;
@@ -354,6 +357,11 @@ function applyEffects(world: World, action: SysAction, choice: Record<string, nu
   const args: Args = { ...scalarArgs };
   for (const p of action.params)
     if (next[p.type]) args[p.name] = next[p.type][choice[p.name] ?? 0];
+  // Pre-state snapshot: evaluateSystem reads every effect valueRef
+  // from the PRE-state args while targets update sequentially.
+  // Reading valueRef from the mutated args hid bound breaches
+  // (false SAFE), so deltas come from this snapshot only.
+  const preArgs: Args = structuredClone(args);
   for (const e of action.effects) {
     const segs = e.path.split('.');
     let target = args as Record<string, unknown>;
@@ -361,8 +369,8 @@ function applyEffects(world: World, action: SysAction, choice: Record<string, nu
       target = target?.[seg] as Record<string, unknown>;
     if (!target || typeof target !== 'object' || segs.length < 2) return null;
     const field = segs[segs.length - 1];
-    const delta = e.valueRef && getPath(args, e.valueRef) !== undefined
-      ? getPath(args, e.valueRef) : e.value;
+    const delta = e.valueRef && getPath(preArgs, e.valueRef) !== undefined
+      ? getPath(preArgs, e.valueRef) : e.value;
     target[field] = e.kind === 'set' ? delta
       : (target[field] as number) + (e.kind === 'add' ? 1 : -1) * (delta as number);
   }
@@ -694,15 +702,22 @@ function repairCandidates(ir: SystemIR, cx: Counterexample): RepairCandidate[] {
         let guard: SysCond = mapped;
         if (!mapped.valueRef && typeof mapped.value === 'number') {
           const target = resolveField(ir, action, mapped.path);
-          let delta = 0;
+          // Exact BigInt rational delta: 0.3 - 0.1 = 1/5, never float.
+          let delta = parseRational('0');
           for (const e of action.effects) {
             if (e.kind === 'set' || e.valueRef || typeof e.value !== 'number') continue;
             const r = resolveField(ir, action, e.path);
             if (target && r && r.entity.name === target.entity.name &&
-                r.field.name === target.field.name)
-              delta += (e.kind === 'add' ? 1 : -1) * e.value;
+                r.field.name === target.field.name) {
+              const d = parseRational(String(e.value));
+              delta = e.kind === 'add' ? addRational(delta, d) : subRational(delta, d);
+            }
           }
-          if (delta !== 0) guard = { ...mapped, value: mapped.value - delta };
+          if (delta.num !== 0n) {
+            const bound = subRational(parseRational(String(mapped.value)), delta);
+            guard = { ...mapped,
+              value: Number(rationalToExactDecimal(bound) ?? rationalToString(bound)) };
+          }
         }
         out.push({ action: action.name, guardText: condText(guard), cond: guard,
           predicate: args => condHolds(guard, args),

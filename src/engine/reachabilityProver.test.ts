@@ -126,3 +126,12 @@ Action ReturnBase(d:Drone): when d.fuel >= 20 && d.altitude >= 100 then d.fuel -
   assert.equal(r.repair?.eliminatesCounterexample, true);
   assert.equal(r.repair?.keepsValidStatesReachable, true);
 });
+
+test('regression (spent sealed audit): valueRef reads pre-state args', () => {
+  const ir = parseSystem(`
+Entity E: x:number[0..10], y:number[0..5]
+Action F(a:E, b:E): when a.x >= 9 then a.x = 0, b.y = a.x`);
+  const r = proveReachability(ir);
+  assert.equal(r.counterexample?.kind, 'bound');
+  assert.equal(r.provedSafeUpToDepth, null);
+});
