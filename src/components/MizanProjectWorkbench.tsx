@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -36,6 +36,7 @@ interface MizanProjectWorkbenchProps {
   adaptedRepo?: AdaptedRepo | null;
   adaptSource?: { existingFiles: EmittedFile[]; rulesSpec: string } | null;
   onLiveVerifyChange?: (result: LiveVerifyResult | null) => void;
+  externalVerifyResult?: LiveVerifyResult | null;
 }
 
 interface DirectoryGroup {
@@ -88,6 +89,7 @@ export function MizanProjectWorkbench({
   adaptedRepo,
   adaptSource,
   onLiveVerifyChange,
+  externalVerifyResult,
 }: MizanProjectWorkbenchProps) {
   const files: EmittedFile[] = useMemo(() => {
     if (adaptedRepo) return adaptedRepo.files;
@@ -113,6 +115,11 @@ export function MizanProjectWorkbench({
   const [verifying, setVerifying] = useState(false);
   const [verifyResult, setVerifyResult] = useState<LiveVerifyResult | null>(null);
   const [showAllTests, setShowAllTests] = useState(false);
+  // Header run button (VerifierPacketCard) feeds its result here so the
+  // drawer shows the same executed test list.
+  useEffect(() => {
+    if (externalVerifyResult) setVerifyResult(externalVerifyResult);
+  }, [externalVerifyResult]);
 
   const activeFile = files.find((f) => f.path === selectedPath) ?? files[0] ?? null;
   const audit = adaptedRepo?.audit ?? systemCode?.audit ?? specCode?.audit ?? null;

@@ -7,6 +7,51 @@ import type {
 
 interface AlgebraicTextPanelProps {
   bundle: AlgebraicTextBundle;
+  register?: BalaghaRegister;
+  language?: SurfaceLanguage;
+  onRegisterChange?: (r: BalaghaRegister) => void;
+  onLanguageChange?: (l: SurfaceLanguage) => void;
+  /** Drawer variant: controls + primary text live in the message header. */
+  hideControlsAndText?: boolean;
+}
+
+export function RegisterControls({ bundle, register, language, onRegisterChange, onLanguageChange }: {
+  bundle: AlgebraicTextBundle;
+  register: BalaghaRegister;
+  language: SurfaceLanguage;
+  onRegisterChange: (r: BalaghaRegister) => void;
+  onLanguageChange: (l: SurfaceLanguage) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+      <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Balagha register">
+        {REGISTERS.map((reg) => {
+          const item = bundle.registers[reg];
+          const selected = reg === register;
+          return (
+            <button key={reg} type="button" role="tab" aria-selected={selected}
+              onClick={() => onRegisterChange(reg)}
+              className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${selected ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'}`}>
+              <span>{item.labelEn}</span>
+              <span className="ms-1 font-arabic opacity-80">{item.labelAr}</span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="inline-flex rounded-md border border-slate-200 p-0.5 dark:border-slate-800" role="group" aria-label="Output language">
+        {LANG_OPTIONS.map((opt) => {
+          const selected = opt.id === language;
+          return (
+            <button key={opt.id} type="button" aria-pressed={selected}
+              onClick={() => onLanguageChange(opt.id)}
+              className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${selected ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'}`}>
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 const REGISTERS: readonly BalaghaRegister[] = [
@@ -23,13 +68,18 @@ const LANG_OPTIONS: readonly { id: SurfaceLanguage; label: string }[] = [
   { id: 'bilingual', label: 'Bilingual' },
 ];
 
-export function AlgebraicTextPanel({ bundle }: AlgebraicTextPanelProps) {
-  const [register, setRegister] = useState<BalaghaRegister>(bundle.defaultRegister);
-  const [language, setLanguage] = useState<SurfaceLanguage>(bundle.defaultLanguage);
+export function AlgebraicTextPanel({ bundle, register: regProp, language: langProp, onRegisterChange, onLanguageChange, hideControlsAndText }: AlgebraicTextPanelProps) {
+  const [regState, setRegState] = useState<BalaghaRegister>(bundle.defaultRegister);
+  const [langState, setLangState] = useState<SurfaceLanguage>(bundle.defaultLanguage);
+  const register = regProp ?? regState;
+  const language = langProp ?? langState;
+  const setRegister = (r: BalaghaRegister) => { setRegState(r); onRegisterChange?.(r); };
+  const setLanguage = (l: SurfaceLanguage) => { setLangState(l); onLanguageChange?.(l); };
   const active = bundle.registers[register];
 
   return (
     <div className="space-y-3 rounded-lg border border-slate-200/80 bg-white/90 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+      {!hideControlsAndText && (
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2 dark:border-slate-800">
         <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Balagha register">
           {REGISTERS.map((reg) => {
@@ -81,6 +131,8 @@ export function AlgebraicTextPanel({ bundle }: AlgebraicTextPanelProps) {
         </div>
       </div>
 
+      )}
+      {!hideControlsAndText && (
       <div className="space-y-2.5">
         {(language === 'ar' || language === 'bilingual') && (
           <p
@@ -97,6 +149,7 @@ export function AlgebraicTextPanel({ bundle }: AlgebraicTextPanelProps) {
           </p>
         )}
       </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-200/60 pt-2 text-[11px] text-slate-500 dark:border-slate-800/80 dark:text-slate-400">
         <span className="font-mono">

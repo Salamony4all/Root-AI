@@ -1,8 +1,10 @@
 import { useState } from 'react';
-import { ChevronRight, CornerDownRight } from 'lucide-react';
+import { ChevronRight, CornerDownRight, Loader2, Play } from 'lucide-react';
+import { mizanApiFetch } from '../engine/apiSession';
+import type { BalaghaRegister, SurfaceLanguage } from '../engine/algebraicTextGenerator';
 import type { VerifierPacket } from '../engine/verifierLoop';
 import { MizanProjectWorkbench, type LiveVerifyResult } from './MizanProjectWorkbench';
-import { AlgebraicTextPanel } from './AlgebraicTextPanel';
+import { AlgebraicTextPanel, RegisterControls } from './AlgebraicTextPanel';
 
 /**
  * Mechanism card for a packet turn — collapsed by default.
@@ -52,6 +54,41 @@ function formatSourceLabel(raw: string): string {
 
 export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacketCardProps) {
   const [liveVerify, setLiveVerify] = useState<LiveVerifyResult | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [register, setRegister] = useState<BalaghaRegister>(
+    packet.algebraicText?.defaultRegister ?? 'neutral');
+  const [language, setLanguage] = useState<SurfaceLanguage>(
+    packet.algebraicText?.defaultLanguage ?? 'bilingual');
+  const activeRegister = packet.algebraicText?.registers[register];
+  const codingAudit = packet.adaptedRepo?.audit ?? packet.systemCode?.audit ?? packet.specCode?.audit ?? null;
+  const codingContradictions = codingAudit?.contradictions.length ?? 0;
+
+  // Live generated-test run lifted to the message header: one click runs
+  // tsc --strict + node:test on the server; result also feeds the drawer
+  // workbench. Verified styling only on a real 0-failure execution.
+  const runLiveVerification = async () => {
+    if (verifying) return;
+    setVerifying(true);
+    try {
+      const payload = packet.adaptSource
+        ? { kind: 'adapt', existingFiles: packet.adaptSource.existingFiles, rulesSpec: packet.adaptSource.rulesSpec }
+        : packet.systemCode
+          ? { kind: 'system', spec: packet.seed }
+          : { kind: 'spec', spec: packet.seed };
+      const res = await mizanApiFetch('/api/mizan/verify-system', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      setLiveVerify((await res.json()) as LiveVerifyResult);
+    } catch (err) {
+      setLiveVerify({
+        ok: false, verified: false, stage: 'validation', passed: 0, failed: 0,
+        total: 0, durationMs: 0, fileCount: 0, tests: [],
+        error: err instanceof Error ? err.message : 'Unable to reach verification server.',
+      });
+    } finally { setVerifying(false); }
+  };
   const proof = packet.partialProof;
   const safeSources = packet.sources
     .map((s) => safeHttpHref(s))
@@ -65,6 +102,49 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
 
   return (
     <div className="space-y-2">
+      {packet.algebraicText && activeRegister && (
+        <div className="space-y-2">
+          <RegisterControls bundle={packet.algebraicText} register={register}
+            language={language} onRegisterChange={setRegister}
+            onLanguageChange={setLanguage} />
+          {(language === 'ar' || language === 'bilingual') && (
+            <p dir="rtl" lang="ar" className="font-arabic text-lg leading-loose text-slate-900 dark:text-slate-100">
+              {activeRegister.arabicText}
+            </p>
+          )}
+          {(language === 'en' || language === 'bilingual') && (
+            <p className="text-[15px] leading-relaxed text-slate-800 dark:text-slate-200">
+              {activeRegister.englishText}
+            </p>
+          )}
+          <p className="text-[11px] text-amber-700 dark:text-amber-400">
+            unverified — you verify
+          </p>
+        </div>
+      )}
+      {hasCodingWorkbench && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" disabled={verifying || codingContradictions > 0}
+            onClick={() => void runLiveVerification()}
+            className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-3 text-xs font-medium text-white transition-colors hover:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white">
+            {verifying
+              ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /><span>Compiling &amp; testing…</span></>
+              : <><Play className="h-3.5 w-3.5" /><span>Run live verification</span></>}
+          </button>
+          {liveVerify && (
+            <span role="status" className={`font-mono text-[11px] tabular-nums ${liveVerify.verified ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
+              {liveVerify.verified
+                ? `verified — ${liveVerify.passed}/${liveVerify.total} generated tests passed`
+                : liveVerify.error || `failed at ${liveVerify.stage} — ${liveVerify.passed}/${liveVerify.total} passed`}
+            </span>
+          )}
+          {codingContradictions > 0 && (
+            <span className="text-[11px] text-rose-700 dark:text-rose-400">
+              {codingContradictions} audit contradiction(s) — fix spec before running
+            </span>
+          )}
+        </div>
+      )}
       <details className="group overflow-hidden rounded-xl border border-slate-200/80 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-900/40">
         <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-2 text-xs text-slate-500 transition-colors hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 [&::-webkit-details-marker]:hidden">
           <ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90" />
@@ -128,7 +208,7 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
             </p>
           )}
 
-          {packet.algebraicText && <AlgebraicTextPanel bundle={packet.algebraicText} />}
+          {packet.algebraicText && <AlgebraicTextPanel bundle={packet.algebraicText} register={register} language={language} onRegisterChange={setRegister} onLanguageChange={setLanguage} hideControlsAndText />}
 
           {packet.family.length > 0 && (
             <div dir="rtl" lang="ar" className="flex flex-wrap gap-x-3 gap-y-1.5">
@@ -232,6 +312,7 @@ export function VerifierPacketCard({ packet, disabled, onChoose }: VerifierPacke
               adaptedRepo={packet.adaptedRepo}
               adaptSource={packet.adaptSource}
               onLiveVerifyChange={setLiveVerify}
+              externalVerifyResult={liveVerify}
             />
           )}
 

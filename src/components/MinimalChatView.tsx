@@ -457,7 +457,7 @@ export function MinimalChatView({
                       </div>
                     )}
 
-                    {!showImmediateJsonCard &&
+                    {!showImmediateJsonCard && !msg.verifierPacket?.algebraicText &&
                       (bodyLines.length > 1 ? (
                         <div className="space-y-1.5">
                           {bodyLines.map((line, lineIdx) => {
