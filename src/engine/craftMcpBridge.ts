@@ -98,7 +98,7 @@ export function listMcpTools(
       'photo_filter',
       'pdf_create',
       'exec_js',
-      'craft_pipeline',
+      'craft_pipeline', 'code_generate', 'motion_create', 'visual_create', 'cad_create', 'craft_undo', 'craft_redo', 'craft_history',
     ]);
     return all.filter((t) => core.has(t.name));
   }
@@ -127,9 +127,18 @@ export function buildStorytoldMcpConfig(workspaceRoot = './craft-workspace'): Re
         workspaceRoot,
         status: 'active',
         methods: ['initialize', 'tools/list', 'tools/search', 'tools/call', 'mcp/config'],
-        notes: 'Live Mīzān Craft Runtime: Deterministic Eyes, Hands & Legs (Raster PNG, SVG Visual Parser, Tiny OCR, PDF 1.4, WAV, ZIP, Cross-Verify & Isolated JS AST VM)',
+        notes: 'Live Mīzān Craft Runtime: code/motion/visual/cad ArtCraft tracks + journal undo/redo, exact-rational geometry, ZIP/SVG/Lottie/APNG/PNG/PDF/DXF, preview-rollback invariant checks',
+        scopedRoots: { read: [`${workspaceRoot}/read`], write: [`${workspaceRoot}/write`] },
       },
     },
+    gatewayDescriptors: ['cadcraft-cli', 'vectorcraft-cli', 'filmcraft-cli', 'photocraft-cli'].map((cli) => ({
+      cli,
+      modes: ['--headless', '--bridge'],
+      transport: 'jsonrpc-stdio',
+      workspaceRoot,
+      scopedRoots: { read: [`${workspaceRoot}/read`], write: [`${workspaceRoot}/write`] },
+      status: 'descriptor-only: live execution is the in-process Mīzān runtime above; no external binary is invoked',
+    })),
   };
 }
 

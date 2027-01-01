@@ -53,6 +53,8 @@ import {
   groundCraftArtifactToKnowledge,
   queryGroundedCraftKnowledge,
 } from './craftGrounder';
+import { createCraftArtState, executeCraftArtCommand, type CraftArtState } from './craftArt';
+import { executeCraftCodeCommand, type CraftCodeState } from './craftCode';
 import {
   countDistinctDocumentFamilies,
   CraftGoalExecutionSummary,
@@ -434,6 +436,29 @@ export const CRAFT_TOOL_REGISTRY: ReadonlyArray<CraftToolDef> = [
     example: '/craft pipeline photo.create palette=emerald -> svg.parse -> svg.edit recolor=#2563EB -> svg.rasterize',
     inputSchema: { type: 'object', properties: { steps: { type: 'array', items: { type: 'string' } } } },
   },
+
+  ...([
+    ['code.generate','HANDS','ArtCraft code','Generate Verified Code Project','EN/AR spec -> auditSystem + proveSafety preview, halt/repair, multi-file tree + ZIP.','/craft code.generate spec="Entity Counter: x:number[0..1000]"'],
+    ['code.edit','HANDS','ArtCraft code','Structural Code Edit','Journaled add/edit/remove field, add action, apply repair, patch file; re-prove before commit, undo/redo, exact diff.','/craft code.edit op=add_field entity=Account field="limit:number[0..1000]"'],
+    ['code.verify','EYES','ArtCraft code','Verify Code Project','evaluateSystem probes + verifyUnboundedCertificate; verified only when all checks pass.','/craft code.verify'],
+    ['motion.create','HANDS','ArtCraft FilmCraft','Create Motion Timeline','EN/AR spec -> MotionIR exact rational fps/duration/keyframes/easing; renders SVG+Lottie+APNG.','/craft motion.create spec="motion fps=24 duration=2 width=320 height=180; rect id=box x=0 y=10 w=40 h=40 fill=#2563eb start=0 duration=2; keyframe layer=box time=0 x=0; keyframe layer=box time=2 x=200"'],
+    ['motion.edit','HANDS','ArtCraft FilmCraft','Edit Motion Timeline','add/remove layer, set/delete keyframe, trim/split clip, retime, set_easing, recolor; invariant re-check + re-render.','/craft motion.edit op=retime duration=3'],
+    ['motion.export','HANDS','ArtCraft FilmCraft','Export Motion','Animated SVG, Bodymovin Lottie JSON, binary APNG (acTL/fcTL/fdAT).','/craft motion.export format=apng'],
+    ['visual.create','HANDS','ArtCraft VectorCraft/FigCraft','Create Visual Layout','EN/AR spec -> VisualIR exact geometry + layout constraints; renders SVG+PNG+PDF.','/craft visual.create spec="artboard width=640 height=400 unit=px; rect id=a x=40 y=40 w=200 h=120 fill=#2563eb; text id=t x=60 y=80 text=Title fontSize=24"'],
+    ['visual.edit','HANDS','ArtCraft VectorCraft/FigCraft','Edit Visual Layout','add/remove/move/resize/rotate/align/distribute/set_style/set_text/reorder/query_entities.','/craft visual.edit op=align mode=left'],
+    ['visual.export','HANDS','ArtCraft VectorCraft/FigCraft','Export Visual','Real SVG, high-res PNG, PDF 1.4.','/craft visual.export format=png'],
+    ['cad.create','HANDS','ArtCraft CADCraft','Create CAD Drawing','Parametric exact mm/cm drafting + tolerance/clearance; renders DXF+dimensioned SVG+PDF.','/craft cad.create spec="drawing unit=mm width=200 height=120; rect id=plate x=10 y=10 w=80 h=50; circle id=hole cx=140 cy=60 r=20"'],
+    ['cad.edit','HANDS','ArtCraft CADCraft','Edit CAD Drawing','add/remove/move/resize/query_entities/inspect_drawing with tolerance checks.','/craft cad.edit op=inspect_drawing'],
+    ['cad.export','HANDS','ArtCraft CADCraft','Export CAD','ASCII DXF + dimensioned SVG/PDF.','/craft cad.export format=dxf'],
+    ['craft.undo','LEGS','ArtCraft journal','Undo Craft Edit','Command journal undo across code/motion/visual/cad with invariant re-check.','/craft craft.undo'],
+    ['craft.redo','LEGS','ArtCraft journal','Redo Craft Edit','Command journal redo.','/craft craft.redo'],
+    ['craft.history','EYES','ArtCraft journal','Craft Journal History','Inspect journal steps, diffs, rollback records.','/craft craft.history'],
+  ] as const).map(([name,pillar,inspiredBy,title,description,example]) => ({
+    name, pillar, inspiredBy, title, description, example,
+    readOnly: name.endsWith('.verify') || name === 'craft.history',
+    destructive: false,
+    inputSchema: { type: 'object', properties: { spec: { type: 'string' }, op: { type: 'string' }, format: { type: 'string' }, args: { type: 'object' } } },
+  })),
 ];
 
 export interface CraftArtifact {
@@ -467,6 +492,8 @@ export interface CraftWorkspaceState {
   artifacts: CraftArtifact[];
   activeArtifactId: string | null;
   groundedKnowledge?: CraftGroundedKnowledge[];
+  craftArtState?: CraftArtState;
+  craftCodeState?: CraftCodeState | null;
 }
 
 export function createEmptyCraftWorkspace(): CraftWorkspaceState {
@@ -597,7 +624,8 @@ export type ParsedCraftIntent =
   | { kind: 'CRAFT_QA'; question: string }
   | { kind: 'MCP_BRIDGE'; compact: boolean; root: string }
   | { kind: 'MCP_CALL'; toolName: string; args: Record<string, unknown> }
-  | { kind: 'PIPELINE'; steps: string[] };
+  | { kind: 'PIPELINE'; steps: string[] }
+  | { kind: 'ARTCRAFT'; command: string; args: Record<string, unknown> };
 
 const NAMED_COLOR_HEX: Readonly<Record<string, string>> = {
   cobalt: '#2563EB',
@@ -680,6 +708,17 @@ export function parseCraftCommandIntent(
     if (/^(?:craft\.)?inspect(?:\s|$)/i.test(body)) {
       const fn = body.replace(/^(?:craft\.)?inspect\s*/i, '').trim();
       return { kind: 'INSPECT', fileName: fn || undefined };
+    }
+    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|craft\.(?:undo|redo|history))(?:\s+([\s\S]+))?$/i);
+    if (artMatch) {
+      const command = artMatch[1].toLowerCase();
+      const rest = (artMatch[2] ?? '').trim();
+      const kv = parseKeyValues(rest);
+      const args: Record<string, unknown> = { ...kv };
+      if (!args.spec && rest && !/^\w+=/.test(rest)) args.spec = rest;
+      else if (!args.spec && rest && command.endsWith('.edit') && !args.op) args.op = rest.split(/\s+/)[0];
+      if (kv.applyrepair !== undefined) args.applyRepair = kv.applyrepair === 'true';
+      return { kind: 'ARTCRAFT', command, args };
     }
     if (/^photo\.create(?:\s|$)/i.test(body)) {
       const kv = parseKeyValues(body);
@@ -1176,7 +1215,64 @@ export async function executeCraftCommand(
     artifacts: [...(workspaceInput.artifacts ?? [])],
     activeArtifactId: workspaceInput.activeArtifactId ?? null,
     groundedKnowledge: [...(workspaceInput.groundedKnowledge ?? [])],
+    craftArtState: workspaceInput.craftArtState,
+    craftCodeState: workspaceInput.craftCodeState ?? null,
   };
+
+
+  // 0. ARTCRAFT tracks: code / motion / visual / cad / journal
+  if (intent.kind === 'ARTCRAFT') {
+    const cmd = intent.command;
+    try {
+      let summary = ''; let report: unknown = null;
+      let arts: Array<{ fileName: string; mimeType: string; bytes: Uint8Array }> = [];
+      let ok = true;
+      if (cmd.startsWith('code.') || (cmd.startsWith('craft.') && workspace.craftCodeState && !workspace.craftArtState?.visual && !workspace.craftArtState?.motion && !workspace.craftArtState?.cad)) {
+        const r = await executeCraftCodeCommand(cmd, intent.args, workspace.craftCodeState ?? null);
+        workspace.craftCodeState = r.state; summary = r.summary; report = r.report; arts = r.artifacts; ok = r.ok;
+      } else {
+        let state = workspace.craftArtState ?? createCraftArtState();
+        const r = executeCraftArtCommand(cmd, intent.args, state);
+        state = r.state; summary = r.summary; report = r.report; arts = [...r.artifacts]; ok = r.report.ok;
+        // create/edit re-render real outputs immediately
+        const auto: Record<string, string[]> = {
+          'visual.create': ['svg','png','pdf'], 'visual.edit': ['svg','png','pdf'],
+          'motion.create': ['svg','lottie','apng'], 'motion.edit': ['svg','lottie','apng'],
+          'cad.create': ['dxf','svg','pdf'], 'cad.edit': ['dxf','svg','pdf'],
+        };
+        if (ok && auto[cmd] && !(cmd.endsWith('.edit') && intent.args.op === 'query_entities')) {
+          const exp = executeCraftArtCommand(cmd.replace(/\.(create|edit)$/, '.export'),
+            { format: auto[cmd].join(','), name: cmd.split('.')[0] }, state);
+          state = exp.state; arts = [...arts, ...exp.artifacts];
+        }
+        workspace.craftArtState = state;
+      }
+      let ws = workspace; let last: CraftArtifact | undefined;
+      for (const a of arts) {
+        const ing = await ingestFileIntoCraftWorkspace(ws, a.fileName, a.bytes, cmd);
+        ws = { ...ing.workspace, craftArtState: workspace.craftArtState, craftCodeState: workspace.craftCodeState };
+        last = ing.artifact;
+      }
+      const proofHash = last?.sha256 ?? await sha256Hex(`${cmd}:${summary}`);
+      return {
+        status: ok ? 'VERIFIED' : 'HALTED',
+        summaryText: `${summary}\nCheck report (verified: false until real checks pass): ${JSON.stringify(report).slice(0, 1200)}`,
+        arabicHeadline: `صِنَاعَةٌ جَبْرِيَّةٌ (ص-ن-ع): ${cmd}`,
+        toolName: cmd, workspace: ws, artifact: last,
+        codePreview: arts.length ? arts.map((a) => `${a.fileName} (${a.mimeType}, ${a.bytes.length} bytes)`).join('\n') : undefined,
+        suggestedActions: buildCraftFollowUpActions(last ?? null, ws), proofHash,
+      };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return {
+        status: 'HALTED',
+        summaryText: `${cmd} HALTED (rolled back, prior state untouched): ${msg}`,
+        arabicHeadline: `تَوَقُّفٌ (و-ق-ف): ${cmd}`, toolName: cmd, workspace,
+        suggestedActions: buildCraftFollowUpActions(getActiveCraftArtifact(workspace), workspace),
+        proofHash: await sha256Hex(`${cmd}:halt:${msg}`),
+      };
+    }
+  }
 
   // 1. TOOLS REGISTRY
   if (intent.kind === 'TOOLS') {
@@ -2776,6 +2872,8 @@ export function serializeCraftWorkspaceForRpc(workspace: CraftWorkspaceState): R
     activeArtifactId: workspace.activeArtifactId,
     artifacts: workspace.artifacts.slice(-8).map(serializeCraftArtifactForRpc),
     groundedKnowledge: workspace.groundedKnowledge ?? [],
+    craftArtState: workspace.craftArtState,
+    craftCodeState: workspace.craftCodeState ?? null,
   };
 }
 
@@ -2847,6 +2945,8 @@ export function hydrateCraftWorkspaceFromRpc(raw: unknown): CraftWorkspaceState 
     groundedKnowledge: Array.isArray(r.groundedKnowledge)
       ? (r.groundedKnowledge as CraftGroundedKnowledge[])
       : [],
+    craftArtState: r.craftArtState as CraftArtState | undefined,
+    craftCodeState: (r.craftCodeState as CraftCodeState | null | undefined) ?? null,
   };
 }
 
@@ -2905,7 +3005,7 @@ function boolArg(val: unknown): boolean {
 }
 
 /**
- * Real deterministic executor binding ALL 25 Craft MCP tools (`[a-z0-9_]+`) directly
+ * Real deterministic executor binding ALL 40 Craft MCP tools (`[a-z0-9_]+`) directly
  * to `executeCraftCommand(...)` and the live `CraftWorkspaceState` (zero mocks).
  */
 export async function executeMcpToolCall(
@@ -3244,7 +3344,13 @@ export async function executeMcpToolCall(
       return runIntent({ kind: 'PIPELINE', steps });
     }
 
-    default:
+    default: {
+      const artCmd = mcpName.replace(/^(code|motion|visual|cad|craft)_/, '$1.');
+      if (/^(code|motion|visual|cad)\.(generate|create|edit|verify|export)$/.test(artCmd) ||
+          /^craft\.(undo|redo|history)$/.test(artCmd)) {
+        return runIntent({ kind: 'ARTCRAFT', command: artCmd, args });
+      }
       return makeErr(`Unknown Craft MCP tool "${mcpName}".`, { unknown: true });
+    }
   }
 }

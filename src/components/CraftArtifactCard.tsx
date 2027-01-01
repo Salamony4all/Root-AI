@@ -103,6 +103,11 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
       artifact.mimeType === 'audio/mpeg' ||
       artifact.mimeType === 'audio/mp4');
 
+  const textPreview = useMemo(() => {
+    if (!/\.(dxf|json|ts|sql|prisma|md)$/i.test(artifact.fileName) || !artifact.base64Data) return null;
+    try { return new TextDecoder().decode(base64ToBytes(artifact.base64Data)).slice(0, 4000); } catch { return null; }
+  }, [artifact.fileName, artifact.base64Data]);
+
   const showVideoPreview =
     Boolean(blobUrl) &&
     (artifact.mimeType === 'video/mp4' || artifact.mimeType === 'video/webm');
@@ -218,6 +223,10 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
         <div className="border-b border-slate-200/80 bg-slate-950 p-3 dark:border-slate-800">
           <video controls src={blobUrl} className="mx-auto max-h-72 max-w-full rounded-lg" />
         </div>
+      )}
+
+      {textPreview && (
+        <pre className="max-h-64 overflow-auto border-b border-slate-200/80 bg-slate-50/70 px-4 py-3 font-mono text-[11px] dark:border-slate-800 dark:bg-slate-950/60">{textPreview}</pre>
       )}
 
       {/* Isolated VM Execution Output */}
@@ -446,7 +455,14 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
 
       {/* Provenance footer */}
       <div className="border-t border-slate-100 bg-slate-50/50 px-3.5 py-1.5 font-mono text-[10px] tabular-nums text-slate-400 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-500">
-        SHA-256 {artifact.sha256.slice(0, 24)}… · magic {inspection.magicHex}
+        SHA-256 {artifact.sha256.slice(0, 24)}… · magic {inspection.magicHex} · verified: false until checks pass
+        {onRunCommand && (
+          <span className="ml-2 inline-flex gap-1">
+            <button type="button" onClick={() => onRunCommand('/craft craft.undo')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Undo</button>
+            <button type="button" onClick={() => onRunCommand('/craft craft.redo')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Redo</button>
+            <button type="button" onClick={() => onRunCommand('/craft craft.history')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">History</button>
+          </span>
+        )}
       </div>
     </div>
   );

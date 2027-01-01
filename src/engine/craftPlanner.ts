@@ -490,6 +490,20 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
   const c = clause.trim();
   const lower = c.toLowerCase();
 
+  // 0. ArtCraft tracks: code / motion / visual / CAD / journal (EN + AR)
+  if (/^(?:undo|تراجع)$/i.test(c)) return { title: 'Undo last Craft edit', pillar: 'LEGS', command: 'craft.undo', rationale: 'Command journal undo with invariant re-check' };
+  if (/^(?:redo|إعادة)$/i.test(c)) return { title: 'Redo Craft edit', pillar: 'LEGS', command: 'craft.redo', rationale: 'Command journal redo with invariant re-check' };
+  if (/\b(?:code|project|spec|system|api|database)\b[\s\S]*\b(?:generate|build|create|compile)\b|\b(?:generate|build|create|compile)\b[\s\S]*\b(?:code|project|spec|system|api)\b|(?:أنشئ|ابنِ|ولّد)[\s\S]*(?:كود|مشروع|نظام)/i.test(c))
+    return { title: 'Generate verified code project', pillar: 'HANDS', command: `code.generate spec="${escapeQuoted(c)}"`, rationale: 'systemCompiler + proveSafety preview before commit, ZIP tree' };
+  if (/\b(?:verify|prove|audit)\b[\s\S]*\b(?:code|project|spec|system)\b|(?:تحقق|برهن)[\s\S]*(?:كود|مشروع|نظام)/i.test(c))
+    return { title: 'Verify code project', pillar: 'EYES', command: 'code.verify', rationale: 'evaluateSystem + certificate verification, honest verified flag' };
+  if (/\b(?:motion|animation|animate|timeline|lottie|apng)\b|(?:حركة|تحريك|رسوم متحركة)/i.test(c))
+    return { title: 'Create motion timeline', pillar: 'HANDS', command: `motion.create spec="${escapeQuoted(c)}"`, rationale: 'MotionIR exact rational timeline, SVG/Lottie/APNG render' };
+  if (/\b(?:cad|drawing|draft|blueprint|dxf|dimension)\b|(?:رسم هندسي|مخطط|أبعاد)/i.test(c))
+    return { title: 'Create CAD drawing', pillar: 'HANDS', command: `cad.create spec="${escapeQuoted(c)}"`, rationale: 'Parametric exact mm/cm drafting, DXF/SVG/PDF export' };
+  if (/\b(?:visual|layout|diagram|poster|ui|design)\b[\s\S]*\b(?:create|make|design|draw)\b|\b(?:create|make|design|draw)\b[\s\S]*\b(?:visual|layout|diagram|poster|ui)\b|(?:أنشئ|صمّم|ارسم)[\s\S]*(?:تصميم|مخطط|واجهة|ملصق)/i.test(c))
+    return { title: 'Create visual layout', pillar: 'HANDS', command: `visual.create spec="${escapeQuoted(c)}"`, rationale: 'VisualIR exact geometry + layout constraints, SVG/PNG/PDF' };
+
   // 1. Create PNG canvas
   if (/\b(?:create|generate|make|synthesize)\s+(?:a\s+)?(?:png|image|canvas)\b/i.test(c) || /أنشئ\s+صورة/.test(c)) {
     const dim = c.match(/(\d{2,4})\s*[xX×]\s*(\d{2,4})/);
@@ -726,6 +740,8 @@ export function planNaturalLanguageCraftGoal(
 ): CraftGoalPlan | null {
   const trimmed = rawInput.trim();
   if (!trimmed) return null;
+  // Pasted documents / SKILL.md are ingest material, never a Craft goal.
+  if (!explicitGoalCommand && (/^---\s*\n[\s\S]*?\n---/.test(trimmed) || trimmed.length > 1200 || /^#{1,3}\s/m.test(trimmed))) return null;
 
   const hasArabic = /[\u0600-\u06FF]/.test(trimmed);
   const hasLatin = /[A-Za-z]/.test(trimmed);
