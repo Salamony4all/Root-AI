@@ -699,7 +699,7 @@ export function solveLayout(ir: VisualIR): VisualIR {
       const first = sorted[0], last = sorted[sorted.length - 1];
       const span = axis === 'x' ? sub(boxRight(nodeBox(last)), first.x) : sub(boxBottom(nodeBox(last)), first.y);
       const totalSize = sorted.reduce((s, n) => add(s, axis === 'x' ? n.w : n.h), '0');
-      const gap = div(sub(span, totalSize), sorted.length - 1);
+      const gap = c.gap ?? div(sub(span, totalSize), sorted.length - 1);
       let cursor = axis === 'x' ? first.x : first.y;
       for (const n of sorted) {
         if (axis === 'x') { moveNodeTo(n, cursor, n.y); cursor = add(add(cursor, n.w), gap); }
@@ -791,6 +791,8 @@ export function applyVisualEdit(ir: VisualIR, op: string, args: Args = {}): Edit
         kind: op, nodeIds: argIds(args),
         edge: argStr(args, 'edge') as LayoutConstraint['edge'],
         axis: argStr(args, 'axis') as LayoutConstraint['axis'],
+        margin: args.margin !== undefined ? argRat(args, 'margin') : undefined,
+        gap: args.gap !== undefined ? argRat(args, 'gap') : undefined,
         targetId: argStr(args, 'targetId') ?? argStr(args, 'target'),
       };
       return { ir: solveLayout({ ...out, constraints: [...out.constraints, constraint] }), summary: `${op} ${constraint.nodeIds.join(',')}` };

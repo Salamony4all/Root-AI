@@ -55,6 +55,7 @@ import {
 } from './craftGrounder';
 import { createCraftArtState, executeCraftArtCommand, type CraftArtState } from './craftArt';
 import { executeCraftCodeCommand, type CraftCodeState } from './craftCode';
+import { createCraftScene3dState, executeCraftScene3dCommand, type CraftScene3dState } from './craftScene3d';
 import {
   countDistinctDocumentFamilies,
   CraftGoalExecutionSummary,
@@ -450,12 +451,17 @@ export const CRAFT_TOOL_REGISTRY: ReadonlyArray<CraftToolDef> = [
     ['cad.create','HANDS','ArtCraft CADCraft','Create CAD Drawing','Parametric exact mm/cm drafting + tolerance/clearance; renders DXF+dimensioned SVG+PDF.','/craft cad.create spec="drawing unit=mm width=200 height=120; rect id=plate x=10 y=10 w=80 h=50; circle id=hole cx=140 cy=60 r=20"'],
     ['cad.edit','HANDS','ArtCraft CADCraft','Edit CAD Drawing','add/remove/move/resize/query_entities/inspect_drawing with tolerance checks.','/craft cad.edit op=inspect_drawing'],
     ['cad.export','HANDS','ArtCraft CADCraft','Export CAD','ASCII DXF + dimensioned SVG/PDF.','/craft cad.export format=dxf'],
+    ['scene3d.create','HANDS','Prisma CPU PBR','Create 3D PBR Scene','EN/AR spec -> Scene3DIR primitives/CSG/PBR/camera/lights, journaled invariants.','/craft scene3d.create spec="sphere id=ball r=1 preset=gold; plane id=floor pattern=checker"'],
+    ['scene3d.edit','HANDS','Prisma CPU PBR','Edit 3D Scene','add/remove/move/rotate/scale/csg/set_material/set_camera/set_light; preview rollback + undo/redo.','/craft scene3d.edit op=set_material id=ball preset=chrome'],
+    ['scene3d.render','HANDS','Prisma CPU PBR','Render 3D Scene','Deterministic CPU GGX/Fresnel ray/path trace -> PNG or turntable APNG.','/craft scene3d.render width=160 height=120 samples=4'],
+    ['scene3d.export','HANDS','Prisma CPU PBR','Export 3D Scene','Wavefront OBJ, glTF 2.0 JSON, PNG, APNG.','/craft scene3d.export format=obj'],
+    ['scene3d.inspect','EYES','Prisma CPU PBR','Inspect 3D Scene','Bounds, primitive/triangle counts, material energy audit, verified:false.','/craft scene3d.inspect'],
     ['craft.undo','LEGS','ArtCraft journal','Undo Craft Edit','Command journal undo across code/motion/visual/cad with invariant re-check.','/craft craft.undo'],
     ['craft.redo','LEGS','ArtCraft journal','Redo Craft Edit','Command journal redo.','/craft craft.redo'],
     ['craft.history','EYES','ArtCraft journal','Craft Journal History','Inspect journal steps, diffs, rollback records.','/craft craft.history'],
   ] as const).map(([name,pillar,inspiredBy,title,description,example]) => ({
     name, pillar, inspiredBy, title, description, example,
-    readOnly: name.endsWith('.verify') || name === 'craft.history',
+    readOnly: name.endsWith('.verify') || name.endsWith('.inspect') || name === 'craft.history',
     destructive: false,
     inputSchema: { type: 'object', properties: { spec: { type: 'string' }, op: { type: 'string' }, format: { type: 'string' }, args: { type: 'object' } } },
   })),
@@ -494,6 +500,7 @@ export interface CraftWorkspaceState {
   groundedKnowledge?: CraftGroundedKnowledge[];
   craftArtState?: CraftArtState;
   craftCodeState?: CraftCodeState | null;
+  craftScene3dState?: CraftScene3dState | null;
 }
 
 export function createEmptyCraftWorkspace(): CraftWorkspaceState {
@@ -709,7 +716,7 @@ export function parseCraftCommandIntent(
       const fn = body.replace(/^(?:craft\.)?inspect\s*/i, '').trim();
       return { kind: 'INSPECT', fileName: fn || undefined };
     }
-    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|craft\.(?:undo|redo|history))(?:\s+([\s\S]+))?$/i);
+    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|craft\.(?:undo|redo|history))(?:\s+([\s\S]+))?$/i);
     if (artMatch) {
       const command = artMatch[1].toLowerCase();
       const rest = (artMatch[2] ?? '').trim();
@@ -1217,6 +1224,7 @@ export async function executeCraftCommand(
     groundedKnowledge: [...(workspaceInput.groundedKnowledge ?? [])],
     craftArtState: workspaceInput.craftArtState,
     craftCodeState: workspaceInput.craftCodeState ?? null,
+    craftScene3dState: workspaceInput.craftScene3dState ?? null,
   };
 
 
@@ -1227,7 +1235,15 @@ export async function executeCraftCommand(
       let summary = ''; let report: unknown = null;
       let arts: Array<{ fileName: string; mimeType: string; bytes: Uint8Array }> = [];
       let ok = true;
-      if (cmd.startsWith('code.') || (cmd.startsWith('craft.') && workspace.craftCodeState && !workspace.craftArtState?.visual && !workspace.craftArtState?.motion && !workspace.craftArtState?.cad)) {
+      if (cmd.startsWith('scene3d.') || (cmd.startsWith('craft.') && workspace.craftScene3dState?.scene && !workspace.craftArtState?.visual && !workspace.craftArtState?.motion && !workspace.craftArtState?.cad && !workspace.craftCodeState)) {
+        const r = executeCraftScene3dCommand(cmd, intent.args, workspace.craftScene3dState ?? createCraftScene3dState());
+        workspace.craftScene3dState = r.state; summary = r.summary; report = r.report; arts = r.artifacts; ok = r.report.ok;
+        // create/edit render a real preview immediately (change finish/camera without rebuilding)
+        if (ok && (cmd === 'scene3d.create' || cmd === 'scene3d.edit')) {
+          const prev = executeCraftScene3dCommand('scene3d.render', { width: 160, height: 120, samples: 4, name: 'scene3d' }, r.state);
+          arts = [...arts, ...prev.artifacts];
+        }
+      } else if (cmd.startsWith('code.') || (cmd.startsWith('craft.') && workspace.craftCodeState && !workspace.craftArtState?.visual && !workspace.craftArtState?.motion && !workspace.craftArtState?.cad)) {
         const r = await executeCraftCodeCommand(cmd, intent.args, workspace.craftCodeState ?? null);
         workspace.craftCodeState = r.state; summary = r.summary; report = r.report; arts = r.artifacts; ok = r.ok;
       } else {
@@ -1250,7 +1266,7 @@ export async function executeCraftCommand(
       let ws = workspace; let last: CraftArtifact | undefined;
       for (const a of arts) {
         const ing = await ingestFileIntoCraftWorkspace(ws, a.fileName, a.bytes, cmd);
-        ws = { ...ing.workspace, craftArtState: workspace.craftArtState, craftCodeState: workspace.craftCodeState };
+        ws = { ...ing.workspace, craftArtState: workspace.craftArtState, craftCodeState: workspace.craftCodeState, craftScene3dState: workspace.craftScene3dState };
         last = ing.artifact;
       }
       const proofHash = last?.sha256 ?? await sha256Hex(`${cmd}:${summary}`);
@@ -2874,6 +2890,7 @@ export function serializeCraftWorkspaceForRpc(workspace: CraftWorkspaceState): R
     groundedKnowledge: workspace.groundedKnowledge ?? [],
     craftArtState: workspace.craftArtState,
     craftCodeState: workspace.craftCodeState ?? null,
+    craftScene3dState: workspace.craftScene3dState ?? null,
   };
 }
 
@@ -2947,6 +2964,7 @@ export function hydrateCraftWorkspaceFromRpc(raw: unknown): CraftWorkspaceState 
       : [],
     craftArtState: r.craftArtState as CraftArtState | undefined,
     craftCodeState: (r.craftCodeState as CraftCodeState | null | undefined) ?? null,
+    craftScene3dState: (r.craftScene3dState as CraftScene3dState | null | undefined) ?? null,
   };
 }
 
@@ -3005,7 +3023,7 @@ function boolArg(val: unknown): boolean {
 }
 
 /**
- * Real deterministic executor binding ALL 40 Craft MCP tools (`[a-z0-9_]+`) directly
+ * Real deterministic executor binding ALL 45 Craft MCP tools (`[a-z0-9_]+`) directly
  * to `executeCraftCommand(...)` and the live `CraftWorkspaceState` (zero mocks).
  */
 export async function executeMcpToolCall(
@@ -3345,8 +3363,8 @@ export async function executeMcpToolCall(
     }
 
     default: {
-      const artCmd = mcpName.replace(/^(code|motion|visual|cad|craft)_/, '$1.');
-      if (/^(code|motion|visual|cad)\.(generate|create|edit|verify|export)$/.test(artCmd) ||
+      const artCmd = mcpName.replace(/^(scene3d|code|motion|visual|cad|craft)_/, '$1.');
+      if (/^(code|motion|visual|cad)\.(generate|create|edit|verify|export)$/.test(artCmd) || /^scene3d\.(create|edit|render|export|inspect)$/.test(artCmd) ||
           /^craft\.(undo|redo|history)$/.test(artCmd)) {
         return runIntent({ kind: 'ARTCRAFT', command: artCmd, args });
       }

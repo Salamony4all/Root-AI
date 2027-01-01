@@ -486,26 +486,52 @@ function splitGoalClauses(text: string): string[] {
     .filter((s) => s.length >= 3);
 }
 
+export function normalizeArabicForPlanning(text: string): string {
+  return text
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/ى/g, 'ي');
+}
 function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null {
   const c = clause.trim();
+  const cn = normalizeArabicForPlanning(c);
   const lower = c.toLowerCase();
 
+  // 0. Explicit export clauses route to export tools, never duplicate create.
+  {
+    const fmt = (cn.match(/\b(dxf|pdf|png|svg|lottie|apng|obj|gltf)\b/i)?.[1] ?? '').toLowerCase();
+    const isExport = /\bexport\b/i.test(cn) || /(?:صدر|تصدير)/.test(cn);
+    if (isExport && fmt && !(fmt === 'png' && /\d\s*x|rasterize/i.test(cn)) && !(fmt === 'pdf' && /\breport\b/i.test(cn))) {
+      const sceneCtx = /\b(?:scene3d|3d|scene|model|mesh)\b/i.test(cn) || /(?:مشهد|ثلاثي|نموذج)/.test(cn);
+      const cadCtx = /\b(?:cad|drawing|draft|blueprint)\b/i.test(cn) || /(?:رسم هندسي|مخطط هندسي)/.test(cn);
+      const motionCtx = /\b(?:motion|animation|timeline)\b/i.test(cn) || /(?:حركة|تحريك)/.test(cn);
+      const cmd = fmt === 'obj' || fmt === 'gltf' || (sceneCtx && (fmt === 'png' || fmt === 'apng')) ? 'scene3d.export'
+        : fmt === 'dxf' || (cadCtx && (fmt === 'pdf' || fmt === 'svg')) ? 'cad.export'
+        : fmt === 'lottie' || fmt === 'apng' || (motionCtx && fmt === 'svg') ? 'motion.export'
+        : 'visual.export';
+      return { title: `Export ${fmt.toUpperCase()}`, pillar: 'HANDS', command: `${cmd} format=${fmt}`, rationale: 'Explicit export clause routed to the matching export tool' };
+    }
+  }
   // 0. ArtCraft tracks: code / motion / visual / CAD / journal (EN + AR)
   if (/^(?:undo|تراجع)$/i.test(c)) return { title: 'Undo last Craft edit', pillar: 'LEGS', command: 'craft.undo', rationale: 'Command journal undo with invariant re-check' };
   if (/^(?:redo|إعادة)$/i.test(c)) return { title: 'Redo Craft edit', pillar: 'LEGS', command: 'craft.redo', rationale: 'Command journal redo with invariant re-check' };
-  if (/\b(?:code|project|spec|system|api|database)\b[\s\S]*\b(?:generate|build|create|compile)\b|\b(?:generate|build|create|compile)\b[\s\S]*\b(?:code|project|spec|system|api)\b|(?:أنشئ|ابنِ|ولّد)[\s\S]*(?:كود|مشروع|نظام)/i.test(c))
+  if (/\b(?:code|project|spec|system|api|database)\b[\s\S]*\b(?:generate|build|create|compile)\b|\b(?:generate|build|create|compile)\b[\s\S]*\b(?:code|project|spec|system|api)\b|(?:انشئ|ابني|ابن|ولد|صمم)[\s\S]*(?:كود|مشروع|نظام)/i.test(cn))
     return { title: 'Generate verified code project', pillar: 'HANDS', command: `code.generate spec="${escapeQuoted(c)}"`, rationale: 'systemCompiler + proveSafety preview before commit, ZIP tree' };
   if (/\b(?:verify|prove|audit)\b[\s\S]*\b(?:code|project|spec|system)\b|(?:تحقق|برهن)[\s\S]*(?:كود|مشروع|نظام)/i.test(c))
     return { title: 'Verify code project', pillar: 'EYES', command: 'code.verify', rationale: 'evaluateSystem + certificate verification, honest verified flag' };
+  if (/\b(?:scene3d|3d\s*(?:scene|render|model)|render\b[\s\S]*\b3d)\b/i.test(cn) || /(?:مشهد ثلاثي|تصيير ثلاثي|نموذج ثلاثي)/.test(cn))
+    return { title: 'Create 3D PBR scene', pillar: 'HANDS', command: `scene3d.create spec="${escapeQuoted(c)}"`, rationale: 'Scene3DIR CPU PBR ray/path tracing, PNG/APNG/OBJ/glTF' };
   if (/\b(?:motion|animation|animate|timeline|lottie|apng)\b|(?:حركة|تحريك|رسوم متحركة)/i.test(c))
     return { title: 'Create motion timeline', pillar: 'HANDS', command: `motion.create spec="${escapeQuoted(c)}"`, rationale: 'MotionIR exact rational timeline, SVG/Lottie/APNG render' };
   if (/\b(?:cad|drawing|draft|blueprint|dxf|dimension)\b|(?:رسم هندسي|مخطط|أبعاد)/i.test(c))
     return { title: 'Create CAD drawing', pillar: 'HANDS', command: `cad.create spec="${escapeQuoted(c)}"`, rationale: 'Parametric exact mm/cm drafting, DXF/SVG/PDF export' };
-  if (/\b(?:visual|layout|diagram|poster|ui|design)\b[\s\S]*\b(?:create|make|design|draw)\b|\b(?:create|make|design|draw)\b[\s\S]*\b(?:visual|layout|diagram|poster|ui)\b|(?:أنشئ|صمّم|ارسم)[\s\S]*(?:تصميم|مخطط|واجهة|ملصق)/i.test(c))
+  if (/\b(?:visual|layout|diagram|poster|ui|design)\b[\s\S]*\b(?:create|make|design|draw)\b|\b(?:create|make|design|draw)\b[\s\S]*\b(?:visual|layout|diagram|poster|ui)\b|(?:انشئ|صمم|ارسم|ابني|ابن|ولد)[\s\S]*(?:تصميم|مخطط|واجهة|ملصق)/i.test(cn))
     return { title: 'Create visual layout', pillar: 'HANDS', command: `visual.create spec="${escapeQuoted(c)}"`, rationale: 'VisualIR exact geometry + layout constraints, SVG/PNG/PDF' };
 
   // 1. Create PNG canvas
-  if (/\b(?:create|generate|make|synthesize)\s+(?:a\s+)?(?:png|image|canvas)\b/i.test(c) || /أنشئ\s+صورة/.test(c)) {
+  if (/\b(?:create|generate|make|synthesize)\s+(?:a\s+)?(?:png|image|canvas)\b/i.test(c) || /انشئ\s+صورة/.test(cn)) {
     const dim = c.match(/(\d{2,4})\s*[xX×]\s*(\d{2,4})/);
     const pal = c.match(/\b(emerald|slate|amber|cobalt)\b/i)?.[1]?.toLowerCase() ?? 'emerald';
     const w = dim ? Number(dim[1]) : 360;
@@ -614,7 +640,7 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
   if (
     /\b(?:export|render|rasterize|convert|save)\b[\s\S]*\bpng\b/i.test(c) ||
     /\brasterize\b/i.test(c) ||
-    /صدّر[\s\S]*png/i.test(c)
+    /صدر[\s\S]*png/i.test(cn)
   ) {
     const scaleMatch = c.match(/\b([1-3])\s*[x×]\b/i);
     const scale = scaleMatch ? Number(scaleMatch[1]) : 2;
@@ -703,7 +729,7 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
   // 13. Export PDF report / summary
   if (
     /\b(?:export|build|create|generate|compile|make)\b[\s\S]*\bpdf\b/i.test(c) ||
-    /صدّر[\s\S]*pdf|تقرير\s+pdf/i.test(c)
+    /صدر[\s\S]*pdf|تقرير\s+pdf/i.test(cn)
   ) {
     return {
       title: 'Compile PDF verification report',

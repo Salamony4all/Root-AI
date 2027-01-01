@@ -95,7 +95,8 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
       artifact.mimeType === 'image/gif' ||
       artifact.mimeType === 'image/webp' ||
       artifact.mimeType === 'image/bmp' ||
-      artifact.mimeType === 'image/svg+xml');
+      artifact.mimeType === 'image/svg+xml' ||
+      artifact.mimeType === 'image/apng');
 
   const showAudioPreview =
     Boolean(blobUrl) &&
@@ -104,7 +105,7 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
       artifact.mimeType === 'audio/mp4');
 
   const textPreview = useMemo(() => {
-    if (!/\.(dxf|json|ts|sql|prisma|md)$/i.test(artifact.fileName) || !artifact.base64Data) return null;
+    if (!/\.(dxf|json|ts|sql|prisma|md|obj|gltf)$/i.test(artifact.fileName) || !artifact.base64Data) return null;
     try { return new TextDecoder().decode(base64ToBytes(artifact.base64Data)).slice(0, 4000); } catch { return null; }
   }, [artifact.fileName, artifact.base64Data]);
 
