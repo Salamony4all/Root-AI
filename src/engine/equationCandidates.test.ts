@@ -147,3 +147,21 @@ test('partition scope/multi/governed-prep (smoke)', () => {
   assert.ok(rel.some((a) => a.predicate === 'is_a' && a.args[0] === 'الجهل'), JSON.stringify(rel));
   assert.ok(multi.every((a) => a.verified === false));
 });
+
+test('partition nominal guard: no nominal inside verbal clause (smoke)', () => {
+  // أن/لكن/في are not nominal operators; verbs own verbal clauses
+  const an = parseDocumentClaimsPartition('يعتمد المهندس على أن النظام يعمل بكفاءة.', 'smoke');
+  assert.ok(!an.some((a) => a.predicate === 'is_a'), JSON.stringify(an));
+  const lakin = parseDocumentClaimsPartition('كتب الطالب الدرس لكن المعلم قرأ الكتاب.', 'smoke');
+  assert.ok(!lakin.some((a) => a.predicate === 'is_a'), JSON.stringify(lakin));
+  const fi = partitionClause('جلس الطالب في المكتبة.', '');
+  assert.ok(fi && fi.atom.predicate === 'جلس' && fi.atom.args[0] === 'الطالب', JSON.stringify(fi?.atom));
+  // pred must immediately follow copula, never jump prep/verb
+  assert.equal(partitionClause('العلم هو في المكتبة.', ''), null);
+  const verbPred = partitionClause('العلم هو ينتشر بين الناس.', '');
+  assert.ok(!verbPred || verbPred.atom.predicate !== 'is_a', JSON.stringify(verbPred?.atom));
+  // explicit هو/جزء من/مثل still nominal beside verbs; plain nominal intact
+  assert.equal(partitionClause('العلم هو النور.', '')!.atom.predicate, 'is_a');
+  assert.equal(partitionClause('القلب جزء من الجسم.', '')!.atom.predicate, 'part_of');
+  assert.equal(partitionClause('العلم مثل النور.', '')!.atom.predicate, 'simile');
+});

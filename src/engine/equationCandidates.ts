@@ -448,14 +448,16 @@ export function partitionClause(sentence: string, topic = '', source = 'partitio
   // content penalized identically. هو/هي, كان/يكون, إنّ/أنّ,
   // ليس, يُعد/يُعتبر, جزء من, مثل, في-place, bare nominal.
   type NP = { k: string; span: [number, number] };
+  // Predicate/subject NP must IMMEDIATELY follow the operator:
+  // never jump across verbs or prepositions to a later NP
+  // (that jump is how nominal() stole verbal clauses), and a
+  // verb-shaped token is never an NP head.
   const npAfter = (i: number): NP | undefined => {
-    const c = chunks.find((x) => x.pos > i && !x.prep);
-    if (c) return { k: c.k, span: [c.pos, c.end] };
-    for (let q = i + 1; q < t.length; q++) {
-      const w = t[q].replace(/^و/, '');
-      if (PREP.has(w) || PARTICLE.has(w)) continue;
-      if (/^[\u0621-\u064a]{2,}$/.test(w)) return { k: key(w), span: [q, q] };
-    }
+    const w = t[i + 1]?.replace(/^و/, '');
+    if (!w || PREP.has(w) || PARTICLE.has(w) || verbInfo(w)) return undefined;
+    const c = chunks.find((x) => x.pos === i + 1 && !x.prep);
+    if (c) return verbInfo(t[c.pos].replace(/^و/, '')) ? undefined : { k: c.k, span: [c.pos, c.end] };
+    if (/^[\u0621-\u064a]{2,}$/.test(w)) return { k: key(w), span: [i + 1, i + 1] };
     return undefined;
   };
   const npBefore = (i: number): NP | undefined => {
@@ -494,23 +496,29 @@ export function partitionClause(sentence: string, topic = '', source = 'partitio
         spans: { verb: [opPos, opPos], subject: subj.span, object: pred.span, governedPP: null, adjuncts } };
     }
   };
-  const COPULA_FIRST = /^(كان|كانت|يكون|تكون|أصبح|أصبحت|صار|صارت|إن|أن|لكن|ليس|ليست|يعد|تعد|يعتبر|تعتبر|يُعد|تُعد)$/;
+  // أن / لكن / bare في are NOT nominal operators: أن opens a
+  // complement clause, لكن a contrast clause, في a PP adjunct —
+  // firing nominal() on them inside verbal clauses outscored
+  // real verbs (garbage 4->12). And nominal() never runs beside
+  // a non-copula verb in the same segment, except explicit
+  // هو/هي, جزء من, مثل.
+  const COPULA_FIRST = /^(كان|كانت|يكون|تكون|أصبح|أصبحت|صار|صارت|إن|ليس|ليست|يعد|تعد|يعتبر|تعتبر|يُعد|تُعد)$/;
+  const COPULA_VERB = /^(كان|كانت|يكون|تكون|أصبح|أصبحت|صار|صارت|يعد|تعد|يعتبر|تعتبر|يُعد|تُعد)$/;
+  const hasNonCopulaVerb = t.some((w) => verbInfo(w) && !COPULA_VERB.test(w.replace(/^و/, '')));
   for (let i = 0; i < t.length; i++) {
     const w = t[i].replace(/^و/, '');
     if (/^(هو|هي)$/.test(w)) nominal(i, npBefore(i), npAfter(i), 'is_a', negBefore(i) ? 'NEGATIVE' : 'POSITIVE', 1);
-    else if (/^(إنه|أنها|إنه|أنها|انه|انها)$/.test(w) && topic) nominal(i, { k: topic, span: [i, i] }, npAfter(i), 'is_a', 'POSITIVE');
     else if (w === 'مثل') nominal(i, npBefore(i), npAfter(i), 'simile', 'POSITIVE');
     else if (w === 'جزء' && t[i + 1]?.replace(/^و/, '') === 'من') {
-      const o = chunks.find((c) => c.pos > i + 1) || npAfter(i + 1);
-      nominal(i, npBefore(i), o ? { k: o.k, span: 'span' in o ? o.span : [o.pos, o.end] } : undefined, 'part_of', negBefore(i) ? 'NEGATIVE' : 'POSITIVE', 1);
-    } else if (COPULA_FIRST.test(w)) {
+      const o = npAfter(i + 1); // object NP immediately after من
+      nominal(i, npBefore(i), o, 'part_of', negBefore(i) ? 'NEGATIVE' : 'POSITIVE', 1);
+    } else if (hasNonCopulaVerb) continue; // verbal clause: verbs own it
+    else if (/^(إنه|أنها|انه|انها)$/.test(w) && topic) nominal(i, { k: topic, span: [i, i] }, npAfter(i), 'is_a', 'POSITIVE');
+    else if (COPULA_FIRST.test(w)) {
       const before = npBefore(i);
       const pol = /^(ليس|ليست)$/.test(w) || negBefore(i) ? 'NEGATIVE' as const : 'POSITIVE' as const;
       if (before && before.span[1] === i - 1) nominal(i, before, npAfter(i), 'is_a', pol, 1); // NP كان/يعد NP
       else { const subj = npAfter(i); if (subj) nominal(i, subj, npAfter(subj.span[1]), 'is_a', pol, 1); } // كان/إنّ/يعد NP NP
-    } else if (w === 'في' && i > 0 && !verbInfo(t[i - 1])) {
-      const o = chunks.find((c) => c.pos > i);
-      if (o) nominal(i, npBefore(i), { k: o.k, span: [o.pos, o.end] }, 'في', 'POSITIVE');
     }
   }
   // Bare nominal: definite subject NP + predicate NP, no verb.
