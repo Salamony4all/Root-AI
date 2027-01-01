@@ -28,7 +28,7 @@ import { VERB_FORMS_I_TO_X } from './morphology';
  * no definite NP) generates no role pair. verified:false,
  * tier inherited, root by wazn algebra.
  */
-const PREP = new Set(['في','على','من','إلى','الى','عن','عند','لدى','بين','حول','نحو','ضد','دون','خلال','أمام','خلف','فوق','تحت']);
+const PREP = new Set(['في','على','من','إلى','الى','عن','مع','عند','لدى','بين','حول','نحو','ضد','دون','خلال','أمام','خلف','فوق','تحت']);
 const PARTICLE = new Set(['أن','إن','ان','أنها','أنه','أنهم','ما','لا','لم','لن','هو','هي','هذا','هذه','ذلك','تلك','التي','الذي','كان','يكون','تكون','أي','كل','بعد','قبل','عندما','حيث','بينما','لذا','لذلك','كما','قد','لقد','سوف','يمكن','يتم','تم','أيضا','مثلا','جدا','ذات','نتيجة','بسبب','عندها','فيها','فيه','منها','منه','بها','به','عليها','عليه','إليها','إليه','أو','و','ثم','بل','لكن','حتى','إذا','لو','هل','غير','نحو','حوالي','ذو','ذات','أيضا','عادة','غالبا']);
 const strip = (s: string) => s.replace(/[\u064b-\u0652\u0640]/g, '');
 const key = (s: string) => normalizeSoilKey(strip(s));
@@ -42,9 +42,10 @@ interface Chunk { k: string; pos: number; end: number; prep: boolean }
  *  never one NP; الزخم الزاوي is head+modifier, one NP. */
 const isModifierDef = (head: string, mod: string) => {
   const m = mod.replace(/^ال/, '');
-  return /ي[ة]?$/.test(m) && m.length >= 3 // nisba الزاوي/الدورانية/الخطي
-    || (head.endsWith('ة') && mod.endsWith('ة')) // ة-agreement
-    || /^[\u0621-\u064a]{2}ي[\u0621-\u064a][ة]?$/.test(m); // فعيل الكبير/الجديد
+  const genderAgree = head.endsWith('ة') === mod.endsWith('ة'); // المهندس الخوارزمية never glues
+  return genderAgree && ((/ي[ة]?$/.test(m) && m.length >= 3) // nisba الزاوي/الدورانية/الخطي
+    || head.endsWith('ة') // ة-agreement
+    || /^[\u0621-\u064a]{2}ي[\u0621-\u064a][ة]?$/.test(m)); // فعيل الكبير/الجديد
 };
 function npChunks(t: string[]): Chunk[] {
   const out: Chunk[] = [];
@@ -59,9 +60,15 @@ function npChunks(t: string[]): Chunk[] {
       }
       out.push({ k: key(parts.join(' ')), pos: i, end: j - 1, prep });
       for (let q = 0; q < parts.length; q++) out.push({ k: key(parts[q]), pos: i + q, end: i + q, prep: q === 0 ? prep : false });
+    } else if (/^[\u0621-\u064a]{3,}$/.test(w) && !PARTICLE.has(w) && !PREP.has(w) && !verbInfo(w, i>0?t[i-1]:'')
+      && i + 1 < t.length && /^[\u0621-\u064a]{3,}$/.test(t[i+1]) && !/^ال/.test(t[i+1])
+      && !PARTICLE.has(t[i+1]) && !PREP.has(t[i+1]) && (/ي[ة]?$/.test(t[i+1]) || !verbInfo(t[i+1], w))
+      && w.endsWith('ة') === t[i+1].endsWith('ة')
+      && (/ي[ة]?$/.test(t[i+1]) || /^[\u0621-\u064a]{2}ي[\u0621-\u064a][ة]?$/.test(t[i+1]) || /[ة]$/.test(t[i+1]))) {
+      out.push({ k: key(`${w} ${t[i + 1]}`), pos: i, end: i + 1, prep }); // indefinite N+Adj إبرة ممغنطة / نظام أمني
     } else if (/^[\u0621-\u064a]{3,}$/.test(w) && !PARTICLE.has(w) && !PREP.has(w)
       && i + 1 < t.length && /^ال[\u0621-\u064a]{2,}$/.test(t[i + 1].replace(/^و(?=ال)/, ''))
-      && !verbInfo(w)) {
+      && !verbInfo(w, i>0?t[i-1]:'')) {
       out.push({ k: key(`${w} ${t[i + 1].replace(/^و(?=ال)/, '')}`), pos: i, end: i + 1, prep });
     }
   }
@@ -81,10 +88,13 @@ const MODAL = new Set(['يكون','تكون','يمكن','يتم','يجب','ين�
  *     stems (استفعل/انفعل/تفاعل/افتعل/تفعل). Bare past Form I
  *     (فعل) requires an unzipper verb candidate, so جزء/علم
  *     nouns never become verb slots. No /^[يتنأ]/ regex alone. */
-export function verbInfo(wRaw: string): VerbInfo | null {
+export function verbInfo(wRaw: string, prev = ''): VerbInfo | null {
   const w = strip(wRaw).replace(/^و(?=[\u0621-\u064a]{3,})/, '');
   if (!w || PARTICLE.has(w) || PREP.has(w) || MODAL.has(w) || /^ال/.test(w) || /ة$/.test(w)) return null;
   const uz = unzipWord(wRaw.replace(/^و/, ''), DEFAULT_LEXICON);
+  // noun-ambiguous triliteral after prep/copula is a noun slot: في علم / هو علم
+  if (/^[\u0621-\u064a]{3}$/.test(w) && (PREP.has(prev.replace(/^و/,'')) || /^(هو|هي|كان|كانت)$/.test(prev.replace(/^و/,'')))
+    && uz.candidates.some((c) => c.pos !== 'V')) return null;
   const vc = uz.candidates.find((c) => c.pos === 'V');
   if (vc) {
     const passive = /يُ|فُعِل|فُعِّل|أُفْعِل|اُسْتُفْعِل|يُفْعَل|يُفَعَّل/.test(vc.pattern) || /^يُ/.test(wRaw);
@@ -94,6 +104,9 @@ export function verbInfo(wRaw: string): VerbInfo | null {
   const forms = new Set(VERB_FORMS_I_TO_X.map((f) => f.form));
   const mk = (form: string, mood: string): VerbInfo | null => forms.has(form as never)
     ? { surface: w, root: arVerbRoot(w), form, mood, gender: /^ت/.test(w) || /ت$/.test(w) && mood === 'past' ? 'F' : 'M', passive: /^يُ/.test(wRaw), source: 'template' } : null;
+  // Form V/VI past before feminine imperfect ت-: تجمع V, تفاعل VI
+  if (/^ت[\u0621-\u064a]ا[\u0621-\u064a]{2}$/.test(w)) return mk('VI', 'past');
+  if (/^ت[\u0621-\u064a]{3}$/.test(w) && !/^تت/.test(w)) return mk('V', 'past');
   // imperfect: person prefix + form stem
   const imp = w.match(/^[يتنأ]([\u0621-\u064a]{3,})$/);
   if (imp) {
@@ -338,27 +351,43 @@ export function partitionClause(sentence: string, topic = '', source = 'partitio
     if (i > 0 && /^(هو|هي)$/.test(t[i - 1])) continue;
     const verb = info.surface;
     const pol = negBefore(i) ? 'NEGATIVE' as const : 'POSITIVE' as const;
-    const govPrepTok = i + 1 < t.length && PREP.has(t[i + 1].replace(/^و/, '')) ? i + 1 : -1;
-    const governedChunk = govPrepTok >= 0 ? chunks.find((c) => c.pos === govPrepTok + 1 || (c.pos > govPrepTok && c.prep)) : undefined;
+    // governed PP may follow the subject span: V Subj Prep Obj
+    // (يتفاعل الجسم مع الماء), not only V Prep Obj.
+    let govPrepTok = -1; let governedChunk: Chunk | undefined;
+    for (let q = i + 1; q < Math.min(i + 5, t.length); q++) {
+      if (!PREP.has(t[q].replace(/^و/, ''))) continue;
+      const between = chunks.filter((c) => c.pos > i && c.end < q && !c.prep);
+      if (q > i + 1 && !between.length) continue; // intervening tokens must be subject span
+      const gc = chunks.find((c) => c.pos === q + 1 || (c.pos > q && c.prep));
+      if (gc) { govPrepTok = q; governedChunk = gc; break; }
+    }
     const before = chunks.filter((c) => c.end < i && !c.prep);
     const after = chunks.filter((c) => c.pos > i && !c.prep);
     type Role = { k: string; span: [number, number] | null };
+    const prevTok = i > 0 ? t[i - 1].replace(/^و/, '') : '';
+    const relAntecedent = /^(الذي|التي|الذين|اللذان|اللتان)$/.test(prevTok)
+      ? chunks.filter((c) => c.end < i - 1).pop() : undefined;
+    const enclitic = arEncliticObject(verb) || (/(ها|ه)$/.test(verb) && verbInfo(verb.replace(/(ها|ه)$/, '')) !== null); // past قرأه too
     const subjCands: Role[] = [
+      ...(relAntecedent ? [{ k: relAntecedent.k, span: [relAntecedent.pos, relAntecedent.end] as [number, number] }] : []),
       ...(before.length ? [{ k: before[before.length - 1].k, span: [before[before.length - 1].pos, before[before.length - 1].end] as [number, number] }] : []),
       ...(after.length ? [{ k: after[0].k, span: [after[0].pos, after[0].end] as [number, number] }] : []),
       ...(topic ? [{ k: topic, span: null }] : []),
     ];
     const objCands: (Role & { governed: boolean })[] = [
+      // enclitic object binds antecedent/topic: الكتاب الذي قرأه الطالب
+      ...(enclitic && (relAntecedent || topic) ? [{ k: relAntecedent?.k || topic, span: relAntecedent ? [relAntecedent.pos, relAntecedent.end] as [number, number] : null, governed: false }] : []),
       ...after.map((c) => ({ k: c.k, span: [c.pos, c.end] as [number, number], governed: false })),
       ...(governedChunk ? [{ k: governedChunk.k, span: [governedChunk.pos, governedChunk.end] as [number, number], governed: true }] : []),
       { k: '', span: null, governed: false },
     ];
     for (const subj of subjCands) for (const obj of objCands) {
+      if (enclitic && relAntecedent && subj.k === relAntecedent.k) continue; // antecedent is enclitic object, not subject
       if (obj.k && obj.k === subj.k) continue;
       if (subj.span && obj.span && subj.span[0] <= obj.span[1] && obj.span[0] <= subj.span[1]) continue; // disjoint spans
       const args = obj.k ? [subj.k, obj.k] : [subj.k];
       const atom = mkAtom(verb, args, sentence, source, tier, pol, verb);
-      atom.root = info.root; atom.wazn = arRelationOf(verb) ? 'IS_A' : `FORM_${info.form}_ACTION`;
+      atom.root = info.root; atom.wazn = arRelationOf(verb) ? 'IS_A' : info.form === 'IV' ? 'FORM_IV_CAUSATIVE' : info.form === 'VII' ? 'FORM_VII_RESULTANT' : info.form === 'VI' ? 'FORM_VI_MUTUAL' : 'FORM_I_ACTION';
       if (hardReject(atom, args)) continue;
       // adjunct PP spans: prep + chunk, disjoint from chosen roles
       const adjuncts: [number, number][] = [];
@@ -384,6 +413,8 @@ export function partitionClause(sentence: string, topic = '', source = 'partitio
       if (sPos >= 0 && oPos >= 0 && ((i < sPos && sPos < oPos) || (sPos < i && i < oPos))) score += 2; // VSO / SVO order
       else if (sPos >= 0 && Math.abs(sPos - i) <= 2) score += 1;
       if (topic && subj.k === topic) score += 2; // topic continuity
+      if (relAntecedent && subj.k === relAntecedent.k) score += 3; // relative binding
+      if (enclitic && obj.k && obj.k !== subj.k) score += 2; // enclitic object saturated
       if (/^ال/.test(subj.k)) score += 1;
       score += info.source === 'unzipper' ? 2 : 1;
       score -= 2 * unexplained.length; // minimum unexplained content tokens
@@ -393,6 +424,84 @@ export function partitionClause(sentence: string, topic = '', source = 'partitio
           spans: { verb: [i, i], subject: subj.span, object: obj.governed ? null : obj.span, governedPP: obj.governed ? (govPrepTok >= 0 ? [govPrepTok, obj.span![1]] : obj.span) : null, adjuncts },
         };
       }
+    }
+  }
+  // Nominal / copula partitions (builder: these always fell
+  // back to skeleton, re-injecting its garbage). Same disjoint
+  // spans: operator / subject / predicate-NP, unexplained
+  // content penalized identically. هو/هي, كان/يكون, إنّ/أنّ,
+  // ليس, يُعد/يُعتبر, جزء من, مثل, في-place, bare nominal.
+  type NP = { k: string; span: [number, number] };
+  const npAfter = (i: number): NP | undefined => {
+    const c = chunks.find((x) => x.pos > i && !x.prep);
+    if (c) return { k: c.k, span: [c.pos, c.end] };
+    for (let q = i + 1; q < t.length; q++) {
+      const w = t[q].replace(/^و/, '');
+      if (PREP.has(w) || PARTICLE.has(w)) continue;
+      if (/^[\u0621-\u064a]{2,}$/.test(w)) return { k: key(w), span: [q, q] };
+    }
+    return undefined;
+  };
+  const npBefore = (i: number): NP | undefined => {
+    const c = chunks.filter((x) => x.end < i && !x.prep).pop();
+    if (c) return { k: c.k, span: [c.pos, c.end] };
+    for (let q = i - 1; q >= 0; q--) {
+      const w = t[q].replace(/^و/, '');
+      if (PREP.has(w) || PARTICLE.has(w)) continue;
+      if (/^[\u0621-\u064a]{2,}$/.test(w) && !verbInfo(w)) return { k: key(w), span: [q, q] };
+    }
+    return undefined;
+  };
+  const nominal = (opPos: number, subj: NP | undefined, pred: NP | undefined, predicate: string, pol: 'POSITIVE' | 'NEGATIVE', bonus = 0) => {
+    if (!subj || !pred || subj.k === pred.k) return;
+    if (subj.span[0] <= pred.span[1] && pred.span[0] <= subj.span[1]) return; // disjoint
+    if (PARTICLE.has(pred.k) || PREP.has(pred.k)) return;
+    const covered = new Set<number>([opPos]);
+    for (let q = subj.span[0]; q <= subj.span[1]; q++) covered.add(q);
+    for (let q = pred.span[0]; q <= pred.span[1]; q++) covered.add(q);
+    const adjuncts: [number, number][] = [];
+    for (const c of chunks) {
+      if (!c.prep) continue;
+      const prepPos = c.pos - 1;
+      if (prepPos >= 0 && !covered.has(c.pos) && !covered.has(prepPos)) { adjuncts.push([prepPos, c.end]); covered.add(prepPos); for (let q = c.pos; q <= c.end; q++) covered.add(q); }
+    }
+    const unexplained = t.filter((w, q) => CONTENT(w) && !covered.has(q));
+    let score = 6 + bonus - 2 * unexplained.length;
+    if (/^ال/.test(subj.k)) score += 1;
+    if (topic && subj.k === topic) score += 2;
+    if (score < 4) return;
+    const atom = mkAtom(predicate, [subj.k, pred.k], sentence, source, tier, pol);
+    if (hardReject(atom, atom.args)) return;
+    if (!best || score > best.score) {
+      best = { atom, score, unexplained, verbForm: 'nominal', morphology: 'template',
+        spans: { verb: [opPos, opPos], subject: subj.span, object: pred.span, governedPP: null, adjuncts } };
+    }
+  };
+  const COPULA_FIRST = /^(كان|كانت|يكون|تكون|أصبح|أصبحت|صار|صارت|إن|أن|لكن|ليس|ليست|يعد|تعد|يعتبر|تعتبر|يُعد|تُعد)$/;
+  for (let i = 0; i < t.length; i++) {
+    const w = t[i].replace(/^و/, '');
+    if (/^(هو|هي)$/.test(w)) nominal(i, npBefore(i), npAfter(i), 'is_a', negBefore(i) ? 'NEGATIVE' : 'POSITIVE', 1);
+    else if (/^(إنه|أنها|إنه|أنها|انه|انها)$/.test(w) && topic) nominal(i, { k: topic, span: [i, i] }, npAfter(i), 'is_a', 'POSITIVE');
+    else if (w === 'مثل') nominal(i, npBefore(i), npAfter(i), 'simile', 'POSITIVE');
+    else if (w === 'جزء' && t[i + 1]?.replace(/^و/, '') === 'من') {
+      const o = chunks.find((c) => c.pos > i + 1) || npAfter(i + 1);
+      nominal(i, npBefore(i), o ? { k: o.k, span: 'span' in o ? o.span : [o.pos, o.end] } : undefined, 'part_of', negBefore(i) ? 'NEGATIVE' : 'POSITIVE', 1);
+    } else if (COPULA_FIRST.test(w)) {
+      const before = npBefore(i);
+      const pol = /^(ليس|ليست)$/.test(w) || negBefore(i) ? 'NEGATIVE' as const : 'POSITIVE' as const;
+      if (before && before.span[1] === i - 1) nominal(i, before, npAfter(i), 'is_a', pol, 1); // NP كان/يعد NP
+      else { const subj = npAfter(i); if (subj) nominal(i, subj, npAfter(subj.span[1]), 'is_a', pol, 1); } // كان/إنّ/يعد NP NP
+    } else if (w === 'في' && i > 0 && !verbInfo(t[i - 1])) {
+      const o = chunks.find((c) => c.pos > i);
+      if (o) nominal(i, npBefore(i), { k: o.k, span: [o.pos, o.end] }, 'في', 'POSITIVE');
+    }
+  }
+  // Bare nominal: definite subject NP + predicate NP, no verb.
+  if (!t.some((w) => verbInfo(w)) && chunks.length) {
+    const subjC = chunks.find((c) => c.pos === 0 && !c.prep);
+    if (subjC && /^ال/.test(subjC.k)) {
+      const pred = npAfter(subjC.end);
+      if (pred && pred.span[0] === subjC.end + 1) nominal(subjC.end, { k: subjC.k, span: [subjC.pos, subjC.end] }, pred, 'is_a', 'POSITIVE');
     }
   }
   return best && best.score >= 4 ? best : null;
@@ -420,9 +529,14 @@ export function parseDocumentClaimsPartition(text: string, source: string, tier:
       const part = partitionClause(seg, topic, source, tier);
       if (part) {
         out.push(part.atom);
-        if (!topic) topic = part.atom.args[0];
+        topic = part.atom.args[0] || topic; // running topic for next segment/fallback
+      } else if (toks(seg).some((w) => verbInfo(w) || /^(هو|هي|كان|كانت|يكون|تكون|إن|أن|لكن|ليس|ليست|يعد|تعد|يعتبر|تعتبر|ليت|لعل|كأن)$/.test(w.replace(/^و/, '')))) {
+        // Partitioner saw a verb/copula and rejected the clause:
+        // NEVER fall back — skeleton fallback re-injects exactly
+        // the garbage the partition just rejected. Mint nothing.
+        continue;
       } else {
-        const fb = parseDocumentClaims(seg, source, tier);
+        const fb = parseDocumentClaims(seg, source, tier, topic);
         out.push(...fb);
         if (!topic && fb.length) topic = fb[0].args[0];
       }

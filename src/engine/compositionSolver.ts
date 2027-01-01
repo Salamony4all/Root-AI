@@ -22,7 +22,7 @@ import { dimVector } from './multiDim';
  * its equation alone; a rival set must beat all-original by margin, else
  * skeleton stands. Growth verified:false, tier inherited.
  */
-const PREP = new Set(['في','على','من','إلى','الى','عن','عند','لدى','بين','حول','نحو','ضد','دون','خلال','أمام','خلف','فوق','تحت','ل','ب']);
+const PREP = new Set(['في','على','من','إلى','الى','عن','عند','لدى','بين','حول','نحو','ضد','دون','خلال','أمام','خلف','فوق','تحت','ل','ب','مع']);
 const PARTICLE = new Set(['أن','إن','ان','أنها','أنه','ما','لا','لم','لن','هو','هي','هذا','هذه','ذلك','التي','الذي','كان','يكون','أي','كل','بعد','قبل','عندما','حيث','بينما','لذا','لذلك','كما','قد','لقد','سوف','يمكن','يتم','تم','أيضا','مثلا','جدا','ذات','نتيجة','بسبب','عندها','فيها','فيه','منها','منه','بها','به','عليها','عليه','إليها','إليه']);
 const REL_OK = new Set(['is_a','contains','part_of','في','على','من','إلى','عن','equals','simile','appears','implies','except','hal','manner','purpose','when','before','after','during','accompany','specify','kinaya','istiara','husn_talil','count','comparative','property']);
 const strip = (s: string) => s.replace(/[\u064b-\u0652\u0640]/g, '');
@@ -77,14 +77,24 @@ export function hardReject(a: SoilAtom, args: string[]): boolean {
   const pPos = t.findIndex((w) => strip(w).replace(/^و/, '') === pred);
   const chunks = npChunks(a.provenance.claim);
   const objChunk = obj ? chunks.find((c) => c.k === obj) : undefined;
-  const govPrep = pPos >= 0 ? (t[pPos + 1] ?? '').replace(/^و/, '') : '';
+  // governed prep may follow subject span: V Subj Prep Obj
+  let govPrep = '';
+  if (pPos >= 0) {
+    for (let q = pPos + 1; q < t.length; q++) {
+      const w = t[q].replace(/^و/, '');
+      if (PREP.has(w)) { govPrep = w; break; }
+      if (objChunk && q >= objChunk.pos) break;
+      if (q > pPos + 3) break; // subject span is bounded
+    }
+  }
   const governed = PREP.has(govPrep);
   const form = arFormOf(pred);
   if (obj && ['V', 'VII', 'VI', 'IX'].includes(form)) {
     if (!objChunk?.prep) return true; // direct object on intransitive form
-    if (!governed || !['مع', 'على', 'بين', 'ل', 'إلى', 'الى'].includes(govPrep)) return true;
+    if (!governed || !['مع', 'على', 'بين', 'ل', 'إلى', 'الى', 'من', 'عن', 'في'].includes(govPrep)) return true;
   }
-  if (obj && objChunk?.prep && !governed) return true; // adjunct PP as object
+  const governedImmediate = pPos >= 0 && PREP.has((t[pPos + 1] ?? '').replace(/^و/, ''));
+  if (obj && objChunk?.prep && !governedImmediate && !['V','VII','VI','IX'].includes(form)) return true; // adjunct PP as object (V Subj Prep Obj licenses only intransitive governed)
   if (subj && /^[يت]/.test(pred) && !arEncliticObject(pred)) {
     const vc = unzipWord(pred, DEFAULT_LEXICON).candidates.find((c) => c.pos === 'V');
     const verbFem = vc ? vc.gender === 'F' : /^ت/.test(pred);

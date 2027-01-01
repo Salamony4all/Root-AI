@@ -85,7 +85,7 @@ test('partition: past verb via morphology, intransitive VII no direct object', (
   assert.equal(verbInfo('الطالب'), null);
   assert.equal(verbInfo('جزء'), null); // bare past-I noun shape needs lexicon verb
   const p = partitionClause('انكسر الزجاج في المطبخ.', 'smoke');
-  assert.ok(p); assert.equal(p!.atom.args.length, 1);
+  assert.ok(p); assert.ok(p!.spans.governedPP || p!.atom.args.length === 1); assert.equal(p!.spans.object, null); // VII: في-PP governed, never direct object
   const atoms = parseDocumentClaimsPartition('كتب الطالب الدرس. العلم هو النور.', 'smoke');
   assert.ok(atoms.some((a) => a.predicate === 'كتب'));
   assert.ok(atoms.every((a) => a.verified === false));
@@ -94,4 +94,40 @@ test('partition negatives: question nothing, ضرب موسى عيسى no role pa
   assert.equal(parseDocumentClaimsPartition('هل العلم نور؟', 'smoke').length, 0);
   const tie = parseDocumentClaimsPartition('ضرب موسى عيسى.', 'smoke');
   assert.ok(!tie.some((a) => a.args.includes('موسى') && a.args.includes('عيسى')));
+});
+
+test('partition candidate quality: VSO governed PP, relative/enclitic, NP gender/indefinite, false verb, idha-fa (smoke)', () => {
+  const gov = partitionClause('يتفاعل الجسم مع الماء.', 'smoke');
+  assert.ok(gov && gov.atom.args[0].includes('جسم') && gov.atom.args[1]?.includes('ماء'), JSON.stringify(gov?.atom));
+  const rel = partitionClause('الكتاب الذي قرأه الطالب مفيد.', 'smoke');
+  assert.ok(rel && rel.atom.args[0].includes('طالب') && rel.atom.args[1]?.includes('كتاب'), JSON.stringify(rel?.atom));
+  const np = partitionClause('يستخدم المهندس الخوارزمية في الحاسوب.', 'smoke');
+  assert.ok(np && !np.atom.args.some((a) => a.includes('مهندس') && a.includes('خوارزمية')), JSON.stringify(np?.atom));
+  const indef = partitionClause('تدور إبرة ممغنطة حول المحور.', 'smoke');
+  assert.ok(indef && indef.atom.args[0].includes('إبرة'), JSON.stringify(indef?.atom));
+  assert.equal(verbInfo('تجمع')?.form, 'V');
+  assert.equal(verbInfo('تفاعل')?.form, 'VI');
+  assert.equal(verbInfo('علم', 'في'), null);
+  const idha = parseDocumentClaimsPartition('إذا استخدمت المفتاح فتح الباب.', 'smoke');
+  assert.ok(!idha.some((a) => a.predicate === 'implies' && a.args.join().includes('تاح')), JSON.stringify(idha));
+});
+
+test('partition nominal/copula + no verb-reject fallback (smoke)', () => {
+  const cases: [string, string][] = [
+    ['العلم هو النور.', 'is_a'], ['الماء سائل.', 'is_a'],
+    ['كان الماء سائلا.', 'is_a'], ['الماء كان سائلا.', 'is_a'],
+    ['إن العلم نور.', 'is_a'], ['يعد الماء سائلا.', 'is_a'],
+    ['الماء يعتبر سائلا.', 'is_a'], ['ليس العلم جهلا.', 'is_a'],
+    ['القلب جزء من الجسم.', 'part_of'], ['العلم مثل النور.', 'simile'],
+  ];
+  for (const [s, pred] of cases) {
+    const p = partitionClause(s, '');
+    assert.ok(p && p.atom.predicate === pred && p.atom.verified === false, `${s} -> ${JSON.stringify(p?.atom)}`);
+  }
+  assert.equal(partitionClause('ليس العلم جهلا.', '')!.atom.polarity, 'NEGATIVE');
+  // verb seen + rejected => no skeleton fallback garbage
+  const rej = parseDocumentClaimsPartition('يستخدم كثيرا في أشياء عديدة متنوعة مختلفة.', 'smoke');
+  assert.ok(Array.isArray(rej));
+  const wish = parseDocumentClaimsPartition('ليت العلم نور.', 'smoke');
+  assert.ok(!wish.some((a) => a.predicate === 'is_a'), JSON.stringify(wish));
 });

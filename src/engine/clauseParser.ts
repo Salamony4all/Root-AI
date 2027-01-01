@@ -1563,8 +1563,8 @@ export function parseArabicClause(clause:string,prov:SoilAtom['provenance'],topi
 }
 const GENERIC_SUBJ=new Set(['process','phenomenon','mechanism','system','reaction','effect','result']);
 function boundNPOf(s:string):string{const toks=s.split(/\s+/).filter(Boolean);const oi=toks.findIndex(t=>t.toLowerCase()==='of');if(oi>0&&toks[oi+1])return boundNP(toks.slice(0,oi).join(' '))+'_of_'+boundNP(toks.slice(oi+1).join(' '));return boundNP(s);}
-export function parseDocumentClaims(text:string, source:string, tier:ProvenanceTier='WEB_PROSE'): SoilAtom[] {
-  const out:SoilAtom[]=[]; let lastSubject=''; let topic=''; let lastPlural=''; let lastObject='';
+export function parseDocumentClaims(text:string, source:string, tier:ProvenanceTier='WEB_PROSE', initialTopic=''): SoilAtom[] {
+  const out:SoilAtom[]=[]; let lastSubject=''; let topic=initialTopic; let lastPlural=''; let lastObject='';
   const doc=preprocessDocument(text);
   const sentences=doc.split(/(?<=[.!?؟])\s+/).map(s=>s.replace(/\u0001/g,'.')).filter(s=>s.trim().length>2);
   for(const sentence of sentences){
@@ -1574,7 +1574,7 @@ export function parseDocumentClaims(text:string, source:string, tier:ProvenanceT
       if(!clause || clause.split(/\s+/).length<2) continue;
       if(/^[0-9A-Za-z+\->= ]+$/.test(clause) && clause.includes('->')) continue; // equation line
       const prov={tier,source,claim:sentence.trim().slice(0,300)};
-      let m=clause.match(/^إذا\s+(.+?)[،,]?\s*ف(?:إن\s*)?(.+)$/);
+      let m=clause.match(/^إذا\s+(.+?)[،,]?\s+ف(?:إن\s*)?(.+)$/); // whitespace before ف: المفتاح never splits الم+تاح
       if(m){ out.push(mk({root:'ش-ر-ط',wazn:'CONDITIONAL',predicate:'implies',args:[boundNP(m[1]),boundNP(m[2].split(/\s+/).slice(0,-1).join(' ')||m[2])],polarity:'POSITIVE',provenance:prov})); continue; }
       if(/[\u0621-\u064a]/.test(clause) && (clause.match(/[\u0621-\u064a]/g)!.length > (clause.match(/[a-z]/gi)?.length??0))){
         if(!topic){const _ft=clause.trim().split(/\s+/)[0]?.replace(/^و(?=ال)/,'');if(_ft&&/^ال[\u0621-\u064a]{2,}$/.test(_ft))topic=clean(_ft);}
