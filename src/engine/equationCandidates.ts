@@ -193,14 +193,23 @@ export function solveEquationGeneration(text: string, source: string, tier: Prov
   const groups: Cand[][] = skeleton.map((a) => [{ atom: a, score: equationScore(a, a.args) + 2, original: true }, { atom: null, score: 0, original: false }]);
   const groupOf = (a: SoilAtom) => skeleton.findIndex((s) => s.provenance.claim === a.provenance.claim && (s.predicate === a.predicate || s.root === a.root));
   const novelGroups = new Map<string, Cand[]>();
+  const OPPORTUNITY = 4; // score of minting nothing for a novel slot
   for (const g of novel) {
     const sc = equationScore(g, g.args) - 2; // generation penalty vs skeleton prior
     if (sc < 4) continue; // weak equation: never adopted
     const gi = groupOf(g);
-    if (gi >= 0) groups[gi].push({ atom: g, score: sc, original: false });
-    else {
+    if (gi >= 0) {
+      // No cross-subsidy: a replacement must individually beat
+      // the skeleton atom it replaces (incl. skeleton prior).
+      // A good drop elsewhere cannot pay for a worse reading.
+      if (sc <= groups[gi][0].score) continue;
+      groups[gi].push({ atom: g, score: sc, original: false });
+    } else {
+      // Novel equation must beat its opportunity cost by margin
+      // on its own equation score, before coherence bonuses.
+      if (sc <= OPPORTUNITY + 1) continue;
       const k = `${g.provenance.claim}|${g.predicate}`; // rivals for one slot: choose at most one
-      if (!novelGroups.has(k)) novelGroups.set(k, [{ atom: null, score: 4, original: true }]); // opportunity cost of a novel equation
+      if (!novelGroups.has(k)) novelGroups.set(k, [{ atom: null, score: OPPORTUNITY, original: true }]);
       novelGroups.get(k)!.push({ atom: g, score: sc, original: false });
     }
   }
@@ -217,7 +226,11 @@ export function solveEquationGeneration(text: string, source: string, tier: Prov
     next.sort((x, y) => y.score - x.score);
     beam = next.slice(0, 64);
   }
+  // Baseline = all-original picks, INCLUDING novel-group null
+  // opportunity scores the beam also collects. Omitting them
+  // inflated margin by 4 per novel group (accounting bug).
   const origScore = skeleton.reduce((s, a) => s + equationScore(a, a.args) + 2, 0)
+    + novelGroups.size * OPPORTUNITY
     + skeleton.reduce((s, a, i) => s + skeleton.slice(0, i).reduce((s2, b) => s2 + coherence(b, a) * (b.provenance.claim === a.provenance.claim ? 1 : 0.5), 0), 0);
   const best = beam[0];
   const margin = best.score - origScore;

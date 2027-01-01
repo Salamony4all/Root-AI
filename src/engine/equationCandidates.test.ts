@@ -56,3 +56,17 @@ test('NP boundary: definite run modifier one NP, subject+object not glued', () =
   const d = generateEquationCandidates('جسم صغير يتحرك بسرعة كبيرة.', 'smoke');
   assert.ok(d.some((a) => a.predicate === 'يتحرك' && a.args[0] === 'جسم_صغير'));
 });
+test('solver economics: clean skeleton not subsidized into novel garbage', () => {
+  const r = solveEquationGeneration('يكتب الطالب الدرس. يقرأ المعلم الكتاب.', 'smoke');
+  // every adopted atom is either skeleton-shaped or beats its slot;
+  // no duplicate predicate+subject equations, verified stays false
+  const keys = r.atoms.map((a) => `${a.predicate}|${a.args.join(',')}`);
+  assert.equal(new Set(keys).size, keys.length);
+  assert.ok(r.atoms.every((a) => a.verified === false));
+  assert.ok(!r.adopted || r.margin >= 2);
+});
+test('solver economics: margin accounting includes novel opportunity cost', () => {
+  const r = solveEquationGeneration('العلم هو النور.', 'smoke');
+  assert.ok(!r.adopted || r.margin >= 2);
+  assert.ok(r.atoms.some((a) => a.predicate === 'istiara')); // skeleton figurative typing not bought out by novel is_a
+});

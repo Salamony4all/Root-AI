@@ -148,7 +148,7 @@ export function solveComposition(atoms: readonly SoilAtom[]): SolverResult {
     + atoms.reduce((sum, a, i) => sum + atoms.slice(0, i).reduce((s2, b) => s2 + coherence(b, a) * (b.provenance.claim === a.provenance.claim ? 1 : 0.5), 0), 0);
   const best = beam[0];
   const margin = best.score - origScore;
-  if (margin < 1) return { atoms: [...atoms], changed: 0, dropped: 0, margin };
+  if (margin < 2) return { atoms: [...atoms], changed: 0, dropped: 0, margin }; // documented gate; was <1 in code
   const out: SoilAtom[] = []; let changed = 0, dropped = 0;
   best.picks.forEach((p, i) => {
     if (!p) { dropped++; return; }
