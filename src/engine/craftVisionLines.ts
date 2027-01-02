@@ -157,6 +157,7 @@ function segmentFromFit(fit: TlsFit, pts: Pt[], mag: Float64Array, w: number, me
   const support = length > 0 ? Math.min(1, pts.length / (length + 1)) : 0;
   let angleDeg = Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI;
   if (angleDeg < 0) angleDeg += 180;
+  if (angleDeg >= 179.995) angleDeg -= 180; // canonical [0,180): 180.00 == 0
   const score = length * support * (meanGradient / (meanGradient + 40)) / (1 + fit.rms);
   return {
     x1: round(x1, 2), y1: round(y1, 2), x2: round(x2, 2), y2: round(y2, 2),
@@ -370,9 +371,16 @@ export function detectLines(img: VisionImage, opts: DetectLinesOptions = {}): De
   }
 
   // --- Merge duplicates across methods ------------------------------------
-  const rhoOf = (s: LineSegment) => {
-    const theta = (s.angleDeg + 90) * Math.PI / 180;
-    return ((s.x1 + s.x2) / 2) * Math.cos(theta) + ((s.y1 + s.y2) / 2) * Math.sin(theta);
+  // Perpendicular distance from seg's midpoint to kept's infinite line.
+  // (rho comparison breaks at the 180°/0° angle wrap: 179.9° vs 0.03°
+  // are the same line but their rhos have opposite signs, so identical
+  // EDLine/Hough segments never merged on real photos.)
+  const perpDist = (kept: LineSegment, seg: LineSegment) => {
+    const theta = kept.angleDeg * Math.PI / 180;
+    const nx = -Math.sin(theta), ny = Math.cos(theta);
+    const mx = (seg.x1 + seg.x2) / 2 - (kept.x1 + kept.x2) / 2;
+    const my = (seg.y1 + seg.y2) / 2 - (kept.y1 + kept.y2) / 2;
+    return Math.abs(mx * nx + my * ny);
   };
   const projRange = (s: LineSegment, dx: number, dy: number): [number, number] => {
     const a = s.x1 * dx + s.y1 * dy, b = s.x2 * dx + s.y2 * dy;
@@ -385,7 +393,7 @@ export function detectLines(img: VisionImage, opts: DetectLinesOptions = {}): De
     for (const kept of merged) {
       let dAng = Math.abs(kept.angleDeg - seg.angleDeg);
       dAng = Math.min(dAng, 180 - dAng);
-      if (dAng > 2.5 || Math.abs(rhoOf(kept) - rhoOf(seg)) > 2.5) continue;
+      if (dAng > 2.5 || perpDist(kept, seg) > 3) continue;
       const theta = kept.angleDeg * Math.PI / 180;
       const [a0, a1] = projRange(kept, Math.cos(theta), Math.sin(theta));
       const [b0, b1] = projRange(seg, Math.cos(theta), Math.sin(theta));

@@ -422,10 +422,16 @@ export function extractPrimitives(img: VisionImage, minArea = 8): VisionPrimitiv
       }
     }
     if (pts.length < minArea) continue;
-    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+    // Single-pass bbox/centroid: spread Math.min(...xs) over a huge
+    // photo component (100k+ pts) overflowed the call stack in audit.
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, sx = 0, sy = 0;
+    for (const [x, y] of pts) {
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      sx += x; sy += y;
+    }
     const bw = maxX - minX + 1, bh = maxY - minY + 1, area = pts.length;
-    const cx = xs.reduce((s, v) => s + v, 0) / area, cy = ys.reduce((s, v) => s + v, 0) / area;
+    const cx = sx / area, cy = sy / area;
     // central moments + Hu invariants
     let mu20 = 0, mu02 = 0, mu11 = 0, mu30 = 0, mu03 = 0, mu21 = 0, mu12 = 0;
     let mr = 0, mg = 0, mb = 0;

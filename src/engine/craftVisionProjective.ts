@@ -17,6 +17,7 @@
  */
 import type { VisionImage } from './craftVision';
 import { detectLines, quadFromLines } from './craftVisionLines';
+import { parseRasterImageToSvg } from './svgVisualParser';
 import { parseRational, rationalToString, mulRational, divRational, type Rational } from './exactAlgebraSolver';
 
 export class CraftVisionProjectiveHalt extends Error {
@@ -261,7 +262,7 @@ function hullCorners(hull: Pt[]): Pt[] {
  * Candidates outside 2%..98.5% frame area are rejected outright; if no
  * candidate clears the minimum score the detector HALTs as before.
  */
-export function detectBorderQuad(img: VisionImage): { quad: Pt[]; method: string; coverage: number } {
+export function detectBorderQuad(img: VisionImage): { quad: Pt[]; method: string; coverage: number; confidence: number } {
   const { width: w, height: h } = img; const n = w * h;
   const hist = new Array(256).fill(0);
   const lum = new Float64Array(n);
@@ -367,19 +368,58 @@ export function detectBorderQuad(img: VisionImage): { quad: Pt[]; method: string
     addCandidate(quadFromLines(lineResult.lines, w, h), 'edline-hough line quad');
   } catch { /* line detection is one candidate among several */ }
 
+  // (f) In-app image trace (svg.parse engine): color-quantized region
+  // contours -> polygon hull corners. Reuses the existing tracer rather
+  // than a second contour engine; coarse (132px grid) so it is one
+  // scored candidate among several, subject to the same confidence gate.
+  try {
+    const rgba = new Uint8Array(img.rgba);
+    const { scene } = parseRasterImageToSvg(rgba, w, h, { maxColors: 9, maxNodes: 48 });
+    for (const node of scene.nodes) {
+      if (node.role === 'background') continue;
+      const areaFrac = node.bbox.width * node.bbox.height / (w * h);
+      if (areaFrac < 0.04 || areaFrac > 0.92) continue;
+      let pts: Pt[] = [];
+      if (node.d) {
+        const nums = node.d.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+        for (let i = 0; i + 1 < nums.length; i += 2) pts.push([nums[i], nums[i + 1]]);
+      }
+      if (pts.length < 4) {
+        const b = node.bbox;
+        pts = [[b.x, b.y], [b.x + b.width, b.y], [b.x + b.width, b.y + b.height], [b.x, b.y + b.height]];
+      }
+      try { addCandidate(hullCorners(convexHull(pts)), 'image-trace contour hull'); } catch { /* degenerate trace node */ }
+    }
+  } catch { /* trace is one candidate source among several */ }
+
   // Score every candidate on perimeter evidence; keep the best.
   let winner: Candidate | null = null;
-  let winnerScore = 0;
+  let winnerMetrics: QuadMetrics | null = null;
   for (const cand of candidates) {
-    const score = scoreQuadCandidate(cand.quad, img, gradRef);
-    if (score !== null && score > winnerScore) { winner = cand; winnerScore = score; }
+    const metrics = scoreQuadCandidate(cand.quad, img, gradRef);
+    if (metrics !== null && (winnerMetrics === null || metrics.score > winnerMetrics.score)) {
+      winner = cand; winnerMetrics = metrics;
+    }
   }
-  if (!winner || winnerScore < 0.08)
-    return halt('auto quad detection: no border found (pass quad= explicitly)');
+  // Confidence gate (real-photo curriculum: bank facade / desk / screenshot
+  // have no document, yet hull candidates scored 0.31-0.70). A document
+  // border must be *visible inside the frame*: corners glued to the frame
+  // edge mean the hull is tracing the photo boundary / scene extent, not a
+  // document. Perimeter support must also be continuous, not intermittent
+  // texture crossings. Refusing (HALT) beats rectifying a building;
+  // explicit quad= remains available for frame-filling documents.
+  if (!winner || !winnerMetrics || winnerMetrics.score < 0.12
+    || winnerMetrics.supportFrac < 0.45 || winnerMetrics.frameTouchCorners >= 3
+    || winnerMetrics.framePerimeterFrac > 0.35)
+    return halt('auto quad detection: no confident document border '
+      + `(best score ${winnerMetrics ? round(winnerMetrics.score, 3) : 0}, `
+      + `support ${winnerMetrics ? round(winnerMetrics.supportFrac, 3) : 0}, `
+      + `frame-touch corners ${winnerMetrics?.frameTouchCorners ?? 0}) — pass quad= explicitly`);
   return {
     quad: winner.quad,
-    method: `${winner.method} (score ${round(winnerScore, 3)}, ${candidates.length} candidates)`,
+    method: `${winner.method} (score ${round(winnerMetrics.score, 3)}, ${candidates.length} candidates)`,
     coverage: round(coverage),
+    confidence: round(winnerMetrics.score * winnerMetrics.supportFrac),
   };
 }
 
@@ -391,9 +431,13 @@ function quadAreaAbs(quad: Pt[]): number {
 }
 
 /** Perimeter-evidence score in ~[0,1]; null when area is implausible. */
+interface QuadMetrics {
+  score: number; supportFrac: number;
+  frameTouchCorners: number; framePerimeterFrac: number;
+}
 function scoreQuadCandidate(
   quad: Pt[], img: VisionImage, gradRef: number,
-): number | null {
+): QuadMetrics | null {
   const { width: w, height: h, rgba } = img;
   const areaFrac = quadAreaAbs(quad) / (w * h);
   if (!(areaFrac > 0.02 && areaFrac < 0.985)) return null;
@@ -423,6 +467,7 @@ function scoreQuadCandidate(
     return best;
   };
   const support: number[] = [];
+  let frameSamples = 0, perimeterSamples = 0;
   const signedVec = [0, 0, 0]; let absSum = 0, contrastCount = 0;
   for (let e = 0; e < 4; e++) {
     const a = quad[e], b = quad[(e + 1) % 4];
@@ -447,6 +492,9 @@ function scoreQuadCandidate(
         if (g !== null && (gBest === null || g > gBest)) gBest = g;
       }
       if (gBest !== null) support.push(gBest);
+      perimeterSamples++;
+      const fm = Math.max(3, 0.02 * Math.min(w, h));
+      if (px <= fm || py <= fm || px >= w - 1 - fm || py >= h - 1 - fm) frameSamples++;
       // Inside/outside color contrast 3px either side of the border line
       // (RGB vector, so isoluminant borders still register).
       const inside = pxAt(px - nx * 3, py - ny * 3);
@@ -487,7 +535,19 @@ function scoreQuadCandidate(
     : areaFrac > 0.88
       ? Math.max(0, (0.985 - areaFrac) / 0.105)
       : 1;
-  return (0.55 * edgeNorm + 0.45 * contrastNorm) * areaScore * (0.7 + 0.3 * Math.sqrt(areaFrac));
+  const score = (0.55 * edgeNorm + 0.45 * contrastNorm) * areaScore * (0.7 + 0.3 * Math.sqrt(areaFrac));
+  // Continuous-support fraction: share of perimeter samples whose normal
+  // gradient clears a modest absolute+relative bar.
+  const supportBar = Math.max(10, 0.3 * gradRef);
+  const supportFrac = support.filter((g) => g > supportBar).length / Math.max(1, support.length);
+  const frameMargin = Math.max(4, 0.02 * Math.min(w, h));
+  const frameTouchCorners = quad.filter(([x, y]) =>
+    x <= frameMargin || y <= frameMargin
+    || x >= w - 1 - frameMargin || y >= h - 1 - frameMargin).length;
+  return {
+    score, supportFrac, frameTouchCorners,
+    framePerimeterFrac: frameSamples / Math.max(1, perimeterSamples),
+  };
 }
 
 function sobelBorderQuad(img: VisionImage, grad: Float64Array, gMax: number): Pt[] | null {
@@ -702,16 +762,30 @@ function grayscale(img: VisionImage): Float64Array {
   return g;
 }
 function boxBlurF(values: Float64Array, w: number, h: number, radius: number): Float64Array {
+  // Sliding-window box blur O(n) independent of radius (was O(n*radius),
+  // which made large-radius shading blur dominate light estimation).
   const tmp = new Float64Array(values.length), out = new Float64Array(values.length);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    let s = 0, c = 0;
-    for (let dx = -radius; dx <= radius; dx++) { const xx = x + dx; if (xx >= 0 && xx < w) { s += values[y * w + xx]; c++; } }
-    tmp[y * w + x] = s / c;
+  for (let y = 0; y < h; y++) {
+    let s = 0;
+    for (let x = 0; x < w; x++) {
+      const add = x + radius, sub = x - radius - 1;
+      if (add < w) s += values[y * w + add];
+      if (sub >= 0) s -= values[y * w + sub];
+      if (x === 0) { s = 0; for (let k = 0; k <= Math.min(w - 1, radius); k++) s += values[y * w + k]; }
+      const c = Math.min(w - 1, x + radius) - Math.max(0, x - radius) + 1;
+      tmp[y * w + x] = s / c;
+    }
   }
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    let s = 0, c = 0;
-    for (let dy = -radius; dy <= radius; dy++) { const yy = y + dy; if (yy >= 0 && yy < h) { s += tmp[yy * w + x]; c++; } }
-    out[y * w + x] = s / c;
+  for (let x = 0; x < w; x++) {
+    let s = 0;
+    for (let y = 0; y < h; y++) {
+      const add = y + radius, sub = y - radius - 1;
+      if (add < h) s += tmp[add * w + x];
+      if (sub >= 0) s -= tmp[sub * w + x];
+      if (y === 0) { s = 0; for (let k = 0; k <= Math.min(h - 1, radius); k++) s += tmp[k * w + x]; }
+      const c = Math.min(h - 1, y + radius) - Math.max(0, y - radius) + 1;
+      out[y * w + x] = s / c;
+    }
   }
   return out;
 }
@@ -1179,7 +1253,7 @@ export interface ChangedRegion {
 export interface DiffResult {
   verified: false; width: number; height: number; thresholdDeltaE: number;
   meanDeltaE76: number; meanDeltaE2000: number; maxDeltaE2000: number;
-  changedFraction: number; regions: ChangedRegion[];
+  changedFraction: number; noDataFraction: number; regions: ChangedRegion[];
   psnrDb: number; ssim: number; heatmap: VisionImage;
   alignment: Omit<AlignResult, 'image'> | null;
 }
@@ -1198,12 +1272,36 @@ export function diffVision(
     alignment = rest;
   }
   const { width: w, height: h } = reference; const n = w * h;
+  // No-data mask: alpha<128 warp borders, plus border-connected pure-black
+  // fill (rotation/warp padding baked in with alpha 255) where the
+  // reference is not itself near-black. Real-photo diff reported frame
+  // strips as changed regions; padding is absence of data, not change.
+  const noData = new Uint8Array(n);
+  {
+    const isFill = (i: number) =>
+      target.rgba[i * 4] <= 3 && target.rgba[i * 4 + 1] <= 3 && target.rgba[i * 4 + 2] <= 3
+      && (reference.rgba[i * 4] > 12 || reference.rgba[i * 4 + 1] > 12 || reference.rgba[i * 4 + 2] > 12);
+    const stack: number[] = [];
+    const seed = (i: number) => { if (!noData[i] && isFill(i)) { noData[i] = 1; stack.push(i); } };
+    for (let x = 0; x < w; x++) { seed(x); seed((h - 1) * w + x); }
+    for (let y = 0; y < h; y++) { seed(y * w); seed(y * w + w - 1); }
+    while (stack.length) {
+      const i = stack.pop() as number;
+      const x = i % w, y = Math.floor(i / w);
+      if (x > 0) seed(i - 1);
+      if (x < w - 1) seed(i + 1);
+      if (y > 0) seed(i - w);
+      if (y < h - 1) seed(i + w);
+    }
+  }
+  let noDataCount = 0;
+  for (let i = 0; i < n; i++) if (noData[i] || target.rgba[i * 4 + 3] < 128) noDataCount++;
   const dE = new Float64Array(n);
   let sum76 = 0, sum00 = 0, max00 = 0, changed = 0;
   const mask = new Uint8Array(n);
   let valid = 0;
   for (let i = 0; i < n; i++) {
-    if (target.rgba[i * 4 + 3] < 128) continue; // warp no-data border, not a change
+    if (noData[i] || target.rgba[i * 4 + 3] < 128) continue; // no-data border, not a change
     valid++;
     const labA = rgbToLab(reference.rgba[i * 4], reference.rgba[i * 4 + 1], reference.rgba[i * 4 + 2]);
     const labB = rgbToLab(target.rgba[i * 4], target.rgba[i * 4 + 1], target.rgba[i * 4 + 2]);
@@ -1253,6 +1351,7 @@ export function diffVision(
     verified: false, width: w, height: h, thresholdDeltaE: threshold,
     meanDeltaE76: round(sum76 / Math.max(1, valid), 4), meanDeltaE2000: round(sum00 / Math.max(1, valid), 4),
     maxDeltaE2000: round(max00, 3), changedFraction: round(changed / Math.max(1, valid)),
+    noDataFraction: round(noDataCount / Math.max(1, n)),
     regions: regions.slice(0, 64),
     psnrDb: round(psnrLocal(reference, target), 3), ssim: round(ssimLocal(reference, target), 4),
     heatmap: { width: w, height: h, rgba: heat }, alignment,

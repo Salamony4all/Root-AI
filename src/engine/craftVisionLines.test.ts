@@ -119,3 +119,21 @@ test('smoke: vision.lines command, HALT on invalid args, registry/planner/MCP EN
   assert.match(planCmd('detect lines in this image'), /vision\.lines/);
   assert.match(planCmd('اكتشف الخطوط في الصورة'), /vision\.lines/);
 });
+
+test('smoke: no near-duplicate lines across the 180/0 angle wrap', () => {
+  const { img, set } = canvas(320, 240, [235, 235, 235]);
+  drawLine(set, 20, 60, 300, 62, [15, 15, 15], 2);
+  drawLine(set, 20, 150, 300, 148, [15, 15, 15], 2);
+  drawLine(set, 60, 20, 62, 220, [15, 15, 15], 2);
+  const { lines } = detectLines(img, { minLength: 60 });
+  assert.ok(lines.length >= 3, `lines ${lines.length}`);
+  for (let i = 0; i < lines.length; i++) for (let j = i + 1; j < lines.length; j++) {
+    const a = lines[i], b = lines[j];
+    let da = Math.abs(a.angleDeg - b.angleDeg) % 180;
+    da = Math.min(da, 180 - da);
+    const th = a.angleDeg * Math.PI / 180;
+    const perp = Math.abs((((b.x1 + b.x2) / 2) - ((a.x1 + a.x2) / 2)) * -Math.sin(th)
+      + (((b.y1 + b.y2) / 2) - ((a.y1 + a.y2) / 2)) * Math.cos(th));
+    assert.ok(!(da < 2.5 && perp < 3), `duplicate pair ${JSON.stringify([a, b])}`);
+  }
+});

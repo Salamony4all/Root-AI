@@ -32,6 +32,7 @@ import {
   type Scene3DIR, type Vec3,
 } from './craftScene3d';
 import { parseSolidPipe, solidToScene3d, type SolidMesh } from './craftSolid3d';
+import { parseRasterImageToSvg } from './svgVisualParser';
 
 export class CraftVisionAdvancedHalt extends Error {
   readonly halt = true;
@@ -258,11 +259,15 @@ function watershedSplit(comp: Component, minSeparation: number): Component[] {
   return groups.filter((g) => g.length >= 4).map(componentFromPts);
 }
 function huDistance(a: number[], b: number[]): number {
+  // Signed-log Hu distance with per-invariant cap: near-zero invariants
+  // (hu5..hu7 of symmetric/filled shapes) otherwise explode the log
+  // (1e-12 floor -> -12 vs -3) and swamp chamfer/NCC — filled photo
+  // rectangles scored huDistance 27-38 vs an outline template.
   let d = 0;
   for (let i = 0; i < 7; i++) {
-    const la = Math.sign(a[i]) * Math.log10(Math.abs(a[i]) + 1e-12);
-    const lb = Math.sign(b[i]) * Math.log10(Math.abs(b[i]) + 1e-12);
-    d += Math.abs(la - lb);
+    const la = Math.sign(a[i]) * Math.log10(Math.abs(a[i]) + 1e-9);
+    const lb = Math.sign(b[i]) * Math.log10(Math.abs(b[i]) + 1e-9);
+    d += Math.min(1.5, Math.abs(la - lb));
   }
   return d;
 }
@@ -272,22 +277,42 @@ function huDistance(a: number[], b: number[]): number {
  *  of the same shape agree. */
 const CANON = 32;
 function canonicalEdges(comp: Component, extraDeg: number): Uint8Array {
-  const inSet = new Set(comp.pts.map(([x, y]) => `${x},${y}`));
+  const inSet = new Set(comp.pts.map(([x, y]) => x * 4096 + y));
   const edges = comp.pts.filter(([x, y]) =>
-    !inSet.has(`${x - 1},${y}`) || !inSet.has(`${x + 1},${y}`)
-    || !inSet.has(`${x},${y - 1}`) || !inSet.has(`${x},${y + 1}`));
-  const rad = Math.max(1, Math.sqrt(comp.area));
+    !inSet.has((x - 1) * 4096 + y) || !inSet.has((x + 1) * 4096 + y)
+    || !inSet.has(x * 4096 + y - 1) || !inSet.has(x * 4096 + y + 1));
   const theta = -(comp.angleDeg + extraDeg) * Math.PI / 180;
   const cos = Math.cos(theta), sin = Math.sin(theta);
+  // Extent (not sqrt(area)) normalization, anisotropic per PCA axis: a
+  // filled photo rectangle and an outline template rectangle have very
+  // different ink areas but the same boundary extent, so area scaling
+  // shrank filled shapes inside the canonical grid and they never
+  // matched. Per-axis extent makes shape class (rect/circle/cross)
+  // aspect-tolerant while boundary geometry still discriminates.
+  const proj = edges.map(([x, y]) => {
+    const dx = x - comp.cx, dy = y - comp.cy;
+    return [dx * cos - dy * sin, dx * sin + dy * cos] as [number, number];
+  });
+  let maxU = 1, maxV = 1;
+  for (const [u, v] of proj) { maxU = Math.max(maxU, Math.abs(u)); maxV = Math.max(maxV, Math.abs(v)); }
   const grid = new Uint8Array(CANON * CANON);
-  for (const [x, y] of edges) {
-    const dx = (x - comp.cx) / rad, dy = (y - comp.cy) / rad;
-    const u = dx * cos - dy * sin, v = dx * sin + dy * cos;
-    const gx = Math.round(CANON / 2 + u * (CANON / 4));
-    const gy = Math.round(CANON / 2 + v * (CANON / 4));
+  for (const [u, v] of proj) {
+    const gx = Math.round(CANON / 2 + (u / maxU) * (CANON / 2 - 2));
+    const gy = Math.round(CANON / 2 + (v / maxV) * (CANON / 2 - 2));
     if (gx >= 0 && gy >= 0 && gx < CANON && gy < CANON) grid[gy * CANON + gx] = 1;
   }
-  return grid;
+  // 5x5 dilation: outline templates have thick ink rings, filled photo
+  // regions have 1px boundaries (sparser still from half-res MSER pts);
+  // without tolerance binary NCC punishes thickness, not shape.
+  const dilated = new Uint8Array(CANON * CANON);
+  for (let y = 0; y < CANON; y++) for (let x = 0; x < CANON; x++) {
+    if (!grid[y * CANON + x]) continue;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+      const nx = x + dx, ny = y + dy;
+      if (nx >= 0 && ny >= 0 && nx < CANON && ny < CANON) dilated[ny * CANON + nx] = 1;
+    }
+  }
+  return dilated;
 }
 function distanceTransform(grid: Uint8Array): Float64Array {
   const INF = 1e6; const d = new Float64Array(CANON * CANON);
@@ -367,7 +392,7 @@ export interface SymbolDetection {
 export interface MatchSymbolResult {
   verified: false; count: number; threshold: number;
   templateArea: number; templateHu: number[];
-  candidatesConsidered: number; watershedCandidates?: number;
+  candidatesConsidered: number; watershedCandidates?: number; mserCandidates?: number; traceCandidates?: number;
   detections: SymbolDetection[]; svg: string;
   confidenceNote: string;
 }
@@ -427,25 +452,151 @@ export function matchSymbol(
       watershedCandidates++;
     }
   }
+  // MSER-like multi-threshold candidates (clean-room from the general
+  // extremal-region idea: components of level sets {I<=t} / {I>=t} that
+  // persist across thresholds are stable regions). A single Otsu mask
+  // merges photo windows into facade shading; sweeping luminance
+  // quantiles separates them at some level. Half-resolution sweep on
+  // large photos keeps this bounded; coordinates map back x2.
+  let mserCandidates = 0;
+  {
+    const lum = luminanceField(img);
+    const step = Math.max(img.width, img.height) > 512 ? 2 : 1;
+    const sw = Math.ceil(img.width / step), sh = Math.ceil(img.height / step);
+    const small = new Float64Array(sw * sh);
+    for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++)
+      small[y * sw + x] = lum[Math.min(img.height - 1, y * step) * img.width + Math.min(img.width - 1, x * step)];
+    const hist = new Array(256).fill(0);
+    for (const v of small) hist[Math.max(0, Math.min(255, Math.round(v)))]++;
+    const quantile = (q: number) => {
+      let acc = 0;
+      for (let t = 0; t < 256; t++) { acc += hist[t]; if (acc >= small.length * q) return t; }
+      return 255;
+    };
+    const seenBox = new Map<string, { comp: Component; stable: number }>();
+    const existing = candidates.map((c) => c.comp);
+    const overlapsExisting = (c: Component) => existing.some((e) => {
+      const ix = Math.max(0, Math.min(c.x + c.w, e.x + e.w) - Math.max(c.x, e.x));
+      const iy = Math.max(0, Math.min(c.y + c.h, e.y + e.h) - Math.max(c.y, e.y));
+      const inter = ix * iy;
+      return inter / Math.max(1, c.w * c.h + e.w * e.h - inter) > 0.85;
+    });
+    for (const q of [0.08, 0.16, 0.24, 0.32, 0.4, 0.5, 0.6, 0.68, 0.76, 0.84, 0.92]) {
+      const t = quantile(q);
+      for (const dark of [true, false]) {
+        const mask = new Uint8Array(sw * sh);
+        for (let i = 0; i < small.length; i++) mask[i] = (small[i] <= t) === dark ? 1 : 0;
+        for (const c of components(mask, sw, sh, Math.max(4, Math.floor(minArea / (step * step))))) {
+          if (c.area > 0.2 * sw * sh || c.w < 3 || c.h < 3) continue;
+          const key = `${c.x},${c.y},${c.w},${c.h}`;
+          const prev = seenBox.get(key);
+          if (prev) { prev.stable++; continue; }
+          seenBox.set(key, { comp: c, stable: 1 });
+        }
+      }
+    }
+    const mser = [...seenBox.values()]
+      .sort((a, b) => b.stable - a.stable || b.comp.area - a.comp.area)
+      .slice(0, 300);
+    for (const { comp: c } of mser) {
+      const pts = step === 1 ? c.pts
+        : c.pts.map(([x, y]) => [x * step, y * step] as [number, number]);
+      const comp = step === 1 ? c : componentFromPts(pts);
+      if (overlapsExisting(comp)) continue;
+      candidates.push({ comp, split: false });
+      existing.push(comp);
+      mserCandidates++;
+    }
+  }
+  // In-app image-trace candidates (svg.parse engine, reused not
+  // duplicated): color-quantized traced regions (rect/ellipse/path
+  // nodes) rasterized back to components. Color layers separate photo
+  // objects that luminance level sets merge. Coarse 132px grid, so
+  // these complement rather than replace MSER/Otsu candidates.
+  let traceCandidates = 0;
+  try {
+    const { scene } = parseRasterImageToSvg(
+      new Uint8Array(img.rgba), img.width, img.height, { maxColors: 9, maxNodes: 64 });
+    const existingBoxes = candidates.map((c) => c.comp);
+    for (const node of scene.nodes) {
+      if (node.role === 'background') continue;
+      const b = node.bbox;
+      if (b.width < 4 || b.height < 4 || b.width * b.height > 0.25 * img.width * img.height) continue;
+      const step = Math.max(1, Math.floor(Math.max(b.width, b.height) / 72));
+      const pts: Array<[number, number]> = [];
+      let poly: Array<[number, number]> | null = null;
+      if (node.d) {
+        const nums = node.d.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+        poly = [];
+        for (let i = 0; i + 1 < nums.length; i += 2) poly.push([nums[i], nums[i + 1]]);
+        if (poly.length < 3) poly = null;
+      }
+      const inPoly = (x: number, y: number) => {
+        if (!poly) return true;
+        let inside = false;
+        for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+          const [xi, yi] = poly[i], [xj, yj] = poly[j];
+          if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+        }
+        return inside;
+      };
+      for (let y = b.y; y < b.y + b.height; y += step)
+        for (let x = b.x; x < b.x + b.width; x += step) {
+          if (node.tag === 'ellipse' || node.tag === 'circle') {
+            const dx = (x - (b.x + b.width / 2)) / (b.width / 2);
+            const dy = (y - (b.y + b.height / 2)) / (b.height / 2);
+            if (dx * dx + dy * dy > 1) continue;
+          } else if (!inPoly(x, y)) continue;
+          pts.push([Math.round(x), Math.round(y)]);
+        }
+      if (pts.length < 8) continue;
+      const comp = componentFromPts(pts);
+      const dup = existingBoxes.some((e) => {
+        const ix = Math.max(0, Math.min(comp.x + comp.w, e.x + e.w) - Math.max(comp.x, e.x));
+        const iy = Math.max(0, Math.min(comp.y + comp.h, e.y + e.h) - Math.max(comp.y, e.y));
+        const inter = ix * iy;
+        return inter / Math.max(1, comp.w * comp.h + e.w * e.h - inter) > 0.85;
+      });
+      if (dup) continue;
+      candidates.push({ comp, split: false });
+      existingBoxes.push(comp);
+      traceCandidates++;
+    }
+  } catch { /* trace candidates are additive */ }
   const tCanon = canonicalEdges(tComp, 0);
+  // Corner occupancy of the canonical ring: rectangles occupy grid
+  // corners, circles/ellipses do not. Anisotropic extent normalization
+  // alone lets rect candidates pass as circles (and vice versa).
+  const cornerScore = (grid: Uint8Array) => {
+    let hit = 0;
+    for (const [cx, cy] of [[2, 2], [CANON - 3, 2], [2, CANON - 3], [CANON - 3, CANON - 3]] as const) {
+      let found = 0;
+      for (let dy = -2; dy <= 2 && !found; dy++) for (let dx = -2; dx <= 2; dx++)
+        if (grid[(cy + dy) * CANON + cx + dx]) { found = 1; break; }
+      hit += found;
+    }
+    return hit / 4;
+  };
+  const tCorner = cornerScore(tCanon);
   const scored: SymbolDetection[] = [];
   let considered = 0;
   for (const { comp, split } of candidates) {
-    const scale = Math.sqrt(comp.area / tComp.area);
+    const scale = Math.sqrt((comp.w / Math.max(1, tComp.w)) * (comp.h / Math.max(1, tComp.h)));
     if (scale < 1 / maxScaleRatio || scale > maxScaleRatio) continue;
     considered++;
     const huDist = huDistance(tComp.hu, comp.hu);
     // PCA orientation has 180° sign ambiguity; try both, keep the better.
-    let best = { chamfer: Infinity, ncc: -1 };
+    let best = { chamfer: Infinity, ncc: -1, corner: 0 };
     for (const extra of [0, 180]) {
       const cand = canonicalEdges(comp, extra);
       const r = chamferAndNcc(tCanon, cand);
-      if (r.chamfer < best.chamfer) best = r;
+      if (r.chamfer < best.chamfer) best = { ...r, corner: cornerScore(cand) };
     }
     const chamferScore = Math.exp(-best.chamfer / 2.5);
     const nccScore = clamp01((best.ncc + 1) / 2);
-    const huScore = Math.exp(-huDist / 2);
-    const score = 0.45 * chamferScore + 0.35 * nccScore + 0.2 * huScore;
+    const huScore = Math.exp(-huDist / 5); // capped-log Hu scale
+    const score = (0.45 * chamferScore + 0.35 * nccScore + 0.2 * huScore)
+      * (1 - 0.35 * Math.abs(best.corner - tCorner));
     if (score < threshold) continue;
     // Watershed fragments can score on chamfer alone; a real split
     // symbol must also correlate with the template edge map.
@@ -481,8 +632,8 @@ export function matchSymbol(
       const ix = Math.max(0, Math.min(d.x + d.w, k.x + k.w) - Math.max(d.x, k.x));
       const iy = Math.max(0, Math.min(d.y + d.h, k.y + k.h) - Math.max(d.y, k.y));
       const inter = ix * iy;
-      return inter / (d.w * d.h + k.w * k.h - inter) > 0.5
-        || inter / Math.min(d.w * d.h, k.w * k.h) > 0.75;
+      return inter / (d.w * d.h + k.w * k.h - inter) > 0.3
+        || inter / Math.min(d.w * d.h, k.w * k.h) > 0.6;
     });
     if (!suppressed) detections.push(d);
   }
@@ -494,8 +645,8 @@ export function matchSymbol(
   return {
     verified: false, count: detections.length, threshold,
     templateArea: tComp.area, templateHu: tComp.hu.map((v) => round(v, 8)),
-    candidatesConsidered: considered, watershedCandidates, detections, svg,
-    confidenceNote: 'score = 0.45·exp(-chamfer/2.5) + 0.35·NCC + 0.2·exp(-huDist/2); '
+    candidatesConsidered: considered, watershedCandidates, mserCandidates, traceCandidates, detections, svg,
+    confidenceNote: 'score = 0.45·exp(-chamfer/2.5) + 0.35·NCC + 0.2·exp(-huDist/5); '
       + 'touching symbols are watershed-split from distance-transform peaks when the merged '
       + 'component is oversized vs the template (unequal-scale touching symbols whose peak '
       + 'distance is <72% of the largest may still merge); angle is full (-180,180] via '
@@ -506,16 +657,30 @@ export function matchSymbol(
 
 // ------------------------------------------------------- photo-3D composite
 function boxBlurField(values: Float64Array, w: number, h: number, radius: number): Float64Array {
+  // Sliding-window box blur O(n) independent of radius (was O(n*radius),
+  // which made large-radius shading blur dominate light estimation).
   const tmp = new Float64Array(values.length), out = new Float64Array(values.length);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    let s = 0, c = 0;
-    for (let dx = -radius; dx <= radius; dx++) { const xx = x + dx; if (xx >= 0 && xx < w) { s += values[y * w + xx]; c++; } }
-    tmp[y * w + x] = s / c;
+  for (let y = 0; y < h; y++) {
+    let s = 0;
+    for (let x = 0; x < w; x++) {
+      const add = x + radius, sub = x - radius - 1;
+      if (add < w) s += values[y * w + add];
+      if (sub >= 0) s -= values[y * w + sub];
+      if (x === 0) { s = 0; for (let k = 0; k <= Math.min(w - 1, radius); k++) s += values[y * w + k]; }
+      const c = Math.min(w - 1, x + radius) - Math.max(0, x - radius) + 1;
+      tmp[y * w + x] = s / c;
+    }
   }
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    let s = 0, c = 0;
-    for (let dy = -radius; dy <= radius; dy++) { const yy = y + dy; if (yy >= 0 && yy < h) { s += tmp[yy * w + x]; c++; } }
-    out[y * w + x] = s / c;
+  for (let x = 0; x < w; x++) {
+    let s = 0;
+    for (let y = 0; y < h; y++) {
+      const add = y + radius, sub = y - radius - 1;
+      if (add < h) s += tmp[add * w + x];
+      if (sub >= 0) s -= tmp[sub * w + x];
+      if (y === 0) { s = 0; for (let k = 0; k <= Math.min(h - 1, radius); k++) s += tmp[k * w + x]; }
+      const c = Math.min(h - 1, y + radius) - Math.max(0, y - radius) + 1;
+      out[y * w + x] = s / c;
+    }
   }
   return out;
 }
@@ -538,19 +703,34 @@ export interface LightEstimate {
 export function estimateLight(bgIn: VisionImage): LightEstimate {
   const bg = assertImg(bgIn, 'composite_3d background');
   const { width: w, height: h } = bg;
-  const shading = boxBlurField(luminanceField(bg), w, h, Math.max(1, Math.floor(Math.min(w, h) / 32)));
+  const shading = boxBlurField(luminanceField(bg), w, h, Math.max(1, Math.floor(Math.min(w, h) / 16)));
   let gx = 0, gy = 0, mag = 0, count = 0;
   const BINS = 36;
   const hist = new Float64Array(BINS);
+  // Gradient fields + local coherence: texture edges (window grids) point
+  // in opposing directions within a small neighbourhood, so their local
+  // mean gradient cancels (|mean| << mean magnitude); a true shading ramp
+  // is directionally coherent. Weighting histogram votes by coherence^2
+  // rejects texture-as-light (bank facade read as 3 near-equal lights).
+  const gxf = new Float64Array(w * h), gyf = new Float64Array(w * h), magf = new Float64Array(w * h);
   for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
     const i = y * w + x;
-    const dx = shading[i + 1] - shading[i - 1];
-    const dy = shading[i + w] - shading[i - w];
-    const m = Math.hypot(dx, dy);
+    gxf[i] = shading[i + 1] - shading[i - 1];
+    gyf[i] = shading[i + w] - shading[i - w];
+    magf[i] = Math.hypot(gxf[i], gyf[i]);
+  }
+  const cohR = Math.max(2, Math.floor(Math.min(w, h) / 24));
+  const meanGx = boxBlurField(gxf, w, h, cohR);
+  const meanGy = boxBlurField(gyf, w, h, cohR);
+  const meanMag = boxBlurField(magf, w, h, cohR);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x;
+    const dx = gxf[i], dy = gyf[i], m = magf[i];
     gx += dx; gy += dy; mag += m; count++;
     if (m > 1e-9) {
+      const coherence = Math.hypot(meanGx[i], meanGy[i]) / (meanMag[i] + 1e-9);
       const bin = ((Math.round(Math.atan2(dy, dx) / (2 * Math.PI) * BINS) % BINS) + BINS) % BINS;
-      hist[bin] += m;
+      hist[bin] += m * coherence * coherence;
     }
   }
   const smooth = new Float64Array(BINS);
@@ -586,8 +766,26 @@ export function estimateLight(bgIn: VisionImage): LightEstimate {
     const total = raw.reduce((s, r) => s + r.mass, 0) || 1;
     lights = raw.map((r) => ({
       dir: [round(r.dir[0]), round(r.dir[1])] as [number, number],
-      weight: round(r.mass / total),
+      weight: r.mass / total,
     }));
+    // Opposite-peak cancellation: a pair of near-opposite peaks of similar
+    // weight is an edge pair (both sides of texture bars), not two lights
+    // facing each other. Subtract the shared mass from both, drop the
+    // residue, renormalize. Genuine multi-light scenes (peaks <155° apart
+    // or very unequal) are untouched.
+    for (let i = 0; i < lights.length; i++) for (let j = i + 1; j < lights.length; j++) {
+      const dot = lights[i].dir[0] * lights[j].dir[0] + lights[i].dir[1] * lights[j].dir[1];
+      if (dot < -0.9) {
+        const shared = Math.min(lights[i].weight, lights[j].weight);
+        lights[i].weight -= shared; lights[j].weight -= shared;
+      }
+    }
+    lights = lights.filter((l) => l.weight > 0.08);
+    if (!lights.length) lights = [{ dir: [0, -1], weight: 1 }];
+    const wTotal = lights.reduce((s, l) => s + l.weight, 0) || 1;
+    lights = lights
+      .map((l) => ({ dir: l.dir, weight: round(l.weight / wTotal) }))
+      .sort((a, b) => b.weight - a.weight);
   }
   gx /= Math.max(1, count); gy /= Math.max(1, count);
   const gl = Math.hypot(gx, gy);
@@ -599,8 +797,10 @@ export function estimateLight(bgIn: VisionImage): LightEstimate {
   const estimatedLightDir = dir.map((v) => round(v / dl)) as [number, number, number];
   // Ambient tint from the brightest quartile (lit surfaces carry the tint).
   const lum = luminanceField(bg);
-  const sorted = [...lum].sort((a, b) => a - b);
-  const cut = sorted[Math.floor(sorted.length * 0.75)] ?? 255;
+  const lumHist = new Array(256).fill(0);
+  for (const v of lum) lumHist[Math.max(0, Math.min(255, Math.round(v)))]++;
+  let cut = 255, acc = 0;
+  for (let t = 0; t < 256; t++) { acc += lumHist[t]; if (acc >= lum.length * 0.75) { cut = t; break; } }
   const tint = [0, 0, 0]; let tc = 0, lumSum = 0;
   for (let i = 0; i < lum.length; i++) {
     lumSum += lum[i];

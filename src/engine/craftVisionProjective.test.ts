@@ -275,3 +275,29 @@ test('smoke: M-LDB-style cell descriptor present, self-distance 0, distinct corn
     maxDist = Math.max(maxDist, cellDescriptorDistance(a, b));
   assert.ok(maxDist > 0.5, `max pairwise cell distance ${maxDist}`);
 });
+
+test('smoke: rectify HALTs on full-frame scene (no document); diff black border is no-data', () => {
+  // Full-frame facade: sky band + window grid reaching every frame edge;
+  // hull traces the photo boundary, not a document.
+  const scene = checker(240, 180, 30);
+  for (let y = 0; y < 180; y++) for (let x = 0; x < 240; x++) {
+    const v = y < 36 ? 200 : (Math.floor(x / 40) % 2 === 0 && y % 60 > 18 ? 35 : 165);
+    scene.rgba.splice((y * 240 + x) * 4, 4, v, v, v, 255);
+  }
+  assert.throws(() => rectifyVision(scene, null), /no confident document border/);
+  // Diff: black L-border padding + one red box change.
+  const reference = checker(200, 150, 25);
+  const target: VisionImage = { width: 200, height: 150, rgba: [...reference.rgba] };
+  for (let y = 0; y < 150; y++) for (let x = 0; x < 200; x++) {
+    const i = (y * 200 + x) * 4;
+    if (x < 18 || y < 12) target.rgba.splice(i, 4, 0, 0, 0, 255);
+    if (x >= 120 && x < 150 && y >= 80 && y < 110) target.rgba.splice(i, 4, 255, 0, 0, 255);
+  }
+  const diff = diffVision(reference, target);
+  assert.ok(diff.noDataFraction > 0.1, `noData ${diff.noDataFraction}`);
+  assert.ok(diff.regions.length >= 1, 'red box region found');
+  assert.ok(diff.regions.every((r) => r.x >= 18 && r.y >= 12),
+    `no border-strip regions: ${JSON.stringify(diff.regions)}`);
+  assert.ok(Math.abs(diff.regions[0].centroid[0] - 135) < 8
+    && Math.abs(diff.regions[0].centroid[1] - 95) < 8, 'box located');
+});

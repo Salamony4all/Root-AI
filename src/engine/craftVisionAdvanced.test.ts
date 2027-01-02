@@ -367,3 +367,28 @@ test('smoke: two-light estimate from two shading gradient directions; local SSIM
   assert.ok(s < 0.99 && s > 0.5, `local patch SSIM ${s}`);
   assert.throws(() => localSsim(a, blank(10, 10)), /dimension mismatch/);
 });
+
+test('smoke: filled photo rectangles match rect template via MSER+trace candidates; texture grid is not multi-light', () => {
+  // Photo-like facade: shaded wall, three filled dark window rectangles
+  // (filled, not outline ink — the real-photo failure shape).
+  const img = blank(320, 240, 180);
+  for (let y = 0; y < 240; y++) for (let x = 0; x < 320; x++) {
+    const v = 150 + Math.round(60 * x / 320) + ((x + y) % 7 === 0 ? 6 : 0);
+    img.rgba.splice((y * 320 + x) * 4, 4, v, v - 8, v - 18, 255);
+  }
+  for (const wx of [40, 140, 240])
+    for (let y = 60; y < 180; y++) for (let x = wx; x < wx + 44; x++)
+      img.rgba.splice((y * 320 + x) * 4, 4, 28, 36, 48, 255);
+  const m = matchSymbol(img, parametricSymbolTemplate('rect'));
+  assert.ok((m.mserCandidates ?? 0) + (m.traceCandidates ?? 0) > 0,
+    `MSER/trace candidates wired: mser=${m.mserCandidates} trace=${m.traceCandidates}`);
+  assert.ok(m.count >= 2, `filled windows found: ${m.count} ${JSON.stringify(m.detections)}`);
+  // Window-grid texture alone must not read as opposing lights.
+  const light = estimateLight(img);
+  for (let i = 0; i < light.lights.length; i++)
+    for (let j = i + 1; j < light.lights.length; j++) {
+      const dot = light.lights[i].dir[0] * light.lights[j].dir[0]
+        + light.lights[i].dir[1] * light.lights[j].dir[1];
+      assert.ok(dot > -0.9, `no opposite light pair: ${JSON.stringify(light.lights)}`);
+    }
+});

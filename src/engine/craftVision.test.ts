@@ -147,3 +147,17 @@ test('smoke: planner bare-alif انشئ + spaced و multi-step Arabic goal', () 
   const vision = planNaturalLanguageCraftGoal('حلل الصورة و افحص التباين');
   assert.ok(vision!.steps.some((s) => s.command.startsWith('vision.')), `vision step in ${vision!.steps.map((s) => s.command)}`);
 });
+
+test('smoke: audit survives huge connected component (no spread stack overflow)', () => {
+  // 640x480 mostly-one-region photo shape: the Otsu foreground component
+  // holds >200k points; Math.min(...xs) overflowed the call stack here.
+  const w = 640, h = 480;
+  const rgba = new Array(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const v = x > w - 40 && y > h - 40 ? 240 : 60 + ((x * 7 + y * 13) % 23);
+    rgba.splice((y * w + x) * 4, 4, v, v, v, 255);
+  }
+  const audit = auditVision({ width: w, height: h, rgba });
+  assert.equal(audit.verified, false);
+  assert.ok(Number.isFinite(audit.meanLuminance));
+});
