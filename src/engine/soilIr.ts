@@ -33,7 +33,16 @@ export interface SoilAtom {
   polarity: 'POSITIVE' | 'NEGATIVE';
   provenance: { tier: ProvenanceTier; source: string; claim: string };
   verified: false;
-  attr?: { name: string; value: number; unit: string };
+  attr?: {
+    name: string; value: number; unit: string;
+    /** Symmetric measurement uncertainty ±σ, same unit as value
+     *  (pixel-derived perception); Tabayyun compares exact rational
+     *  intervals [v−σ, v+σ] instead of point values. */
+    uncertainty?: number;
+    /** Discrete exact count (doors, Euler characteristic): Tabayyun
+     *  requires exact BigInt equality, never a % tolerance. */
+    exactDiscrete?: boolean;
+  };
 }
 
 const STOP = new Set(['the','a','an','is','are','was','were','be','been','about','approximately','it','its','this','that','of','on','in','to','than','because','due']);

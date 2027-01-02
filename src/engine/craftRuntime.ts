@@ -59,7 +59,13 @@ import { createCraftScene3dState, executeCraftScene3dCommand, renderSceneRgba, t
 import { createCraftVisionState, decodePngRgba, executeCraftVisionCommand, type CraftVisionState } from './craftVision';
 import { planLayoutFix } from './craftVisionAdvanced';
 import { createCraftPdfState, executeCraftPdfCommand, type CraftPdfState } from './craftPdfDeep';
-import { createCraftSolidState, executeCraftSolidCommand, type CraftSolidState } from './craftSolid3d';
+import { createCraftSolidState, executeCraftSolidCommand, inspectSolid, type CraftSolidState } from './craftSolid3d';
+import {
+  auditCrossModal, craftLinkGraph, createCraftLinkState,
+  type AuditCrossModalInput, type CraftLinkOp, type CraftLinkWorkspace,
+  type PerceptionRecord,
+} from './craftBrainBridge';
+import type { Journal } from './craftJournal';
 import {
   countDistinctDocumentFamilies,
   CraftGoalExecutionSummary,
@@ -488,6 +494,8 @@ export const CRAFT_TOOL_REGISTRY: ReadonlyArray<CraftToolDef> = [
     ['solid3d.export','HANDS','Clean-room solid CAD','Export Solid','STL, OBJ, glTF, dimensioned Top/Front/Side blueprint SVG.','/craft solid3d.export format=stl,svg'],
     ['solid3d.render','HANDS','Clean-room solid CAD','Render Solid PBR','Bridge to scene3d CPU PBR PNG/APNG, then vision.audit.','/craft solid3d.render width=160 height=120 samples=4'],
     ['solid3d.blueprint','EYES','Clean-room solid CAD','Orthographic Blueprint SVG','Dimensioned Top/Front/Side blueprint SVG returned directly as the artifact.','/craft solid3d.blueprint'],
+    ['audit.cross_modal','EYES','Eyes-Brain Unification','Cross-Modal Audit (Tabayyun)','Vision/PDF/solid3d perception -> Arabic-root SoilAtoms + exact BOQ/constraint intervals -> MUHKAM/MUTASHABIH/TAARUD + Furqan + SVG scorecard, verified:false.','/craft audit.cross_modal spec="max height is 3 m"'],
+    ['craft.link','LEGS','Eyes-Brain Unification','Link Workspace Nodes (Reactive DAG)','Journaled dependency DAG connecting perception/solid/audit nodes: Kahn topo sort, cycle HALT, atomic propagate with rollback, undo/redo.','/craft craft.link op=add_link from=blueprint to=audit'],
     ['craft.undo','LEGS','ArtCraft journal','Undo Craft Edit','Command journal undo across code/motion/visual/cad with invariant re-check.','/craft craft.undo'],
     ['craft.redo','LEGS','ArtCraft journal','Redo Craft Edit','Command journal redo.','/craft craft.redo'],
     ['craft.history','EYES','ArtCraft journal','Craft Journal History','Inspect journal steps, diffs, rollback records.','/craft craft.history'],
@@ -516,6 +524,9 @@ export interface CraftArtifact {
   svgScene?: SvgSceneGraph;
   /** Optional Tiny OCR perception result attached to visual artifact */
   ocrResult?: TinyOcrResult;
+  /** Drop 3: structured perception result (vision/pdf/solid3d) that
+   *  produced this artifact, for SoilAtom grounding + cross-modal audit. */
+  perception?: PerceptionRecord;
   /** Execution log output if created by exec.js or craft.pipeline */
   execOutput?: {
     stdout: string[];
@@ -524,6 +535,12 @@ export interface CraftArtifact {
     ok: boolean;
     error?: string;
   };
+}
+
+export interface CraftBrainState {
+  link: Journal<CraftLinkWorkspace>;
+  perception: PerceptionRecord[];
+  lastAuditVerdict?: string;
 }
 
 export interface CraftWorkspaceState {
@@ -536,6 +553,7 @@ export interface CraftWorkspaceState {
   craftVisionState?: CraftVisionState | null;
   craftPdfState?: CraftPdfState | null;
   craftSolidState?: CraftSolidState | null;
+  craftBrainState?: CraftBrainState | null;
   craftLastTrack?: string | null;
 }
 
@@ -752,7 +770,7 @@ export function parseCraftCommandIntent(
       const fn = body.replace(/^(?:craft\.)?inspect\s*/i, '').trim();
       return { kind: 'INSPECT', fileName: fn || undefined };
     }
-    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines|undistort|calibrate_3d|align_fft|stereo_depth|inverse_fit)|pdf\.(?:extract_tables|extract_vectors|extract|inspect)|solid3d\.(?:pipe|inspect|export|render|blueprint)|cad\.extrude|craft\.(?:undo|redo|history))(?:\s+([\s\S]+))?$/i);
+    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines|undistort|calibrate_3d|align_fft|stereo_depth|inverse_fit)|pdf\.(?:extract_tables|extract_vectors|extract|inspect)|solid3d\.(?:pipe|inspect|export|render|blueprint)|cad\.extrude|audit\.cross_modal|craft\.(?:undo|redo|history|link))(?:\s+([\s\S]+))?$/i);
     if (artMatch) {
       const command = artMatch[1].toLowerCase();
       const rest = (artMatch[2] ?? '').trim();
@@ -1264,6 +1282,7 @@ export async function executeCraftCommand(
     craftVisionState: workspaceInput.craftVisionState ?? null,
     craftPdfState: workspaceInput.craftPdfState ?? null,
     craftSolidState: workspaceInput.craftSolidState ?? null,
+    craftBrainState: workspaceInput.craftBrainState ?? null,
     craftLastTrack: workspaceInput.craftLastTrack ?? null,
   };
 
@@ -1275,7 +1294,151 @@ export async function executeCraftCommand(
       let summary = ''; let report: unknown = null;
       let arts: Array<{ fileName: string; mimeType: string; bytes: Uint8Array }> = [];
       let ok = true;
+      let perception: PerceptionRecord | undefined;
       const lastTrack = workspace.craftLastTrack;
+      const brainState = (): CraftBrainState => {
+        if (!workspace.craftBrainState)
+          workspace.craftBrainState = { link: createCraftLinkState(), perception: [] };
+        return workspace.craftBrainState;
+      };
+      const gatherAuditInput = (args: Record<string, unknown>): AuditCrossModalInput => {
+        const brain = brainState();
+        const records: PerceptionRecord[] = [...brain.perception];
+        for (const a of workspace.artifacts) {
+          if (a.perception && !records.some((r) => r.tool === a.perception!.tool
+            && r.source === a.perception!.source)) records.push(a.perception);
+        }
+        const specText = [args.spec, args.text, args.claims]
+          .filter((v) => typeof v === 'string' && v.trim()).join('; ');
+        const constraints = Array.isArray(args.constraints)
+          ? args.constraints as AuditCrossModalInput['constraints']
+          : args.entity && args.attr && args.value !== undefined
+            ? [{
+              entity: String(args.entity), attr: String(args.attr),
+              op: (String(args.op ?? '<=') as '<='),
+              value: args.value as number, unit: String(args.unit ?? ''),
+            }]
+            : undefined;
+        return {
+          visionResults: [
+            ...records,
+            ...(Array.isArray(args.visionResults) ? args.visionResults as PerceptionRecord[] : []),
+          ],
+          pdfTables: Array.isArray(args.pdfTables) ? args.pdfTables : undefined,
+          pdfVectors: Array.isArray(args.pdfVectors) ? args.pdfVectors : undefined,
+          solidInspect: args.solidInspect
+            ?? (workspace.craftSolidState?.doc?.mesh
+              ? {
+                tool: 'solid3d.inspect', source: 'solid3d.inspect',
+                result: inspectSolid(workspace.craftSolidState.doc.mesh),
+              }
+              : undefined),
+          textClaims: [
+            ...(specText ? specText.split(/\s*;\s*/).filter(Boolean) : []),
+            ...(Array.isArray(args.textClaims) ? args.textClaims as string[] : []),
+          ],
+          constraints,
+          atoms: (workspace.groundedKnowledge ?? []).flatMap((g) => g.soilAtoms ?? []),
+        };
+      };
+      if (cmd === 'audit.cross_modal') {
+        const audit = auditCrossModal(gatherAuditInput(intent.args));
+        brainState().lastAuditVerdict = audit.verdict;
+        summary = `${audit.summaryEn}\n${audit.summaryAr}`;
+        report = {
+          ok: audit.verdict !== 'HALT', verdict: audit.verdict,
+          haltReason: audit.haltReason, exactMathVerified: audit.exactMathVerified,
+          proofSha256: audit.proofSha256, verified: false,
+          counts: audit.tabayyun.counts,
+          arithmeticChecks: audit.arithmeticChecks,
+          constraintChecks: audit.constraintChecks,
+          taarud: audit.tabayyun.taarud.map((c) => ({
+            kind: c.kind, detail: c.detail, furqan: c.furqan,
+          })),
+          atoms: audit.atoms,
+        };
+        arts = [
+          {
+            fileName: 'audit-cross-modal.json', mimeType: 'application/json',
+            bytes: new TextEncoder().encode(JSON.stringify(report, null, 2)),
+          },
+          {
+            // Scorecard last so it is the returned/rendered artifact.
+            fileName: `audit-cross-modal-${audit.verdict.toLowerCase()}.svg`,
+            mimeType: 'image/svg+xml', bytes: new TextEncoder().encode(audit.auditSvg),
+          },
+        ];
+        ok = audit.verdict !== 'HALT';
+        workspace.craftLastTrack = 'brain';
+      } else if (cmd === 'craft.link') {
+        const brain = brainState();
+        const opName = String(intent.args.op ?? 'inspect');
+        let operation: CraftLinkOp;
+        if (opName === 'add_link') {
+          operation = {
+            op: 'add_link',
+            from: String(intent.args.from ?? 'blueprint'),
+            to: String(intent.args.to ?? 'audit'),
+            fromTool: intent.args.fromtool ? String(intent.args.fromtool) : undefined,
+            toTool: intent.args.totool ? String(intent.args.totool) : undefined,
+          };
+        } else if (opName === 'remove_link') {
+          operation = {
+            op: 'remove_link',
+            from: String(intent.args.from ?? ''), to: String(intent.args.to ?? ''),
+          };
+        } else if (opName === 'add_node') {
+          operation = {
+            op: 'add_node',
+            node: {
+              id: String(intent.args.id ?? intent.args.node ?? 'node'),
+              tool: String(intent.args.tool ?? intent.args.id ?? 'node'),
+              value: intent.args.value ?? null, status: 'ok',
+            },
+          };
+        } else if (opName === 'undo' || opName === 'redo' || opName === 'inspect') {
+          operation = { op: opName };
+        } else {
+          operation = {
+            op: 'propagate',
+            haltOnTaarud: String(intent.args.haltonataarud ?? intent.args.haltOnTaarud ?? '') === 'true',
+            compute: (node) => {
+              if (node.tool === 'audit.cross_modal' || node.id === 'audit') {
+                const audit = auditCrossModal(gatherAuditInput(intent.args));
+                return {
+                  verdict: audit.verdict, exactMathVerified: audit.exactMathVerified,
+                  proofSha256: audit.proofSha256, verified: false,
+                };
+              }
+              if (node.tool === 'solid3d.inspect' && workspace.craftSolidState?.doc?.mesh) {
+                const insp = inspectSolid(workspace.craftSolidState.doc.mesh);
+                return {
+                  watertight: insp.watertight, eulerCharacteristic: insp.eulerCharacteristic,
+                  volumeMm3: insp.volumeMm3, verified: false,
+                };
+              }
+              const rec = [...brain.perception].reverse()
+                .find((r) => r.tool === node.tool || r.source === node.id);
+              return rec ? { tool: rec.tool, source: rec.source, verified: false } : node.value;
+            },
+          };
+        }
+        const linked = craftLinkGraph(brain.link, operation);
+        brain.link = linked.journal;
+        summary = linked.ok
+          ? `craft.link ${opName}: nodes [${Object.keys(linked.workspace.nodes).join(', ')}] edges [${linked.workspace.edges.map((e) => `${e.from}->${e.to}`).join(', ')}]${linked.order ? ` recomputed [${linked.order.join(', ')}]` : ''} (verified: false)`
+          : `craft.link ${opName} HALT: ${linked.halt} (rolled back, prior state untouched)`;
+        report = {
+          ok: linked.ok, halt: linked.halt, cycle: linked.cycle,
+          order: linked.order, workspace: linked.workspace, verified: false,
+        };
+        arts = [{
+          fileName: 'craft-link.json', mimeType: 'application/json',
+          bytes: new TextEncoder().encode(JSON.stringify(report, null, 2)),
+        }];
+        ok = linked.ok;
+        workspace.craftLastTrack = 'brain';
+      } else
       if (cmd.startsWith('vision.') || (cmd.startsWith('craft.') && lastTrack === 'vision' && workspace.craftVisionState?.image)) {
         const vargs: Record<string, unknown> = { ...intent.args };
         // See->Analyze loop: auto-ingest active PNG (scene3d/visual/solid render)
@@ -1329,6 +1492,15 @@ export async function executeCraftCommand(
         }
         const r = executeCraftVisionCommand(cmd, vargs, workspace.craftVisionState ?? createCraftVisionState());
         workspace.craftVisionState = r.state; summary = r.summary; report = r.report; arts = r.artifacts; ok = r.report.ok;
+        if (ok && r.data && typeof r.data === 'object') {
+          const { mesh: _mesh, scene: _scene, heatmap: _hm, image: _img, svg: _svg, ...clean } =
+            r.data as Record<string, unknown>;
+          perception = {
+            tool: cmd, source: cmd,
+            label: vargs.symbol ? String(vargs.symbol) : undefined,
+            result: clean,
+          };
+        }
         workspace.craftLastTrack = 'vision';
         // Photo-to-3D handoff: stereo relief mesh / inverse-fit scene+solid
         // become the active editable solid3d/scene3d documents.
@@ -1391,6 +1563,23 @@ export async function executeCraftCommand(
         }
         const r = executeCraftPdfCommand(cmd, pargs, workspace.craftPdfState ?? createCraftPdfState());
         workspace.craftPdfState = r.state; summary = r.summary; report = r.report; arts = r.artifacts; ok = r.report.ok || (cmd === 'pdf.extract_tables' && arts.length > 0); // exact mismatch is a flagged finding, not a halt
+        if (r.data && typeof r.data === 'object' && (cmd === 'pdf.extract_tables' || cmd === 'pdf.extract_vectors')) {
+          const { cad: _cad, cleanup: _cleanup, json: _json, csv: _csv, ...clean } =
+            r.data as Record<string, unknown>;
+          const cadRaw = (r.data as Record<string, unknown>).cad as
+            Record<string, unknown> | undefined;
+          perception = {
+            tool: cmd, source: String(pargs.name ?? cmd),
+            result: cmd === 'pdf.extract_vectors'
+              ? {
+                ...clean,
+                cad: cadRaw
+                  ? { width: cadRaw.width, height: cadRaw.height, unit: cadRaw.unit }
+                  : undefined,
+              }
+              : clean,
+          };
+        }
         workspace.craftLastTrack = 'pdf';
         // vector extraction also seeds CAD state when CadIR returned
         const cadIr = (r.data as { cadIr?: unknown; cad?: unknown } | undefined)?.cadIr ?? (r.data as { cad?: unknown } | undefined)?.cad;
@@ -1401,6 +1590,12 @@ export async function executeCraftCommand(
         if (cmd === 'cad.extrude' && !sargs.spec && !sargs.points && workspace.craftArtState?.cad) sargs.cadIr = workspace.craftArtState.cad;
         const r = executeCraftSolidCommand(cmd, sargs, workspace.craftSolidState ?? createCraftSolidState());
         workspace.craftSolidState = r.state; summary = r.summary; report = r.report; arts = [...r.artifacts]; ok = r.report.ok;
+        if (ok && r.state.doc?.mesh) {
+          perception = {
+            tool: 'solid3d.inspect', source: 'solid3d.inspect',
+            result: inspectSolid(r.state.doc.mesh),
+          };
+        }
         workspace.craftLastTrack = 'solid3d';
         if (ok && (cmd === 'solid3d.pipe' || cmd === 'cad.extrude')) {
           const exp = executeCraftSolidCommand('solid3d.export', { format: 'stl,svg', name: 'solid' }, r.state);
@@ -1440,8 +1635,16 @@ export async function executeCraftCommand(
       for (const a of arts) {
         const rgba = a.mimeType === 'image/png' ? decodePngRgba(a.bytes) ?? undefined : undefined;
         const ing = await ingestFileIntoCraftWorkspace(ws, a.fileName, a.bytes, cmd, rgba);
-        ws = { ...ing.workspace, craftArtState: workspace.craftArtState, craftCodeState: workspace.craftCodeState, craftScene3dState: workspace.craftScene3dState, craftVisionState: workspace.craftVisionState, craftPdfState: workspace.craftPdfState, craftSolidState: workspace.craftSolidState, craftLastTrack: workspace.craftLastTrack };
+        ws = { ...ing.workspace, craftArtState: workspace.craftArtState, craftCodeState: workspace.craftCodeState, craftScene3dState: workspace.craftScene3dState, craftVisionState: workspace.craftVisionState, craftPdfState: workspace.craftPdfState, craftSolidState: workspace.craftSolidState, craftBrainState: workspace.craftBrainState, craftLastTrack: workspace.craftLastTrack };
         last = ing.artifact;
+      }
+      if (perception) {
+        if (last) last.perception = perception;
+        const brain = brainState();
+        brain.perception = [...brain.perception.filter((p) => p.tool !== perception!.tool), perception].slice(-12);
+        ws = { ...ws, craftBrainState: brain };
+      } else if (workspace.craftBrainState) {
+        ws = { ...ws, craftBrainState: workspace.craftBrainState };
       }
       const proofHash = last?.sha256 ?? await sha256Hex(`${cmd}:${summary}`);
       return {
@@ -3066,6 +3269,9 @@ export function serializeCraftWorkspaceForRpc(workspace: CraftWorkspaceState): R
     craftCodeState: workspace.craftCodeState ?? null,
     craftScene3dState: workspace.craftScene3dState ?? null,
     craftVisionState: workspace.craftVisionState ?? null,
+    craftPdfState: workspace.craftPdfState ?? null,
+    craftSolidState: workspace.craftSolidState ?? null,
+    craftBrainState: workspace.craftBrainState ?? null,
     craftLastTrack: workspace.craftLastTrack ?? null,
   };
 }
@@ -3142,6 +3348,9 @@ export function hydrateCraftWorkspaceFromRpc(raw: unknown): CraftWorkspaceState 
     craftCodeState: (r.craftCodeState as CraftCodeState | null | undefined) ?? null,
     craftScene3dState: (r.craftScene3dState as CraftScene3dState | null | undefined) ?? null,
     craftVisionState: (r.craftVisionState as CraftVisionState | null | undefined) ?? null,
+    craftPdfState: (r.craftPdfState as CraftPdfState | null | undefined) ?? null,
+    craftSolidState: (r.craftSolidState as CraftSolidState | null | undefined) ?? null,
+    craftBrainState: (r.craftBrainState as CraftBrainState | null | undefined) ?? null,
     craftLastTrack: typeof r.craftLastTrack === 'string' ? r.craftLastTrack : null,
   };
 }
@@ -3201,7 +3410,7 @@ function boolArg(val: unknown): boolean {
 }
 
 /**
- * Real deterministic executor binding ALL 73 Craft MCP tools (`[a-z0-9_]+`) directly
+ * Real deterministic executor binding ALL 75 Craft MCP tools (`[a-z0-9_]+`) directly
  * to `executeCraftCommand(...)` and the live `CraftWorkspaceState` (zero mocks).
  */
 export async function executeMcpToolCall(
@@ -3541,9 +3750,9 @@ export async function executeMcpToolCall(
     }
 
     default: {
-      const artCmd = mcpName.replace(/^(scene3d|solid3d|vision|code|motion|visual|cad|craft|pdf)_/, '$1.');
+      const artCmd = mcpName.replace(/^(scene3d|solid3d|vision|code|motion|visual|cad|craft|pdf|audit)_/, '$1.');
       if (/^(code|motion|visual|cad)\.(generate|create|edit|verify|export|extrude)$/.test(artCmd) || /^scene3d\.(create|edit|render|export|inspect)$/.test(artCmd) || /^vision\.(create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines|undistort|calibrate_3d|align_fft|stereo_depth|inverse_fit)$/.test(artCmd) || /^pdf\.(extract|extract_tables|extract_vectors|inspect)$/.test(artCmd) || /^solid3d\.(pipe|inspect|export|render|blueprint)$/.test(artCmd) ||
-          /^craft\.(undo|redo|history)$/.test(artCmd)) {
+          /^craft\.(undo|redo|history|link)$/.test(artCmd) || /^audit\.cross_modal$/.test(artCmd)) {
         return runIntent({ kind: 'ARTCRAFT', command: artCmd, args });
       }
       return makeErr(`Unknown Craft MCP tool "${mcpName}".`, { unknown: true });

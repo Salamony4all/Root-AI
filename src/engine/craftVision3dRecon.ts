@@ -691,7 +691,15 @@ export interface InverseFitResult {
   psnrDb: number;
   mdlScore: number;
   candidatesTried: number;
-  candidates: Array<{ kind: InverseKind; loss: number; mdlScore: number; silhouetteIoU: number }>;
+  candidates: Array<{
+    kind: InverseKind; loss: number; mdlScore: number; silhouetteIoU: number;
+    /** Interior shading-gradient curvature residual vs this kind's
+     *  analytic profile (planar-linear vs cylindrical-cosine). */
+    curvatureResidual: number;
+  }>;
+  /** Observed shading gradient-jump concentration (horizontal /
+   *  vertical top-3 share, 0..1): planar ridge ≈0.7, cosine ≈0.25. */
+  shadingCurvature: { horizontal: number; vertical: number };
   /** Side-by-side target | fitted | residual at the working grid. */
   image: VisionImage;
   fittedImage: VisionImage;
@@ -1025,6 +1033,87 @@ function nelderMead(
 const PARAM_COUNT: Record<InverseKind, number> = { sphere: 3, cylinder: 5, box: 7 };
 
 /**
+ * Interior shading-gradient curvature concentration of the target
+ * silhouette. A planar face is luminance-linear, so a box profile is
+ * piecewise-linear: its gradient jumps are concentrated at the ridge
+ * between faces (top-3 |Δgradient| share ≈ 0.7). A cylinder's cosine
+ * falloff spreads gradient change smoothly across the profile
+ * (share ≈ 0.25 horizontally, flat/planar vertically); a sphere
+ * spreads it in both directions. A flat profile (range < 8) is
+ * planar evidence (concentration 1). Deterministic, O(w·h) once per
+ * fit — discriminates box vs cylinder when silhouettes are
+ * near-identical rectangles. (A plain quadratic-coefficient κ
+ * misreads a two-face rotated box as curved; concentration does not.)
+ */
+export function shadingCurvature(
+  img: VisionImage, mask: Uint8Array,
+): { horizontal: number; vertical: number } {
+  const { width: w, height: h } = img;
+  const lum = luminance(img);
+  const profileKappa = (samples: Array<[number, number]>): number | null => {
+    if (samples.length < 8) return null;
+    let lo = Infinity, hi = -Infinity;
+    for (const [, l] of samples) { lo = Math.min(lo, l); hi = Math.max(hi, l); }
+    if (hi - lo < 8) return 1; // flat profile: planar
+    // Smooth 1spp shading noise / specular spikes before gradients:
+    // a true planar ridge survives [1,2,1] blur, pixel noise does not.
+    let prof = samples.map(([, l]) => l);
+    for (let pass = 0; pass < 2; pass++) {
+      prof = prof.map((v, i) =>
+        ((prof[Math.max(0, i - 1)] + 2 * v + prof[Math.min(prof.length - 1, i + 1)]) / 4));
+    }
+    const smoothed: Array<[number, number]> = samples.map(([u], i) => [u, prof[i]]);
+    const grads: number[] = [];
+    for (let i = 1; i < smoothed.length; i++)
+      grads.push(smoothed[i][1] - smoothed[i - 1][1]);
+    const jumps: number[] = [];
+    for (let i = 1; i < grads.length; i++)
+      jumps.push(Math.abs(grads[i] - grads[i - 1]));
+    const total = jumps.reduce((s, v) => s + v, 0);
+    if (total < 1e-9) return 1;
+    jumps.sort((a, b) => b - a);
+    const top3 = jumps.slice(0, 3).reduce((s, v) => s + v, 0);
+    return Math.min(1, top3 / total);
+  };
+  const median = (xs: number[]): number =>
+    xs.length ? xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)] : 0;
+  const hKappas: number[] = [], vKappas: number[] = [];
+  for (let y = 0; y < h; y++) {
+    const xs: number[] = [];
+    for (let x = 0; x < w; x++) if (mask[y * w + x]) xs.push(x);
+    if (xs.length < 10) continue;
+    const x0 = xs[0] + 2, x1 = xs[xs.length - 1] - 2;
+    if (x1 - x0 < 8) continue;
+    const samples: Array<[number, number]> = [];
+    for (let x = x0; x <= x1; x++)
+      samples.push([(2 * (x - x0)) / (x1 - x0) - 1, lum[y * w + x]]);
+    const k = profileKappa(samples);
+    if (k !== null) hKappas.push(k);
+  }
+  for (let x = 0; x < w; x++) {
+    const ys: number[] = [];
+    for (let y = 0; y < h; y++) if (mask[y * w + x]) ys.push(y);
+    if (ys.length < 10) continue;
+    const y0 = ys[0] + 2, y1 = ys[ys.length - 1] - 2;
+    if (y1 - y0 < 8) continue;
+    const samples: Array<[number, number]> = [];
+    for (let y = y0; y <= y1; y++)
+      samples.push([(2 * (y - y0)) / (y1 - y0) - 1, lum[y * w + x]]);
+    const k = profileKappa(samples);
+    if (k !== null) vKappas.push(k);
+  }
+  return { horizontal: round(median(hKappas)), vertical: round(median(vKappas)) };
+}
+
+/** Analytic expected gradient-jump concentration per primitive:
+ *  planar ridge-concentrated vs cosine-spread. */
+const EXPECTED_CURVATURE: Record<InverseKind, { horizontal: number; vertical: number }> = {
+  box: { horizontal: 0.7, vertical: 0.7 },
+  cylinder: { horizontal: 0.25, vertical: 0.85 },
+  sphere: { horizontal: 0.25, vertical: 0.25 },
+};
+
+/**
  * Light direction from foreground shading only: magnitude-weighted mean
  * luminance gradient inside the segmented silhouette (gradient points
  * toward the brighter side = toward the light). estimateLight over the
@@ -1130,9 +1219,16 @@ export function inverseFitVision(imgIn: VisionImage, opts: InverseFitOptions = {
   };
 
   const kinds: InverseKind[] = kindOpt === 'auto' ? ['sphere', 'cylinder', 'box'] : [kindOpt];
+  const curvature = shadingCurvature(work, seg.mask);
+  const curvatureResidualOf = (kind: InverseKind): number => {
+    const exp = EXPECTED_CURVATURE[kind];
+    return (Math.abs(curvature.horizontal - exp.horizontal)
+      + Math.abs(curvature.vertical - exp.vertical)) / 2;
+  };
   let candidatesTried = 0;
   const fitted: Array<{
     kind: InverseKind; p: number[]; eval: FitEval; mdlScore: number;
+    curvatureResidual: number;
   }> = [];
   for (const kind of kinds) {
     const seeds = seedsFor(kind)
@@ -1150,10 +1246,13 @@ export function inverseFitVision(imgIn: VisionImage, opts: InverseFitOptions = {
       if (!best || ev.loss < best.eval.loss) best = { p: result.p, eval: ev };
     }
     const b = best as { p: number[]; eval: FitEval };
+    const curvatureResidual = curvatureResidualOf(kind);
     fitted.push({
-      kind, p: b.p, eval: b.eval,
-      // Minimum description length: fit loss + per-parameter complexity.
-      mdlScore: b.eval.loss + 0.004 * PARAM_COUNT[kind],
+      kind, p: b.p, eval: b.eval, curvatureResidual,
+      // MDL: fit loss + per-parameter complexity + shading-curvature
+      // residual (small weight: tips near-identical silhouettes,
+      // never overrides a clear silhouette win).
+      mdlScore: b.eval.loss + 0.004 * PARAM_COUNT[kind] + 0.01 * curvatureResidual,
     });
   }
   fitted.sort((a, b) => a.mdlScore - b.mdlScore);
@@ -1336,7 +1435,9 @@ export function inverseFitVision(imgIn: VisionImage, opts: InverseFitOptions = {
     candidates: fitted.map((f) => ({
       kind: f.kind, loss: round(f.eval.loss), mdlScore: round(f.mdlScore),
       silhouetteIoU: round(f.eval.iou),
+      curvatureResidual: round(f.curvatureResidual),
     })),
+    shadingCurvature: curvature,
     image: side,
     fittedImage,
     workingWidth: ww, workingHeight: wh,

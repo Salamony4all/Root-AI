@@ -15,6 +15,11 @@
 
 import type { CraftArtifact } from './craftRuntime';
 import { sha256Hex } from './proof';
+import type { SoilAtom } from './soilIr';
+import {
+  auditCrossModal, compilePerceptionToSoilAtoms, compileTextSpec,
+  type AuditCrossModalInput, type CrossModalAudit, type PerceptionRecord,
+} from './craftBrainBridge';
 
 export interface GroundedCraftClaim {
   id: string;
@@ -23,7 +28,9 @@ export interface GroundedCraftClaim {
   numericValue?: number;
   unit?: string;
   sourceFile: string;
-  sourceLayer: 'svg_text' | 'ocr' | 'pdf_text' | 'docx_text' | 'table_stats' | 'metadata';
+  sourceLayer: 'svg_text' | 'ocr' | 'pdf_text' | 'docx_text' | 'table_stats' | 'metadata'
+    | 'vision_metric' | 'vision_symbol' | 'vision_3d' | 'pdf_table' | 'pdf_vector'
+    | 'solid3d_metric';
   arabicRootAnchor: string;
   rawLine: string;
 }
@@ -34,6 +41,9 @@ export interface CraftGroundedKnowledge {
   groundedAt: number;
   claims: GroundedCraftClaim[];
   proofHash: string;
+  /** Drop 3: perception compiled to Arabic-root SoilAtoms
+   *  (verified:false) for Tabayyun cross-modal audit. */
+  soilAtoms?: SoilAtom[];
 }
 
 const CLAIM_ROOT_MAP: ReadonlyArray<{ pattern: RegExp; root: string }> = [
@@ -320,6 +330,18 @@ export async function groundCraftArtifactToKnowledge(
     }
   }
 
+  // 6. Drop 3 eyes->brain: structured perception attached to the
+  // artifact (vision/pdf/solid3d result) compiles to SoilAtoms +
+  // grounded claims with explicit uncertainty / exact counts.
+  let soilAtoms: SoilAtom[] | undefined;
+  if (artifact.perception) {
+    const compiled = compilePerceptionToSoilAtoms({
+      visionResults: [artifact.perception as PerceptionRecord],
+    });
+    soilAtoms = compiled.atoms;
+    claims.push(...compiled.claims);
+  }
+
   const trimmed = claims.slice(0, 24);
   const canonical = JSON.stringify({
     file: artifact.fileName,
@@ -334,6 +356,7 @@ export async function groundCraftArtifactToKnowledge(
     groundedAt: Date.now(),
     claims: trimmed,
     proofHash,
+    ...(soilAtoms ? { soilAtoms } : {}),
   };
 }
 
@@ -471,5 +494,55 @@ export function queryGroundedCraftKnowledge(
     answerText:
       `Verified from grounded artifact ${primary.sourceFile}: ${primary.key} = ${primary.value}.\n` +
       detailLines,
+  };
+}
+
+/**
+ * Drop 3 brain-driven Q&A: EN/AR cross-modal questions over workspace
+ * perception ("Compare the door count in the plan against the BOQ",
+ * "هل عدد الأبواب في المخطط يطابق جدول الكميات؟", "Does the calibrated
+ * height exceed the 3 m limit?", "هل الارتفاع المقاس يتجاوز الحد
+ * المسموح 3 متر؟", "Audit the blueprint against the invoice and 3D
+ * model") route to auditCrossModal and answer with MUHKAM /
+ * MUTASHABIH / TAARUD + الفُرْقَان — or abstain honestly (matched:
+ * false) when the workspace carries no usable perception atoms.
+ */
+export function answerGroundedCraftQuestion(
+  question: string,
+  input: AuditCrossModalInput,
+): {
+  matched: boolean; verdict?: CrossModalAudit['verdict'];
+  answerText: string; answerAr?: string; audit?: CrossModalAudit;
+} {
+  const q = question.trim();
+  const crossModalIntent =
+    /\b(?:compare|audit|cross[- ]?(?:check|modal|verify)|match|against|exceed|within|limit|boq|invoice|blueprint|plan)\b/i.test(q)
+    || /(?:قارن|دقق|تدقيق|يطابق|تطابق|يتجاوز|الحد المسموح|جدول الكميات|المخطط|الفاتورة)/.test(q);
+  if (!crossModalIntent) return { matched: false, answerText: '' };
+
+  // A limit stated inside the question becomes an exact constraint.
+  const spec = compileTextSpec(
+    /\b(?:exceed|limit|maximum|max)\b|يتجاوز|الحد المسموح/i.test(q)
+      && !/\b(?:max|maximum|limit)\b|الحد الأقصى/i.test(q)
+      ? `max ${q}` : q,
+    'user-question',
+  );
+  const audit = auditCrossModal({
+    ...input,
+    // Only numeric spec atoms from the question itself; question prose
+    // compiled as generic soil claims would be noise, not evidence.
+    atoms: [...(input.atoms ?? []), ...spec.atoms.filter((a) => a.attr)],
+    constraints: [...(input.constraints ?? []), ...spec.constraints],
+  });
+  if (audit.verdict === 'HALT' || audit.atoms.length === 0) {
+    return {
+      matched: false, verdict: audit.verdict, audit,
+      answerText: `Abstaining: ${audit.haltReason ?? 'no usable perception atoms in the workspace yet'} (verified: false). Run vision/pdf/solid3d tools first, then ask again.`,
+      answerAr: 'أمتنع عن الإجابة: لا توجد ذرات إدراك قابلة للاستخدام في مساحة العمل بعد (غير متحقق).',
+    };
+  }
+  return {
+    matched: true, verdict: audit.verdict, audit,
+    answerText: audit.summaryEn, answerAr: audit.summaryAr,
   };
 }

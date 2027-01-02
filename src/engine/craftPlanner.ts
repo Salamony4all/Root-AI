@@ -20,6 +20,9 @@ import {
   GroundedCraftClaim,
 } from './craftGrounder';
 import { sha256Hex } from './proof';
+import {
+  auditCrossModal, type CrossModalAudit, type PerceptionRecord,
+} from './craftBrainBridge';
 
 export interface CraftGoalStep {
   id: string;
@@ -102,6 +105,9 @@ export interface CrossVerificationReport {
   discrepancies: CrossVerificationDiscrepancy[];
   arabicHeadline: string;
   proofHash: string;
+  /** Drop 3: Tabayyun cross-modal audit over grounded SoilAtoms +
+   *  attached perception (verified:false). */
+  crossModal?: CrossModalAudit;
 }
 
 /**
@@ -269,6 +275,14 @@ export async function crossVerifyCraftArtifacts(
     sha256: artifact.sha256,
   }));
 
+  // Drop 3: same grounded evidence through the Arabic algebraic brain.
+  const crossModal = auditCrossModal({
+    atoms: groundedForCompare.flatMap(({ grounded }) => grounded.soilAtoms ?? []),
+    visionResults: groundedForCompare
+      .map(({ artifact }) => artifact.perception as PerceptionRecord | undefined)
+      .filter((p): p is PerceptionRecord => Boolean(p)),
+  });
+
   if (groundedForCompare.length < 2) {
     const proofHash = await sha256Hex(`cross-verify:insufficient:${comparedFiles.map((f) => f.sha256).join(',')}`);
     return {
@@ -279,6 +293,7 @@ export async function crossVerifyCraftArtifacts(
         discrepancies: [],
         arabicHeadline: 'تَحَقُّقٌ مُتَقَاطِعٌ بَيْنَ المَلَفَّاتِ (قَابِلٌ لِلمُقَارَنَةِ عِنْدَ وُجُودِ مَلَفَّيْنِ)',
         proofHash,
+        crossModal,
       },
       updatedGrounded: updatedGrounded.slice(-10),
     };
@@ -415,6 +430,7 @@ export async function crossVerifyCraftArtifacts(
       discrepancies,
       arabicHeadline,
       proofHash,
+      crossModal,
     },
     updatedGrounded: updatedGrounded.slice(-10),
   };
@@ -541,6 +557,22 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
   if (/\b(?:auto[- ]?fix|self[- ]?heal|heal|fix)\b[\s\S]*\b(?:image|photo|render|contrast|exposure)\b|\b(?:improve|fix)\b[\s\S]*\bcontrast\b/i.test(cn) || /(?:اصلح|اصلاح)[\s\S]*تلقايي|تلقايي[\s\S]*(?:اصلح|اصلاح)|(?:حسن التباين|عالج الصورة)/.test(cn))
     return { title: 'Autonomous visual self-healing', pillar: 'HANDS', command: 'vision.auto_fix maxIters=4',
       rationale: 'Audit->repair->re-audit loop, monotonic objective rollback, before/after metrics, verified: false' };
+  // Drop 3 eyes<->brain: link + cross-modal audit route BEFORE the
+  // pdf/solid/scene/measure rules that share their nouns (blueprint,
+  // BOQ, height limit). Arabic on cn (أإآ->ا, ئ->ي).
+  if (/\blink\b[\s\S]*\b(?:blueprint|plan|drawing|solid|3d|model|audit)\b|\b(?:dependency|reactive)\s+(?:graph|dag|link)\b/i.test(cn)
+    || /(?:اربط|ربط)[\s\S]*(?:مخطط|نموذج|مجسم|تدقيق|ثلاثي)/.test(cn))
+    return { title: 'Link workspace nodes (reactive DAG)', pillar: 'LEGS',
+      command: 'craft.link op=propagate',
+      rationale: 'Journaled dependency DAG: Kahn topo sort, cycle HALT, atomic propagate/rollback, undo/redo' };
+  // NB: bare "audit invoice" is a writing/finance phrase ("write
+  // instructions to audit invoice payments") — invoice only counts
+  // with an explicit cross-modal counterpart (against/blueprint/...).
+  if (/\b(?:audit|cross[- ]?modal|compare|check|verify)\b[\s\S]*\b(?:boq|blueprint|plan|door count|height|limit|3d model|solid)\b|\b(?:audit|compare|check)\b[\s\S]*\binvoice\b[\s\S]*\b(?:against|blueprint|plan|boq|model)\b|\bdoes\b[\s\S]*\b(?:exceed|match)\b[\s\S]*\b(?:limit|boq|count|height)\b/i.test(cn)
+    || /(?:دقق|تدقيق|قارن)[\s\S]*(?:مخطط|فاتورة|جدول الكميات|نموذج|ابواب|أبواب)|هل[\s\S]*(?:يطابق|يتجاوز)[\s\S]*(?:جدول الكميات|الحد|ابواب|أبواب|ارتفاع)/.test(cn))
+    return { title: 'Cross-modal audit (Tabayyun)', pillar: 'EYES',
+      command: `audit.cross_modal spec="${escapeQuoted(c)}"`,
+      rationale: 'Perception SoilAtoms + exact BOQ/constraint intervals -> MUHKAM/MUTASHABIH/TAARUD + Furqan, verified: false' };
   if (/\b(?:stereo\s*depth|depth\s*map|disparity|stereo\s*(?:matching|vision))\b/i.test(cn) || /(?:عمق ستيريو|خريطة العمق|عمق مجسم)/.test(cn))
     return { title: 'Stereo depth (Census + SGM)', pillar: 'EYES', command: 'vision.stereo_depth compare=previous',
       rationale: 'Census cost + semi-global matching disparity/depth, LR occlusion mask, watertight relief mesh, verified: false' };
@@ -860,7 +892,8 @@ export function planNaturalLanguageCraftGoal(
 
   if (rawSteps.length === 0) return null;
 
-  const hasVerifyStep = rawSteps.some((s) => s.command === 'craft.verify' || s.command === 'craft.reconcile');
+  const hasVerifyStep = rawSteps.some((s) => s.command === 'craft.verify' || s.command === 'craft.reconcile'
+    || s.command.startsWith('audit.cross_modal') || s.command.startsWith('craft.link'));
   const distinctFamilies = countDistinctDocumentFamilies(workspace);
 
   // Strict anti-false-positive gate for unprefixed natural language:
@@ -870,7 +903,9 @@ export function planNaturalLanguageCraftGoal(
   //  - Explicit cross-file comparison/reconciliation (when workspace has artifacts or user asked to compare files)
   if (!explicitGoalCommand) {
     const isMultiStep = rawSteps.length >= 2;
-    const isCrossVerifyIntent = hasVerifyStep && (distinctFamilies >= 1 || /\b(?:files|documents|invoice|ledger|csv|pdf|conflict|mismatch)\b/i.test(trimmed));
+    const isCrossVerifyIntent = hasVerifyStep && (distinctFamilies >= 1
+      || rawSteps.some((s) => s.command.startsWith('audit.cross_modal') || s.command.startsWith('craft.link'))
+      || /\b(?:files|documents|invoice|ledger|csv|pdf|conflict|mismatch)\b/i.test(trimmed));
     if (!isMultiStep && !isCrossVerifyIntent) {
       return null;
     }

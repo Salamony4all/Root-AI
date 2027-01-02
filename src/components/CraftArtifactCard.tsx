@@ -498,6 +498,33 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
         </div>
       )}
 
+      {/* Drop 3 eyes<->brain: cross-modal audit verdict + link actions */}
+      {artifact.toolOrigin === 'audit.cross_modal' && (() => {
+        const verdict = artifact.fileName.match(/audit-cross-modal-(muhkam|mutashabih|taarud|halt)/i)?.[1]?.toUpperCase();
+        const badge: Record<string, string> = {
+          MUHKAM: 'مُحْكَم MUHKAM', MUTASHABIH: 'مُتَشَابِه MUTASHABIH',
+          TAARUD: 'تَعَارُض TAARUD', HALT: 'تَوَقُّف HALT',
+        };
+        return verdict ? (
+          <div data-testid="cross-modal-verdict" className="border-t border-slate-100 px-3.5 py-2 font-mono text-[11px] dark:border-slate-800">
+            <span className="rounded border border-slate-300 px-1.5 py-0.5 font-semibold dark:border-slate-600">
+              {badge[verdict]}
+            </span>
+            <span className="ml-2 text-slate-500 dark:text-slate-400">
+              exact BigInt deltas + الْفُرْقَان in scorecard · verified: false
+            </span>
+          </div>
+        ) : null;
+      })()}
+      {onRunCommand && (
+        <div data-testid="brain-actions" className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 px-3.5 py-2 font-mono text-[11px] dark:border-slate-800">
+          <span className="text-slate-500 dark:text-slate-400">Eyes↔Brain (verified: false):</span>
+          <button type="button" onClick={() => onRunCommand('/craft audit.cross_modal')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Cross-Modal Audit</button>
+          <button type="button" onClick={() => onRunCommand('/craft craft.link op=propagate')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Link Propagate</button>
+          <button type="button" onClick={() => onRunCommand('/craft craft.link op=inspect')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Link Inspect</button>
+        </div>
+      )}
+
       {/* Provenance footer */}
       <div className="border-t border-slate-100 bg-slate-50/50 px-3.5 py-1.5 font-mono text-[10px] tabular-nums text-slate-400 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-500">
         SHA-256 {artifact.sha256.slice(0, 24)}… · magic {inspection.magicHex} · verified: false until checks pass

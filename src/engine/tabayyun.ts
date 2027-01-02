@@ -1,6 +1,6 @@
 import { compileSoilClaims, normalizeSoilKey, TIER_RANK, weakestTier, type ProvenanceTier, type SoilAtom } from './soilIr';
 import {
-  parseQuantity, parseRational, mulRational, cmpRational, dimToString,
+  parseQuantity, parseRational, mulRational, addRational, subRational, cmpRational, dimToString,
   rationalToString, type Rational,
 } from './exactAlgebraSolver';
 
@@ -94,6 +94,22 @@ unit(['h', 'hr', 'hour', 'hours', 'ساعة', 'ساعات'], 's', 3600);
 unit(['day', 'days', 'يوم', 'أيام', 'ايام'], 's', 86400);
 unit(['year', 'years', 'سنة', 'سنوات', 'عام'], 's', 31557600);
 unit(['%', 'percent', 'بالمئة', 'بالمائة'], '%', 1);
+// Area -> m^2, volume -> m^3 (exact solver already covers m^2/cm2/mm^3
+// surface forms; these cover Arabic compound names it lacks).
+unit(['m^2', 'm2', 'متر_مربع', 'متر مربع'], 'm^2', 1);
+unit(['cm^2', 'cm2', 'سم2', 'سم^2'], 'm^2', 0.0001);
+unit(['mm^2', 'mm2', 'مم2', 'مم^2'], 'm^2', 0.000001);
+unit(['m^3', 'm3', 'متر_مكعب', 'متر مكعب'], 'm^3', 1);
+unit(['cm^3', 'cm3', 'سم3', 'سم^3'], 'm^3', 0.000001);
+unit(['mm^3', 'mm3', 'مم3', 'مم^3'], 'm^3', 0.000000001);
+// Discrete counts: exact BigInt equality, never % tolerance.
+unit(['count', 'pcs', 'unit', 'units', 'ea', 'each', 'عدد', 'قطعة', 'قطع'], 'count', 1);
+// Uncalibrated perception units stay their own dimension: a px/pt
+// measurement against a metric spec is a dimension mismatch, never
+// silently coerced into metres.
+unit(['px', 'pixel', 'pixels', 'بكسل'], 'px', 1);
+unit(['pt', 'point', 'points'], 'pt', 1);
+unit(['deg', 'degree', 'degrees', 'درجة', 'درجات'], 'deg', 1);
 /** Exact unit normalisation via exactAlgebraSolver.parseQuantity:
  *  compound/volume units share one dimension algebra, so
  *  2000 L == 2 m^3 and 36 km/h == 10 m/s exactly (BigInt rational,
@@ -102,8 +118,13 @@ unit(['%', 'percent', 'بالمئة', 'بالمائة'], '%', 1);
  *  translated into the same dimension string. */
 export function normalizeUnitExact(value: number, unitName: string):
     { rational: Rational; base: string; currencyCode?: string } | null {
-  const unit = unitName.trim().replace(/\.$/, '');
-  if (!unit) return null;
+  const rawUnit = unitName.trim().replace(/\.$/, '');
+  if (!rawUnit) return null;
+  // Arabic compound area/volume names -> exact-solver surface forms.
+  const unit = rawUnit
+    .replace(/^متر[_\s]مربع$/, 'm^2').replace(/^متر[_\s]مكعب$/, 'm^3')
+    .replace(/^سم2$/, 'cm^2').replace(/^مم2$/, 'mm^2')
+    .replace(/^سم3$/, 'cm^3').replace(/^مم3$/, 'mm^3');
   try {
     const q = parseQuantity(`${value} ${unit}`);
     return { rational: q.value, base: dimToString(q.dim),
@@ -121,6 +142,8 @@ export function normalizeUnitValue(value: number, unitName: string): { value: nu
 }
 
 const DIMENSION_KIND: Array<[RegExp, string, string]> = [
+  [/(area|مساحة)/, 'm^2', 'area'],
+  [/(count|doors|windows|columns|items|qty|quantity|عدد|أبواب|نوافذ|أعمدة|كمية)/, 'count', 'count'],
   [/(length|diameter|span|height|distance|width|depth|radius|طول|قطر|عرض|ارتفاع|مسافة|عمق|محيط)/, 'm', 'length'],
   [/(mass|weight|وزن|كتلة)/, 'kg', 'mass'],
   [/(duration|elapsed|مدة)/, 's', 'time'],
@@ -230,23 +253,50 @@ export function analyzeTabayyun(atoms: readonly SoilAtom[]): TabayyunReport {
         (na && nb ? ` (${na.base} vs ${nb.base})` : ' (unitless vs stated unit)'));
       continue;
     }
-    // Exact rational comparison with 1% relative tolerance:
+    // Exact rational comparison. Three regimes, in order:
+    //  1. discrete count / exactDiscrete with σ=0: exact BigInt
+    //     equality — 100 vs 101 doors is TAARUD, never 1%-forgiven.
+    //  2. either side carries uncertainty σ>0: exact rational interval
+    //     overlap |vA−vB| <= σA+σB (both converted to base units).
+    //  3. legacy continuous atoms without uncertainty: 1% tolerance.
     // 2000 L vs 2 m^3 is equality, never a float-factor near-miss.
     let differs: boolean; let normText = '';
-    if (na && nb) {
-      const diff = cmpRational(na.rational, nb.rational) >= 0
-        ? { num: na.rational.num * nb.rational.den - nb.rational.num * na.rational.den,
-            den: na.rational.den * nb.rational.den }
-        : { num: nb.rational.num * na.rational.den - na.rational.num * nb.rational.den,
-            den: na.rational.den * nb.rational.den };
-      const mag = cmpRational(
-        na.rational.num < 0n ? { num: -na.rational.num, den: na.rational.den } : na.rational,
-        nb.rational.num < 0n ? { num: -nb.rational.num, den: nb.rational.den } : nb.rational) >= 0
-        ? na.rational : nb.rational;
-      const magAbs = mag.num < 0n ? { num: -mag.num, den: mag.den } : mag;
-      differs = cmpRational(diff, { num: magAbs.num, den: magAbs.den * 100n }) > 0
-        && diff.num !== 0n;
-      normText = ` (normalised ${rationalToString(na.rational)} vs ${rationalToString(nb.rational)} ${na.base})`;
+    const sigA = Math.abs(A.a.attr!.uncertainty ?? 0);
+    const sigB = Math.abs(B.a.attr!.uncertainty ?? 0);
+    const unitless = !A.a.attr!.unit && !B.a.attr!.unit;
+    const ea = na ?? (unitless
+      ? { rational: parseRational(String(A.a.attr!.value)), base: '' } : null);
+    const eb = nb ?? (unitless
+      ? { rational: parseRational(String(B.a.attr!.value)), base: '' } : null);
+    if (ea && eb) {
+      const diffRaw = subRational(ea.rational, eb.rational);
+      const diff = diffRaw.num < 0n ? { num: -diffRaw.num, den: diffRaw.den } : diffRaw;
+      const discrete = (ea.base === 'count' || A.a.attr!.exactDiscrete || B.a.attr!.exactDiscrete)
+        && sigA === 0 && sigB === 0;
+      if (discrete) {
+        differs = diff.num !== 0n;
+        normText = ` (exact discrete count: ${rationalToString(ea.rational)} vs ${rationalToString(eb.rational)} ${ea.base || 'count'}, delta ${rationalToString(diff)})`;
+      } else if (sigA > 0 || sigB > 0) {
+        const sA = A.a.attr!.unit
+          ? normalizeUnitExact(sigA, A.a.attr!.unit)?.rational ?? parseRational(String(sigA))
+          : parseRational(String(sigA));
+        const sB = B.a.attr!.unit
+          ? normalizeUnitExact(sigB, B.a.attr!.unit)?.rational ?? parseRational(String(sigB))
+          : parseRational(String(sigB));
+        const tol = addRational(sA, sB);
+        differs = cmpRational(diff, tol) > 0;
+        const gap = differs ? subRational(diff, tol) : { num: 0n, den: 1n };
+        normText = ` (exact intervals [${rationalToString(subRational(ea.rational, sA))}, ${rationalToString(addRational(ea.rational, sA))}] vs [${rationalToString(subRational(eb.rational, sB))}, ${rationalToString(addRational(eb.rational, sB))}] ${ea.base}; |Δ| ${rationalToString(diff)} vs σA+σB ${rationalToString(tol)}${differs ? `, exact gap ${rationalToString(gap)}` : ', overlap'})`;
+      } else {
+        const mag = cmpRational(
+          ea.rational.num < 0n ? { num: -ea.rational.num, den: ea.rational.den } : ea.rational,
+          eb.rational.num < 0n ? { num: -eb.rational.num, den: eb.rational.den } : eb.rational) >= 0
+          ? ea.rational : eb.rational;
+        const magAbs = mag.num < 0n ? { num: -mag.num, den: mag.den } : mag;
+        differs = cmpRational(diff, { num: magAbs.num, den: magAbs.den * 100n }) > 0
+          && diff.num !== 0n;
+        normText = ` (normalised ${rationalToString(ea.rational)} vs ${rationalToString(eb.rational)} ${ea.base})`;
+      }
     } else {
       const va = A.a.attr!.value, vb = B.a.attr!.value;
       differs = Math.abs(va - vb) > Math.max(0.01 * Math.max(Math.abs(va), Math.abs(vb)), 1e-9);
