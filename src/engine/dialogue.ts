@@ -288,6 +288,7 @@ import {
   CorrespondenceDraft,
   detectAndRespondConversation,
   isIncomingCorrespondenceRequest,
+  isLetterDraftRequest,
   parseDraftRequest,
   tryRefineCorrespondenceDraft,
 } from './correspondence';
@@ -4530,7 +4531,10 @@ async function processDialogueTurnCore(
     const workspaceHasData = (nextState.craftWorkspace?.artifacts.length ?? 0) > 0
       || (nextState.craftWorkspace?.perceivedAtoms?.length ?? 0) > 0;
     isSpineDirectSolver = Boolean(
-      spineSolverIR && spineSolverKinds.has(spineSolverIR.kind)
+      // A letter/email drafting prompt that merely cites an invoice is
+      // correspondence -> doc.create, not a finance-ledger problem.
+      !isLetterDraftRequest(originalRawInput)
+      && spineSolverIR && spineSolverKinds.has(spineSolverIR.kind)
         && !(spineSolverMissing > 0 && (multiStepCraftGoal || workspaceHasData))
     );
     const craftIntent = isSpineDirectSolver
@@ -6000,7 +6004,7 @@ async function processDialogueTurnCore(
         const res = approveSkillBranches(branches, target);
         branches = res.branches;
         note = res.approved.length
-          ? `Approved ${res.approved.length} skill branch(es): ${res.approved.map((b) => b.name).join(', ')}. Live tool count is now ${getCraftToolRegistry({ ...ws, skillToolBranches: branches }).length} (83 base + approved branches), synced to MCP. Use one with /craft <name> spec="...".`
+          ? `Approved ${res.approved.length} skill branch(es): ${res.approved.map((b) => b.name).join(', ')}. Live tool count is now ${getCraftToolRegistry({ ...ws, skillToolBranches: branches }).length} (84 base + approved branches), synced to MCP. Use one with /craft <name> spec="...".`
           : `No pending skill branch matched "${target}".`;
       } else if (action === 'rollback') {
         const res = rollbackSkillBranches(branches, target);

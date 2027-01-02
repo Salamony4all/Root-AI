@@ -665,6 +665,159 @@ export function parseDraftRequest(
   };
 }
 
+
+// ============================================================================
+// 3B. DOMAIN LETTER COMPOSER (slot extraction -> structured letter document)
+// ============================================================================
+
+export interface DomainLetter {
+  subject: string;
+  /** Full letter text, paragraphs separated by blank lines. */
+  body: string;
+  recipient: string;
+  category: CorrespondenceCategory;
+  tone: CorrespondenceTone | 'firm';
+  language: 'EN' | 'AR';
+  slots: {
+    invoice?: string;
+    amount?: string;
+    deadlineDays?: number;
+    reference?: string;
+  };
+  /** Slot names the prompt did not supply (never fabricated). */
+  missing: string[];
+}
+
+/** True when a prompt asks to draft/write a letter/email/memo/notice. */
+export function isLetterDraftRequest(text: string): boolean {
+  const t = text.trim();
+  if (/^\/(?:draft|compose|email|letter|memo)\b/i.test(t)) return true;
+  if (/\b(?:draft|write|compose|prepare|create|generate)\b[\s\S]{0,60}?\b(?:letter|email|memo|notice|correspondence|reply|proposal|invitation|reminder)\b/i.test(t)) return true;
+  const bare = stripDiacritics(t);
+  return /(?:اكتب|صغ|صيغ|جهز|اعد|أعد)\s+(?:لي\s+)?(?:رسالة|ايميل|خطاب|مذكرة|رد|بريد|مراسلة)/.test(bare);
+}
+
+function extractLetterRecipient(text: string): string | null {
+  // "to contractor Falcon Builders," / "to Mr. Ahmed Al-Said regarding"
+  const m = text.match(
+    /\bto\s+(?:the\s+)?(?:contractor|client|company|supplier|vendor|consultant|manager|director|mr\.?|ms\.?|mrs\.?|dr\.?|eng\.?)?\s*([A-Z][A-Za-z0-9&.'-]*(?:\s+(?:[A-Z][A-Za-z0-9&.'-]*|&|and|of|the)){0,4}?)(?=\s*(?:,|;|\bcite\b|\babout\b|\bregarding\b|\bconcerning\b|\bamount\b|\binvoice\b|\bfor\b|\basking\b|\brequesting\b|$))/i
+  );
+  if (m && m[1] && !/^(?:confirm|explain|request|follow|me|us)$/i.test(m[1].trim())) {
+    return m[1].trim().replace(/\s+/g, ' ');
+  }
+  const bare = stripDiacritics(text);
+  const ar = bare.match(/(?:إلى|الى)\s+(?:المقاول|الشركة|العميل|المورد|المهندس|المدير)?\s*([\u0600-\u06FF]+(?:\s+[\u0600-\u06FF]+){0,3}?)(?=\s*(?:،|,|بخصوص|بشان|بشأن|عن|$))/);
+  if (ar && ar[1]) return ar[1].trim();
+  const known = extractRecipient(text);
+  return known.en !== 'Recipient' ? known.en : null;
+}
+
+/**
+ * Compose a structured domain letter from a natural-language prompt.
+ * Deterministic slot extraction (recipient / invoice / amount / deadline /
+ * reference) + category/tone classification; every figure in the letter
+ * comes verbatim from the prompt — missing slots are named, never invented.
+ */
+export function composeDomainLetter(prompt: string): DomainLetter {
+  const text = prompt.trim();
+  const isAr = /[\u0600-\u06FF]/.test(text)
+    && !/\b(?:in english|english letter)\b/i.test(text);
+  const category = detectCategory(text);
+  const firm = /\b(?:firm|strict|final notice|urgent)\b/i.test(text) || /(?:حازم|نهائي|عاجل)/.test(stripDiacritics(text));
+  const tone: DomainLetter['tone'] = firm ? 'firm' : detectTone(text);
+  const recipient = extractLetterRecipient(text);
+  const invoice = text.match(/\binvoice\s*(?:no\.?|number|#)?\s*([A-Za-z0-9][A-Za-z0-9/-]*)/i)?.[1]
+    ?? text.match(/فاتورة\s*(?:رقم)?\s*([0-9][0-9/-]*)/)?.[1];
+  const amount = text.match(/\b(OMR|USD|EUR|GBP|AED|SAR|QAR|KWD|BHD|\$|€|£)\s*([0-9][0-9,]*(?:\.[0-9]+)?)/i)
+    ? `${text.match(/\b(OMR|USD|EUR|GBP|AED|SAR|QAR|KWD|BHD|\$|€|£)\s*([0-9][0-9,]*(?:\.[0-9]+)?)/i)![1].toUpperCase()} ${text.match(/\b(OMR|USD|EUR|GBP|AED|SAR|QAR|KWD|BHD|\$|€|£)\s*([0-9][0-9,]*(?:\.[0-9]+)?)/i)![2].replace(/,+$/, '')}`
+    : text.match(/\b([0-9][0-9,]*(?:\.[0-9]+)?)\s*(OMR|USD|EUR|GBP|AED|SAR|QAR|KWD|BHD|rials?|dollars?)\b/i)
+      ? `${text.match(/\b([0-9][0-9,]*(?:\.[0-9]+)?)\s*(OMR|USD|EUR|GBP|AED|SAR|QAR|KWD|BHD|rials?|dollars?)\b/i)![2].toUpperCase()} ${text.match(/\b([0-9][0-9,]*(?:\.[0-9]+)?)\s*(OMR|USD|EUR|GBP|AED|SAR|QAR|KWD|BHD|rials?|dollars?)\b/i)![1].replace(/,+$/, '')}`
+      : text.match(/(?:مبلغ|بمبلغ)\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(ريال|دولار|درهم)?/)?.[1];
+  const deadlineDays = (() => {
+    const m = text.match(/\b(\d{1,3})\s*[- ]?days?\b/i)
+      ?? text.match(/(?:خلال|مهلة)\s*(\d{1,3})\s*(?:يوم|أيام|ايام)/)
+      ?? text.match(/(\d{1,3})\s*(?:يوم|أيام|ايام)/);
+    return m ? Number(m[1]) : undefined;
+  })();
+  const reference = text.match(/\b(?:ref(?:erence)?|contract|purchase order|po)\b\s*(?:no\.?|#)?\s*([A-Za-z0-9][A-Za-z0-9/-]*)/i)?.[1];
+  const missing: string[] = [];
+  if (!recipient) missing.push('recipient');
+  if (!invoice && (category === 'PAYMENT_INVOICE' || category === 'DELAY_NOTICE')) missing.push('invoice');
+  if (!amount && category === 'PAYMENT_INVOICE') missing.push('amount');
+
+  const paymentDelay = /\bpayment\b/i.test(text) && /\b(?:delay|late|overdue)\b/i.test(text);
+  const subjectEn = paymentDelay
+    ? `Payment Delay${invoice ? ` — Invoice ${invoice}` : ''}`
+    : category === 'PAYMENT_INVOICE' ? `Outstanding Payment${invoice ? ` — Invoice ${invoice}` : ''}`
+    : category === 'DELAY_NOTICE' ? 'Notice of Delay'
+    : category === 'CONTRACT_COMPLIANCE' ? 'Contract Compliance'
+    : category === 'MEETING_REQUEST' ? 'Meeting Request'
+    : category === 'APOLOGY' ? 'Apology'
+    : category === 'COMPLAINT_ESCALATION' ? 'Formal Complaint'
+    : category === 'APPROVAL_CONFIRMATION' ? 'Approval Confirmation'
+    : 'Formal Letter';
+  const subjectAr = paymentDelay || category === 'PAYMENT_INVOICE'
+    ? `تأخر السداد${invoice ? ` — فاتورة ${invoice}` : ''}`
+    : category === 'DELAY_NOTICE' ? 'إشعار تأخير'
+    : 'خطاب رسمي';
+
+  const paras: string[] = [];
+  if (isAr) {
+    paras.push(`الموضوع: ${subjectAr}`);
+    paras.push(recipient ? `السادة ${recipient} المحترمين،` : 'السادة المحترمين،');
+    paras.push('تحية طيبة وبعد،');
+    const facts: string[] = [];
+    if (invoice) facts.push(`الفاتورة رقم ${invoice}`);
+    if (amount) facts.push(`بمبلغ ${amount}`);
+    if (reference) facts.push(`مرجع ${reference}`);
+    paras.push(
+      paymentDelay || category === 'PAYMENT_INVOICE'
+        ? `نلفت عنايتكم إلى تأخر سداد المستحقات${facts.length ? ` الخاصة بـ${facts.join('، ')}` : ''}، ونطلب تسوية المبلغ المستحق دون مزيد من التأخير.`
+        : `نكتب إليكم بخصوص ${subjectAr}${facts.length ? ` (${facts.join('، ')})` : ''}.`
+    );
+    if (deadlineDays) {
+      paras.push(`نرجو إتمام السداد خلال ${deadlineDays} يوماً من تاريخ هذا الخطاب${firm ? '، وإلا سنضطر لاتخاذ الإجراءات النظامية اللازمة لحفظ حقوقنا' : ''}.`);
+    } else if (firm) {
+      paras.push('نرجو المعالجة الفورية، وإلا سنضطر لاتخاذ الإجراءات النظامية اللازمة لحفظ حقوقنا.');
+    }
+    paras.push('نشكر تعاونكم، ونتطلع إلى ردكم الكريم.');
+    paras.push('وتفضلوا بقبول فائق الاحترام،');
+  } else {
+    paras.push(`Subject: ${subjectEn}`);
+    paras.push(recipient ? `Dear ${recipient},` : 'Dear Sir/Madam,');
+    const facts: string[] = [];
+    if (invoice) facts.push(`invoice ${invoice}`);
+    if (amount) facts.push(`amounting to ${amount}`);
+    if (reference) facts.push(`reference ${reference}`);
+    paras.push(
+      paymentDelay || category === 'PAYMENT_INVOICE'
+        ? `We write regarding the delayed payment${facts.length ? ` for ${facts.join(', ')}` : ''}, which remains outstanding. We request settlement of the amount due without further delay.`
+        : category === 'DELAY_NOTICE'
+          ? `We write to formally notify you of a delay${facts.length ? ` concerning ${facts.join(', ')}` : ''} and to request a recovery plan.`
+          : `We write regarding ${subjectEn.toLowerCase()}${facts.length ? ` (${facts.join(', ')})` : ''}.`
+    );
+    if (deadlineDays) {
+      paras.push(
+        `Please complete payment within ${deadlineDays} days of the date of this letter${firm ? ', failing which we will pursue the remedies available to us under the contract' : ''}.`
+      );
+    } else if (firm) {
+      paras.push('Please treat this matter as urgent, failing which we will pursue the remedies available to us under the contract.');
+    }
+    paras.push('Thank you for your attention to this matter. We look forward to your prompt response.');
+    paras.push('Yours faithfully,');
+  }
+  return {
+    subject: isAr ? subjectAr : subjectEn,
+    body: paras.join('\n\n'),
+    recipient: recipient ?? '',
+    category,
+    tone,
+    language: isAr ? 'AR' : 'EN',
+    slots: { invoice, amount, deadlineDays, reference },
+    missing,
+  };
+}
+
 function collectKbGroundingNotes(
   facts: VerifiedFact[],
   quantStore?: QuantTemporalStore

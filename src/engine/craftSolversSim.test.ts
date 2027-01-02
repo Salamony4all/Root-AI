@@ -298,13 +298,13 @@ test('sim.truss2d: closed-form reactions/forces, equilibrium <1e-6, yield, mecha
   assert.equal(mech.status, 'HALT');
 });
 
-test('Drop 4 wiring: registry 83, MCP sync, planner EN/AR, runtime + cross-modal audit', async () => {
+test('Drop 4 wiring: registry 84, MCP sync, planner EN/AR, runtime + cross-modal audit', async () => {
   const names = CRAFT_TOOL_REGISTRY.map((t) => t.name);
-  assert.equal(names.length, 83);
+  assert.equal(names.length, 84);
   for (const n of ['solve.lp', 'solve.cpm', 'solve.nest2d', 'sim.stability', 'sim.truss2d'])
     assert.ok(names.includes(n), n);
   const mcp = listMcpTools(CRAFT_TOOL_REGISTRY);
-  assert.equal(mcp.length, 83);
+  assert.equal(mcp.length, 84);
   for (const n of ['solve_lp', 'solve_cpm', 'solve_nest2d', 'sim_stability', 'sim_truss2d']) {
     assert.ok(mcp.some((t) => t.name === n), n);
     assert.match(n, /^[a-z0-9_]+$/);

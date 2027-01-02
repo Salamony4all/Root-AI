@@ -22,6 +22,7 @@ import {
 } from './craftInspector';
 import { mizanApiFetch } from './apiSession';
 import {
+  createDocxDocument,
   createPdfDocument,
   createSvgBarChart,
   createWavAudio,
@@ -72,6 +73,7 @@ import { solveLpExact, solveCpmSchedule, solveNest2d } from './craftSolvers';
 import { simulateStability, simulateTruss2d } from './craftSim';
 import { solveFinanceExact, simulateBeam, solveAssignmentExact } from './craftBranches';
 import { normalizeToMizanIR } from './irNormalizer';
+import { composeDomainLetter, isLetterDraftRequest } from './correspondence';
 import {
   renderBranchStepCommand, skillBranchToolDefs,
   type SkillToolBranch,
@@ -217,6 +219,25 @@ export const CRAFT_TOOL_REGISTRY: ReadonlyArray<CraftToolDef> = [
     destructive: false,
     example: '/craft pdf.from_workspace',
     inputSchema: { type: 'object', properties: { title: { type: 'string' } } },
+  },
+  {
+    name: 'doc.create',
+    pillar: 'HANDS',
+    inspiredBy: 'storytold/wordcraft office documents',
+    title: 'Create Word / PDF Document',
+    description: 'Generate a real downloadable DOCX (OOXML) and/or PDF document from a title/body or a natural-language domain letter prompt (recipient/invoice/amount/deadline slots extracted verbatim, missing slots named).',
+    readOnly: false,
+    destructive: false,
+    example: '/craft doc.create format=both spec="Draft a formal payment-delay letter to contractor Falcon Builders, cite invoice 104, amount OMR 12,500, 14-day deadline, firm tone"',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        format: { type: 'string', enum: ['docx', 'pdf', 'both'] },
+        spec: { type: 'string' },
+        title: { type: 'string' },
+        body: { type: 'string' },
+      },
+    },
   },
   {
     name: 'audio.synthesize',
@@ -590,7 +611,7 @@ export const CRAFT_PRIMITIVE_NAMES: ReadonlySet<string> = new Set(
   CRAFT_TOOL_REGISTRY.map((t) => t.name)
 );
 
-/** Live registry: 83 base primitives + approved skill branches (dynamic). */
+/** Live registry: 84 base primitives + approved skill branches (dynamic). */
 export function getCraftToolRegistry(
   workspace?: CraftWorkspaceState | null
 ): CraftToolDef[] {
@@ -709,6 +730,7 @@ export type ParsedCraftIntent =
   | { kind: 'PHOTO_HISTOGRAM' }
   | { kind: 'PDF_CREATE'; title: string; body: string; subtitle?: string }
   | { kind: 'PDF_FROM_WORKSPACE'; title?: string }
+  | { kind: 'DOC_CREATE'; format: 'docx' | 'pdf' | 'both'; spec: string; title?: string; body?: string }
   | { kind: 'AUDIO_SYNTH'; mode: 'chime' | 'chord' | 'sine' | 'arpeggio'; freq: number; duration: number }
   | { kind: 'VECTOR_CHART'; title: string; dataPairs?: Array<{ label: string; value: number }> }
   | { kind: 'GRID_CONVERT'; target?: 'json' | 'csv' }
@@ -882,6 +904,19 @@ export function parseCraftCommandIntent(
         title: kv.title || 'Mizan Craft Report',
         body: kv.body || (kv.title ? 'Generated deterministically by Mizan Craft PDF 1.4 Writer.' : fallbackText || 'Generated deterministically by Mizan Craft PDF 1.4 Writer.'),
         subtitle: kv.subtitle,
+      };
+    }
+    if (/^doc\.create(?:\s|$)/i.test(body)) {
+      const kv = parseKeyValues(body);
+      const fmtRaw = (kv.format ?? 'docx').toLowerCase();
+      const format = (fmtRaw === 'pdf' || fmtRaw === 'both' ? fmtRaw : 'docx') as 'docx' | 'pdf' | 'both';
+      const fallbackText = body.replace(/^doc\.create\s*/i, '').replace(/\bformat\s*=\s*\S+/i, '').trim();
+      return {
+        kind: 'DOC_CREATE',
+        format,
+        spec: kv.spec || fallbackText,
+        title: kv.title,
+        body: kv.body,
       };
     }
     if (/^audio\.synthesize(?:\s|$)/i.test(body)) {
@@ -2415,6 +2450,62 @@ export async function executeCraftCommand(
     };
   }
 
+  // 5B. DOC.CREATE (HANDS — Word DOCX / PDF letter & document authoring)
+  if (intent.kind === 'DOC_CREATE') {
+    const letter = !intent.body && isLetterDraftRequest(intent.spec)
+      ? composeDomainLetter(intent.spec)
+      : null;
+    const title = intent.title || letter?.subject || 'Mizan Document';
+    const bodyText = intent.body || letter?.body || intent.spec;
+    if (!bodyText.trim()) {
+      const proofHash = await sha256Hex('doc.create:empty');
+      return {
+        status: 'HALTED',
+        summaryText: 'doc.create HALTED: provide spec="..." (a letter prompt) or title/body.',
+        arabicHeadline: 'تَأْلِيفُ وَثِيقَة (و-ث-ق)',
+        toolName: 'doc.create',
+        workspace,
+        suggestedActions: buildCraftFollowUpActions(null, workspace),
+        proofHash,
+      };
+    }
+    const stem = (letter
+      ? `${letter.category.toLowerCase().replace(/_/g, '-')}-letter${letter.slots.invoice ? `-${letter.slots.invoice}` : ''}`
+      : title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)) || 'mizan-document';
+    const paragraphs = [`# ${title}`, ...bodyText.split(/\n{2,}/).map((x) => x.trim()).filter(Boolean)];
+    let ws = workspace;
+    const made: CraftArtifact[] = [];
+    if (intent.format === 'docx' || intent.format === 'both') {
+      const docx = createDocxDocument({ title, subject: letter?.subject, paragraphs });
+      const ing = await ingestFileIntoCraftWorkspace(ws, `${stem}.docx`, docx.bytes, 'doc.create');
+      ws = ing.workspace; made.push(ing.artifact);
+    }
+    if (intent.format === 'pdf' || intent.format === 'both') {
+      const pdf = createPdfDocument({
+        title,
+        subtitle: letter ? `To: ${letter.recipient || 'Recipient'} · ${letter.tone}` : undefined,
+        sections: [{ heading: letter ? 'Letter' : 'Document', body: bodyText }],
+        footerNote: 'Generated deterministically by Mizan doc.create (verified: false — review before sending).',
+      });
+      const ing = await ingestFileIntoCraftWorkspace(ws, `${stem}.pdf`, pdf.bytes, 'doc.create');
+      ws = ing.workspace; made.push(ing.artifact);
+    }
+    const last = made[made.length - 1];
+    const slotLine = letter
+      ? ` Recipient: ${letter.recipient || '(missing)'}${letter.slots.invoice ? ` · Invoice: ${letter.slots.invoice}` : ''}${letter.slots.amount ? ` · Amount: ${letter.slots.amount}` : ''}${letter.slots.deadlineDays ? ` · Deadline: ${letter.slots.deadlineDays} days` : ''} · Tone: ${letter.tone}.${letter.missing.length ? ` Missing slots (not fabricated): ${letter.missing.join(', ')}.` : ''}`
+      : '';
+    return {
+      status: 'VERIFIED',
+      summaryText: `Authored ${made.map((a) => `${a.fileName} (${a.byteLength.toLocaleString()} bytes)`).join(' + ')} — "${title}".${slotLine} Ready to download; review before sending (verified: false).`,
+      arabicHeadline: `تَأْلِيفُ وَثِيقَة (ك-ت-ب · و-ث-ق): ${made.map((a) => a.fileName).join(', ')}`,
+      toolName: 'doc.create',
+      workspace: ws,
+      artifact: last,
+      suggestedActions: buildCraftFollowUpActions(last, ws),
+      proofHash: last.sha256,
+    };
+  }
+
   // 6. AUDIO.SYNTHESIZE (HANDS)
   if (intent.kind === 'AUDIO_SYNTH') {
     const wav = createWavAudio({
@@ -3907,7 +3998,7 @@ function boolArg(val: unknown): boolean {
 }
 
 /**
- * Real deterministic executor binding ALL 83 Craft MCP tools (`[a-z0-9_]+`) directly
+ * Real deterministic executor binding ALL 84 Craft MCP tools (`[a-z0-9_]+`) directly
  * to `executeCraftCommand(...)` and the live `CraftWorkspaceState` (zero mocks).
  */
 export async function executeMcpToolCall(
@@ -4073,6 +4164,17 @@ export async function executeMcpToolCall(
       return runIntent({
         kind: 'GRID_CONVERT',
         target: t === 'json' || t === 'csv' ? t : undefined,
+      });
+    }
+
+    case 'doc_create': {
+      const fmtRaw = (strArg(args.format) || 'docx').toLowerCase();
+      return runIntent({
+        kind: 'DOC_CREATE',
+        format: fmtRaw === 'pdf' || fmtRaw === 'both' ? fmtRaw : 'docx',
+        spec: strArg(args.spec),
+        title: strArg(args.title) || undefined,
+        body: strArg(args.body) || undefined,
       });
     }
 

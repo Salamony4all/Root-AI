@@ -23,7 +23,7 @@ import { sha256Hex } from './proof';
 import {
   auditCrossModal, type CrossModalAudit, type PerceptionRecord,
 } from './craftBrainBridge';
-import { isIncomingCorrespondenceRequest } from './correspondence';
+import { isIncomingCorrespondenceRequest, isLetterDraftRequest } from './correspondence';
 
 export interface CraftGoalStep {
   id: string;
@@ -519,15 +519,16 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
 
   // 0. Explicit export clauses route to export tools, never duplicate create.
   {
-    const fmt = (cn.match(/\b(dxf|pdf|png|svg|lottie|apng|obj|gltf|json|stl|csv)\b/i)?.[1] ?? '').toLowerCase();
+    const fmt = (cn.match(/\b(dxf|pdf|png|svg|lottie|apng|obj|gltf|json|stl|csv|docx)\b/i)?.[1] ?? '').toLowerCase();
     const isExport = /\bexport\b/i.test(cn) || /(?:صدر|تصدير)/.test(cn);
     if (isExport && fmt && !(fmt === 'png' && /\d\s*x|rasterize/i.test(cn)) && !(fmt === 'pdf' && /\breport\b/i.test(cn))) {
       const sceneCtx = /\b(?:scene3d|3d|scene|model|mesh)\b/i.test(cn) || /(?:مشهد|ثلاثي|نموذج)/.test(cn);
-      const cadCtx = /\b(?:cad|drawing|draft|blueprint)\b/i.test(cn) || /(?:رسم هندسي|مخطط هندسي)/.test(cn);
+      const cadCtx = /\b(?:cad|drawing|blueprint)\b|\bdraft\b[\s\S]*\b(?:drawing|blueprint|plan)\b/i.test(cn) || /(?:رسم هندسي|مخطط هندسي)/.test(cn);
       const motionCtx = /\b(?:motion|animation|timeline)\b/i.test(cn) || /(?:حركة|تحريك)/.test(cn);
       const visionCtx = /\b(?:vision|pixel|image analysis)\b/i.test(cn) || /(?:رؤية|بكسل|تحليل الصورة)/.test(cn);
       const solidCtx = /\b(?:solid3d|solid|stl|extrude|pipe)\b/i.test(cn) || /(?:مجسم|بثق)/.test(cn);
-      const cmd = fmt === 'stl' || (solidCtx && ['obj','gltf','svg'].includes(fmt)) ? 'solid3d.export'
+      const cmd = fmt === 'docx' ? 'doc.create'
+        : fmt === 'stl' || (solidCtx && ['obj','gltf','svg'].includes(fmt)) ? 'solid3d.export'
         : visionCtx && (fmt === 'png' || fmt === 'svg' || fmt === 'json') ? 'vision.export'
         : fmt === 'obj' || fmt === 'gltf' || (sceneCtx && (fmt === 'png' || fmt === 'apng')) ? 'scene3d.export'
         : fmt === 'dxf' || (cadCtx && (fmt === 'pdf' || fmt === 'svg')) ? 'cad.export'
@@ -586,6 +587,18 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
     return { title: 'Truss structural analysis (FEA)', pillar: 'EYES',
       command: `sim.truss2d spec="${escapeQuoted(c)}"`,
       rationale: 'Direct stiffness K u = F, reactions/member forces/stress + equilibrium certificate, mechanism HALT' };
+  // Domain letter/email/memo drafting routes to doc.create BEFORE the
+  // finance/CAD rules that share its nouns (invoice, draft). Format
+  // words in the clause pick docx/pdf/both; default docx.
+  if ((isLetterDraftRequest(c) && /\b(?:docx|pdf|word\s+(?:file|document))\b/i.test(cn))
+    || /\b(?:docx|word\s+(?:file|document))\b/i.test(cn)) {
+    const wantsDocx = /\b(?:docx|word)\b/i.test(cn);
+    const wantsPdf = /\bpdf\b/i.test(cn);
+    const format = wantsDocx && wantsPdf ? 'both' : wantsPdf && !wantsDocx ? 'pdf' : 'docx';
+    return { title: `Draft letter/document (${format.toUpperCase()})`, pillar: 'HANDS',
+      command: `doc.create format=${format} spec="${escapeQuoted(c)}"`,
+      rationale: 'Slot-extracted domain letter (recipient/invoice/amount/deadline verbatim) -> real DOCX/PDF artifact, verified: false' };
+  }
   // Part B branches route before audit/solid/scene noun collisions.
   if ((/\b(?:invoice|ledger)\b[\s\S]*\b(?:discount|tax|vat|total|subtotal)\b/i.test(cn)
       && /[\d$%]/.test(cn))
@@ -676,7 +689,7 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
   }
   if (/\b(?:motion|animation|animate|timeline|lottie|apng)\b|(?:حركة|تحريك|رسوم متحركة)/i.test(c))
     return { title: 'Create motion timeline', pillar: 'HANDS', command: `motion.create spec="${escapeQuoted(c)}"`, rationale: 'MotionIR exact rational timeline, SVG/Lottie/APNG render' };
-  if (/\b(?:cad|drawing|draft|blueprint|dxf|dimension)\b|(?:رسم هندسي|مخطط|أبعاد)/i.test(c))
+  if (/\b(?:cad|drawing|blueprint|dxf|dimension)\b|\bdraft\b[\s\S]*\b(?:drawing|blueprint|plan|cad)\b|(?:رسم هندسي|مخطط|أبعاد)/i.test(c))
     return { title: 'Create CAD drawing', pillar: 'HANDS', command: `cad.create spec="${escapeQuoted(c)}"`, rationale: 'Parametric exact mm/cm drafting, DXF/SVG/PDF export' };
   if (/\b(?:visual|layout|diagram|poster|ui|design)\b[\s\S]*\b(?:create|make|design|draw)\b|\b(?:create|make|design|draw)\b[\s\S]*\b(?:visual|layout|diagram|poster|ui)\b|(?:انشي|صمم|ارسم|ابني|ابن|ولد)[\s\S]*(?:تصميم|مخطط|واجهة|ملصق)/i.test(cn))
     return { title: 'Create visual layout', pillar: 'HANDS', command: `visual.create spec="${escapeQuoted(c)}"`, rationale: 'VisualIR exact geometry + layout constraints, SVG/PNG/PDF' };
@@ -937,6 +950,25 @@ export function planNaturalLanguageCraftGoal(
   // for a separate pipeline action (export/create/parse/...).
   {
     const cnAll = normalizeArabicForPlanning(trimmed);
+    // Letter/document prompts must reach doc.create whole — clause
+    // splitting would fragment recipient/invoice/amount/deadline slots
+    // and the export clause would lose the letter body.
+    if ((isLetterDraftRequest(trimmed) && /\b(?:docx|pdf|word\s+(?:file|document))\b/i.test(cnAll))
+      || (/\b(?:docx|word\s+(?:file|document))\b/i.test(cnAll)
+        && /\b(?:generate|create|make|draft|write|export)\b/i.test(cnAll))) {
+      const wantsDocx = /\b(?:docx|word)\b/i.test(cnAll);
+      const wantsPdf = /\bpdf\b/i.test(cnAll);
+      const format = wantsDocx && wantsPdf ? 'both' : wantsPdf && !wantsDocx ? 'pdf' : 'docx';
+      const step: CraftGoalStep = {
+        id: 'step-01',
+        title: `Draft letter/document (${format.toUpperCase()})`,
+        pillar: 'HANDS',
+        command: `doc.create format=${format} spec="${escapeQuoted(trimmed)}"`,
+        rationale: 'Slot-extracted domain letter -> real DOCX/PDF artifact(s), verified: false',
+      };
+      return { goalText: trimmed, language, steps: [step],
+        pipelinePreview: `/craft pipeline ${step.command}` };
+    }
     const branch = parseSingleGoalClause(trimmed);
     const otherAction = /\b(?:export|create|generate|parse|render|convert|package|recolor)\b|(?:صدر|تصدير|انشي|صمم)/i.test(cnAll)
       && !/\bassign\b/i.test(cnAll);

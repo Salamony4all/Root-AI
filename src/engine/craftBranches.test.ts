@@ -380,10 +380,10 @@ test('prose spine: finance/beam/assign EN+AR, abstain on missing', async () => {
 });
 
 // ------------------------------------------------------------ wiring
-test('wiring: registry+MCP 83/83, planner EN/AR, runtime, brain atoms', async () => {
-  assert.equal(CRAFT_TOOL_REGISTRY.length, 83);
+test('wiring: registry+MCP 84/84, planner EN/AR, runtime, brain atoms', async () => {
+  assert.equal(CRAFT_TOOL_REGISTRY.length, 84);
   const mcp = listMcpTools(CRAFT_TOOL_REGISTRY);
-  assert.equal(mcp.length, 83);
+  assert.equal(mcp.length, 84);
   const names = CRAFT_TOOL_REGISTRY.map((t) => t.name);
   for (const n of ['solve.finance', 'sim.beam', 'solve.assign']) {
     assert.ok(names.includes(n), n);

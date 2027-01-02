@@ -764,6 +764,81 @@ export function createSvgBarChart(
   return new TextEncoder().encode(svg);
 }
 
+
+// ─── 4B. WordCraft Pattern: Spec-Compliant Pure-TS DOCX (OOXML) Writer ──────
+
+function escapeXmlText(text: string): string {
+  return text
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&apos;')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+}
+
+export interface DocxBuildOptions {
+  title: string;
+  subject?: string;
+  author?: string;
+  /** Paragraphs; a leading "# " marks a heading, "## " a subheading. */
+  paragraphs: string[];
+}
+
+/**
+ * Generates a real Office Open XML (.docx) package: [Content_Types].xml,
+ * _rels, word/document.xml, word/styles.xml and docProps/core.xml inside a
+ * STORE ZIP (createZipArchive). UTF-8 throughout, so Arabic text survives
+ * byte-exact (unlike the WinAnsi PDF writer); Arabic paragraphs carry
+ * w:bidi + w:rtl run properties.
+ */
+export function createDocxDocument(opts: DocxBuildOptions): { bytes: Uint8Array; paragraphCount: number } {
+  const enc = new TextEncoder();
+  const title = opts.title.trim() || 'Mizan Document';
+  const author = opts.author?.trim() || 'Mizan Craft Engine';
+  const paras = opts.paragraphs.map((raw) => {
+    const line = raw.replace(/\r/g, '');
+    const heading = line.startsWith('# ') ? 1 : line.startsWith('## ') ? 2 : 0;
+    const text = heading ? line.slice(heading + 1).trim() : line;
+    const rtl = /[\u0600-\u06FF]/.test(text);
+    const pPr = [
+      heading ? `<w:pStyle w:val="Heading${heading}"/>` : '',
+      rtl ? '<w:bidi/>' : '',
+      '<w:spacing w:after="160" w:line="300" w:lineRule="auto"/>',
+    ].join('');
+    const runs = text.split('\n').map((part, i) =>
+      `${i > 0 ? '<w:r><w:br/></w:r>' : ''}<w:r>${rtl ? '<w:rPr><w:rtl/></w:rPr>' : ''}<w:t xml:space="preserve">${escapeXmlText(part)}</w:t></w:r>`
+    ).join('');
+    return `<w:p><w:pPr>${pPr}</w:pPr>${runs}</w:p>`;
+  }).join('\n');
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+${paras}
+<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+</w:body></w:document>`;
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="240" w:after="160"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="200" w:after="120"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr></w:style>
+</w:styles>`;
+  const contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`;
+  const rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>`;
+  const docRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
+  const core = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>${escapeXmlText(title)}</dc:title>${opts.subject ? `<dc:subject>${escapeXmlText(opts.subject)}</dc:subject>` : ''}<dc:creator>${escapeXmlText(author)}</dc:creator></cp:coreProperties>`;
+  const bytes = createZipArchive([
+    { name: '[Content_Types].xml', bytes: enc.encode(contentTypes) },
+    { name: '_rels/.rels', bytes: enc.encode(rels) },
+    { name: 'word/document.xml', bytes: enc.encode(documentXml) },
+    { name: 'word/_rels/document.xml.rels', bytes: enc.encode(docRels) },
+    { name: 'word/styles.xml', bytes: enc.encode(stylesXml) },
+    { name: 'docProps/core.xml', bytes: enc.encode(core) },
+  ]);
+  return { bytes, paragraphCount: opts.paragraphs.length };
+}
+
 // ─── 5. Pure-TS Spec-Compliant ZIP Archive Writer (STORE with CRC32) ─────────
 
 export function createZipArchive(

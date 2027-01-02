@@ -81,8 +81,8 @@ test('approval grows registry+MCP dynamically; execution composes primitives; ro
   const ws = { ...createEmptyCraftWorkspace(), skillToolBranches: branches };
 
   // Pending: not in registry, execution HALTs asking for approval.
-  assert.equal(CRAFT_TOOL_REGISTRY.length, 83);
-  assert.equal(getCraftToolRegistry(ws).length, 83);
+  assert.equal(CRAFT_TOOL_REGISTRY.length, 84);
+  assert.equal(getCraftToolRegistry(ws).length, 84);
   const pendingIntent = parseCraftCommandIntent(
     '/craft skill.invoice-audit.audit_invoice spec="3 widget @ 10"', ws);
   assert.ok(pendingIntent);
@@ -90,13 +90,13 @@ test('approval grows registry+MCP dynamically; execution composes primitives; ro
   assert.equal(pendingOut.status, 'HALTED');
   assert.match(pendingOut.summaryText, /pending approval/);
 
-  // Approve: 83 -> 84 in registry and MCP, in sync.
+  // Approve: 84 -> 85 in registry and MCP, in sync.
   const { branches: approved } = approveSkillBranches(branches, 'all');
   const ws2 = { ...ws, skillToolBranches: approved };
   const registry = getCraftToolRegistry(ws2);
-  assert.equal(registry.length, 84);
+  assert.equal(registry.length, 85);
   const mcp = listMcpTools(registry);
-  assert.equal(mcp.length, 84);
+  assert.equal(mcp.length, 85);
   assert.ok(mcp.some((t) => t.name === 'skill_invoice_audit_audit_invoice'
     && t.command === 'skill.invoice-audit.audit_invoice'));
 
@@ -114,10 +114,10 @@ test('approval grows registry+MCP dynamically; execution composes primitives; ro
     { spec: '3 widget @ 10; tax=10%; claimedTotal=33.00' }, ws2);
   assert.match(mcpOut.text, /Skill branch/);
 
-  // Rollback by slug: back to 83.
+  // Rollback by slug: back to 84.
   const { branches: after, removed } = rollbackSkillBranches(approved, 'invoice-audit');
   assert.equal(removed.length, 1);
-  assert.equal(getCraftToolRegistry({ ...ws2, skillToolBranches: after }).length, 83);
+  assert.equal(getCraftToolRegistry({ ...ws2, skillToolBranches: after }).length, 84);
 });
 
 test('nested skill discovery ranking: skills folders, depth, vendor excluded', () => {
@@ -163,7 +163,7 @@ test('chat: install -> pending branch -> approve -> use -> remove rolls back', a
     state: installed.nextState,
   });
   assert.match(approved.assistantMessage.text, /Approved 1 skill branch/);
-  assert.match(approved.assistantMessage.text, /Live tool count is now 84/);
+  assert.match(approved.assistantMessage.text, /Live tool count is now 85/);
 
   const used = await processDialogueTurn({
     ...base,
