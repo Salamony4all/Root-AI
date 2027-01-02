@@ -26,6 +26,12 @@ import {
   alignVision, diffVision, measureVision, rectifyVision,
   CraftVisionProjectiveHalt, type Pt,
 } from './craftVisionProjective';
+import {
+  autoFixVision, composite3d, matchSymbol, parametricSymbolTemplate,
+  CraftVisionAdvancedHalt,
+} from './craftVisionAdvanced';
+import type { Scene3DIR } from './craftScene3d';
+import type { SolidMesh } from './craftSolid3d';
 
 export class CraftVisionHalt extends Error { readonly halt = true; constructor(m: string) { super(m); this.name = 'CraftVisionHalt'; } }
 const halt = (m: string): never => { throw new CraftVisionHalt(m); };
@@ -1033,6 +1039,110 @@ export function executeCraftVisionCommand(
           data);
       } catch (e) {
         if (e instanceof CraftVisionProjectiveHalt) return halt(e.message);
+        throw e;
+      }
+    }
+    case 'vision.match_symbol': {
+      const img = needImage();
+      let template: VisionImage;
+      const symbol = String(args.symbol ?? args.template ?? '').trim();
+      if (args.templaterect !== undefined || args.templateRect !== undefined) {
+        const raw = String(args.templaterect ?? args.templateRect);
+        const nums = raw.split(/[\s,;]+/).filter(Boolean).map(Number);
+        if (nums.length !== 4 || nums.some((v) => !Number.isFinite(v)))
+          halt('vision.match_symbol templateRect must be x,y,w,h');
+        const [tx, ty, tw, th] = nums.map(Math.floor);
+        if (tw < 2 || th < 2 || tx < 0 || ty < 0 || tx + tw > img.width || ty + th > img.height)
+          halt(`vision.match_symbol templateRect (${tx},${ty},${tw}x${th}) outside image ${img.width}x${img.height}`);
+        const rgba: number[] = [];
+        for (let y = ty; y < ty + th; y++) for (let x = tx; x < tx + tw; x++) {
+          const i = (y * img.width + x) * 4;
+          rgba.push(img.rgba[i], img.rgba[i + 1], img.rgba[i + 2], img.rgba[i + 3]);
+        }
+        template = imageFromRgba(tw, th, rgba);
+      } else if (symbol && !args.templateimage && !args.templatepngbase64) {
+        try { template = parametricSymbolTemplate(symbol); }
+        catch (e) { if (e instanceof CraftVisionAdvancedHalt) return halt(e.message); throw e; }
+      } else {
+        const t = imageArg(args.templateimage ?? args.templateImage,
+          args.templatepngbase64 ?? args.templatePngBase64, command);
+        if (!t) return halt('vision.match_symbol needs symbol=door|circle|cross|rect, templateRect=x,y,w,h, or a template image (second workspace PNG)');
+        template = t;
+      }
+      try {
+        const result = matchSymbol(img, template, {
+          threshold: args.threshold !== undefined ? num(args.threshold, NaN) : undefined,
+          minArea: args.minarea !== undefined ? num(args.minarea, 8) : undefined,
+        });
+        const { svg, ...data } = result;
+        return done(state,
+          `vision match_symbol: ${result.count} detection(s) at threshold ${result.threshold} ` +
+          `(${result.candidatesConsidered} candidate(s) considered), verified: false`,
+          [artifact(`${name}-symbols`, 'svg', svg),
+           artifact(`${name}-symbols`, 'json', JSON.stringify(data, null, 2))],
+          data);
+      } catch (e) {
+        if (e instanceof CraftVisionAdvancedHalt) return halt(e.message);
+        throw e;
+      }
+    }
+    case 'vision.composite_3d': {
+      const img = needImage();
+      const atRaw = String(args.at ?? '').trim();
+      let at: [number, number] | undefined;
+      if (atRaw) {
+        const nums = atRaw.split(/[\s,;]+/).filter(Boolean).map(Number);
+        if (nums.length !== 2 || nums.some((v) => !Number.isFinite(v)))
+          halt('vision.composite_3d at must be x,y');
+        at = [nums[0], nums[1]];
+      }
+      try {
+        const result = composite3d(img, {
+          scene: args.scene3dscene as Scene3DIR | undefined,
+          solidMesh: args.solidmesh as SolidMesh | undefined,
+          sceneSpec: args.scenespec ? String(args.scenespec) : undefined,
+          solidSpec: args.solidspec ? String(args.solidspec) : undefined,
+        }, {
+          at,
+          scale: args.scale !== undefined ? num(args.scale, NaN) : undefined,
+          yawDeg: num(args.yawdeg ?? args.yaw, 0),
+          fovDeg: args.fov !== undefined ? num(args.fov, NaN) : undefined,
+          poisson: String(args.poisson ?? '').toLowerCase() === 'true' || args.poisson === true,
+          samples: Math.floor(num(args.samples, 4)),
+        });
+        const next = commitVision(state, result.image, 'vision.composite_3d');
+        const { image: _img, ...data } = result;
+        return done(next,
+          `vision composite_3d (${result.source}): light dir ${JSON.stringify(result.estimatedLightDir)}, ` +
+          `ambient tint ${result.ambientTint}, bbox ${JSON.stringify(result.bbox)}, ` +
+          `shadow darkening ${result.shadowDarkening}` +
+          (result.poisson ? `, Poisson residual ${result.poissonResidual}` : '') +
+          ', verified: false',
+          [artifact(`${name}-composite`, 'png', pngOf(result.image)),
+           artifact(`${name}-composite`, 'json', JSON.stringify(data, null, 2))],
+          data);
+      } catch (e) {
+        if (e instanceof CraftVisionAdvancedHalt) return halt(e.message);
+        throw e;
+      }
+    }
+    case 'vision.auto_fix': {
+      const img = needImage();
+      try {
+        const result = autoFixVision(img, {
+          maxIters: Math.floor(num(args.maxiters ?? args.maxIters, 4)),
+        });
+        const next = commitVision(state, result.image, 'vision.auto_fix');
+        const { image: _img, ...data } = result;
+        return done(next,
+          `vision auto_fix: contrast ${result.contrastBefore} -> ${result.contrastAfter}:1, ` +
+          `clipped ${result.clippedBefore} -> ${result.clippedAfter}, ` +
+          `${result.iterations} repair iteration(s), SSIM vs original ${result.ssimVsOriginal}, verified: false`,
+          [artifact(`${name}-autofix`, 'png', pngOf(result.image)),
+           artifact(`${name}-autofix`, 'json', JSON.stringify(data, null, 2))],
+          data);
+      } catch (e) {
+        if (e instanceof CraftVisionAdvancedHalt) return halt(e.message);
         throw e;
       }
     }

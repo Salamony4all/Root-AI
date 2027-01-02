@@ -466,6 +466,9 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
           <button type="button" onClick={() => onRunCommand('/craft vision.measure')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Measure</button>
           <button type="button" onClick={() => onRunCommand('/craft vision.align compare=previous')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Align</button>
           <button type="button" onClick={() => onRunCommand('/craft vision.diff compare=previous')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Diff ΔE</button>
+          <button type="button" onClick={() => onRunCommand('/craft vision.match_symbol symbol=door')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Match Symbol</button>
+          <button type="button" onClick={() => onRunCommand('/craft vision.composite_3d poisson=true')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Composite 3D</button>
+          <button type="button" onClick={() => onRunCommand('/craft vision.auto_fix maxIters=4')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Auto-Fix</button>
         </div>
       )}
 

@@ -519,6 +519,19 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
       return { title: `Export ${fmt.toUpperCase()}`, pillar: 'HANDS', command: `${cmd} format=${fmt}`, rationale: 'Explicit export clause routed to the matching export tool' };
     }
   }
+  if (/\b(?:match|find|detect|count)\b[\s\S]*\b(?:symbols?|door symbols?|templates?)\b|\b(?:symbol matching|template matching)\b/i.test(cn) || /(?:طابق الرمز|ابحث عن رمز|اكتشف الرموز|عد الرموز)/.test(cn)) {
+    const sym = /\bdoor\b|باب/.test(cn) ? 'door' : /\bcircle\b|دائرة/.test(cn) ? 'circle'
+      : /\bcross\b|صليب/.test(cn) ? 'cross' : /\brect(?:angle)?\b|مستطيل/.test(cn) ? 'rect' : '';
+    return { title: 'Match symbol (Hu/Chamfer/NCC)', pillar: 'EYES',
+      command: sym ? `vision.match_symbol symbol=${sym}` : 'vision.match_symbol',
+      rationale: 'Scale/rotation-invariant Hu I1..I7 + Chamfer + NCC + NMS, annotated SVG, verified: false' };
+  }
+  if (/\b(?:composite|place|put|insert)\b[\s\S]*\b(?:3d|solid|model|object)\b[\s\S]*\b(?:photo|image|background)\b|\bphoto[- ]?3d\b/i.test(cn) || /(?:ركب|دمج|ضع)[\s\S]*(?:ثلاثي|مجسم|نموذج)[\s\S]*(?:صورة|خلفية)/.test(cn))
+    return { title: 'Composite 3D object on photo', pillar: 'HANDS', command: 'vision.composite_3d poisson=true',
+      rationale: 'Inverse-lighting estimate + PBR render + geometry matte + contact shadow + Poisson harmonization' };
+  if (/\b(?:auto[- ]?fix|self[- ]?heal|heal|fix)\b[\s\S]*\b(?:image|photo|render|contrast|exposure)\b|\b(?:improve|fix)\b[\s\S]*\bcontrast\b/i.test(cn) || /(?:اصلاح تلقايي|حسن التباين|عالج الصورة)/.test(cn))
+    return { title: 'Autonomous visual self-healing', pillar: 'HANDS', command: 'vision.auto_fix maxIters=4',
+      rationale: 'Audit->repair->re-audit loop, monotonic objective rollback, before/after metrics, verified: false' };
   // 0. ArtCraft tracks: code / motion / visual / CAD / journal (EN + AR)
   if (/^(?:undo|تراجع)$/i.test(c)) return { title: 'Undo last Craft edit', pillar: 'LEGS', command: 'craft.undo', rationale: 'Command journal undo with invariant re-check' };
   if (/^(?:redo|إعادة)$/i.test(c)) return { title: 'Redo Craft edit', pillar: 'LEGS', command: 'craft.redo', rationale: 'Command journal redo with invariant re-check' };

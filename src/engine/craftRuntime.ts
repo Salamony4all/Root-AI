@@ -57,6 +57,7 @@ import { createCraftArtState, executeCraftArtCommand, type CraftArtState } from 
 import { executeCraftCodeCommand, type CraftCodeState } from './craftCode';
 import { createCraftScene3dState, executeCraftScene3dCommand, renderSceneRgba, type CraftScene3dState } from './craftScene3d';
 import { createCraftVisionState, decodePngRgba, executeCraftVisionCommand, type CraftVisionState } from './craftVision';
+import { planLayoutFix } from './craftVisionAdvanced';
 import { createCraftPdfState, executeCraftPdfCommand, type CraftPdfState } from './craftPdfDeep';
 import { createCraftSolidState, executeCraftSolidCommand, type CraftSolidState } from './craftSolid3d';
 import {
@@ -468,6 +469,9 @@ export const CRAFT_TOOL_REGISTRY: ReadonlyArray<CraftToolDef> = [
     ['vision.measure','EYES','Projective Vision','Single-View Metrology','Calibrated reference segment -> exact rational lengths/angles/areas mm/m/m² ± uncertainty + annotated SVG.','/craft vision.measure ref=0,0,100,0 refMm=2100 segments="0,0,50,0"'],
     ['vision.align','HANDS','Projective Vision','Align Images (RANSAC)','Harris/FAST + steered BRIEF + seeded RANSAC homography aligns target onto reference; inlier ratio reported.','/craft vision.align compare=previous'],
     ['vision.diff','EYES','Projective Vision','Perceptual Change Detection','CIELAB ΔE76/ΔE00 + SSIM/PSNR + changed-region boxes + CRC32 PNG heatmap.','/craft vision.diff compare=previous threshold=10'],
+    ['vision.match_symbol','EYES','Invariant Symbol Vision','Match Symbol (Hu/Chamfer/NCC)','Scale/rotation-invariant Hu I1..I7 + oriented Chamfer + NCC + NMS detections + annotated SVG, verified:false.','/craft vision.match_symbol symbol=door threshold=0.55'],
+    ['vision.composite_3d','HANDS','Photo-3D Compositing','Composite 3D Object on Photo','Inverse-lighting estimate + scene3d/solid3d PBR render + geometry matte + contact shadow + optional Poisson -> PNG.','/craft vision.composite_3d at=320,420 scale=0.4 poisson=true'],
+    ['vision.auto_fix','HANDS','Self-Healing Vision','Autonomous Visual Self-Healing','Audit->repair->re-audit loop: WCAG contrast, exposure clipping, dynamic range, optional visual layout fix; monotonic rollback, undo/redo.','/craft vision.auto_fix maxIters=4'],
     ['pdf.extract','EYES','Deep PDF','Extract PDF Metadata + Text','Pure-TS FlateDecode/ToUnicode/Arabic shaping -> metadata + positioned segments JSON.','/craft pdf.extract'],
     ['pdf.extract_tables','EYES','Deep PDF','Extract PDF Tables','Geometric + spatial-grid tables, exact BigInt reconciliation -> JSON+CSV+claims.','/craft pdf.extract_tables'],
     ['pdf.extract_vectors','EYES','Deep PDF','Extract PDF Vectors','Path operators + scale + wall topology -> CadIR/SVG/DXF.','/craft pdf.extract_vectors'],
@@ -742,7 +746,7 @@ export function parseCraftCommandIntent(
       const fn = body.replace(/^(?:craft\.)?inspect\s*/i, '').trim();
       return { kind: 'INSPECT', fileName: fn || undefined };
     }
-    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export|rectify|measure|align|diff)|pdf\.(?:extract_tables|extract_vectors|extract|inspect)|solid3d\.(?:pipe|inspect|export|render|blueprint)|cad\.extrude|craft\.(?:undo|redo|history))(?:\s+([\s\S]+))?$/i);
+    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix)|pdf\.(?:extract_tables|extract_vectors|extract|inspect)|solid3d\.(?:pipe|inspect|export|render|blueprint)|cad\.extrude|craft\.(?:undo|redo|history))(?:\s+([\s\S]+))?$/i);
     if (artMatch) {
       const command = artMatch[1].toLowerCase();
       const rest = (artMatch[2] ?? '').trim();
@@ -1302,9 +1306,41 @@ export async function executeCraftCommand(
           const second = [...pngs].reverse().find((a) => a.id !== activePng?.id);
           if (second) vargs.targetpngbase64 = second.base64Data;
         }
+        if (cmd === 'vision.match_symbol' && !vargs.symbol && !vargs.template
+          && !vargs.templaterect && !vargs.templatepngbase64) {
+          const pngs = workspace.artifacts.filter((a) => a.mimeType === 'image/png');
+          const second = [...pngs].reverse().find((a) => a.id !== activePng?.id);
+          if (second) vargs.templatepngbase64 = second.base64Data;
+        }
+        if (cmd === 'vision.composite_3d' && !vargs.scenespec && !vargs.solidspec) {
+          if (workspace.craftSolidState?.doc?.mesh) vargs.solidmesh = workspace.craftSolidState.doc.mesh;
+          else if (workspace.craftScene3dState?.scene) vargs.scene3dscene = workspace.craftScene3dState.scene;
+        }
         const r = executeCraftVisionCommand(cmd, vargs, workspace.craftVisionState ?? createCraftVisionState());
         workspace.craftVisionState = r.state; summary = r.summary; report = r.report; arts = r.artifacts; ok = r.report.ok;
         workspace.craftLastTrack = 'vision';
+        // Optional layout self-healing on the active visual artifact.
+        if (ok && cmd === 'vision.auto_fix' && String(vargs.layout ?? '').toLowerCase() === 'true'
+          && workspace.craftArtState?.visual) {
+          const visual = workspace.craftArtState.visual;
+          const rat = (s: string) => {
+            const m = String(s).match(/^(-?\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?$/);
+            return m ? Number(m[1]) / Number(m[2] ?? 1) : NaN;
+          };
+          const moves = planLayoutFix(
+            visual.nodes.map((n) => ({ id: n.id, x: rat(n.x), y: rat(n.y), w: rat(n.w), h: rat(n.h) })),
+            { w: rat(visual.artboard.w), h: rat(visual.artboard.h) });
+          let artState = workspace.craftArtState;
+          for (const mv of moves) {
+            const er = executeCraftArtCommand('visual.edit',
+              { op: 'move', id: mv.id, x: mv.x, y: mv.y }, artState);
+            artState = er.state;
+          }
+          workspace.craftArtState = artState;
+          summary += moves.length
+            ? `; layout auto-fix moved ${moves.length} node(s): ${moves.map((m) => `${m.id}->(${m.x},${m.y}) ${m.reason}`).join(', ')}`
+            : '; layout auto-fix: no overlap/clipping moves needed';
+        }
       } else if (cmd.startsWith('pdf.') || (cmd.startsWith('craft.') && lastTrack === 'pdf' && workspace.craftPdfState)) {
         const pargs: Record<string, unknown> = { ...intent.args };
         if (!pargs.pdfBase64 && !pargs.base64 && !pargs.bytes) {
@@ -3125,7 +3161,7 @@ function boolArg(val: unknown): boolean {
 }
 
 /**
- * Real deterministic executor binding ALL 64 Craft MCP tools (`[a-z0-9_]+`) directly
+ * Real deterministic executor binding ALL 67 Craft MCP tools (`[a-z0-9_]+`) directly
  * to `executeCraftCommand(...)` and the live `CraftWorkspaceState` (zero mocks).
  */
 export async function executeMcpToolCall(
@@ -3466,7 +3502,7 @@ export async function executeMcpToolCall(
 
     default: {
       const artCmd = mcpName.replace(/^(scene3d|solid3d|vision|code|motion|visual|cad|craft|pdf)_/, '$1.');
-      if (/^(code|motion|visual|cad)\.(generate|create|edit|verify|export|extrude)$/.test(artCmd) || /^scene3d\.(create|edit|render|export|inspect)$/.test(artCmd) || /^vision\.(create|decompose|edit|audit|export)$/ || /^pdf\.(extract|extract_tables|extract_vectors|inspect)$/ || /^solid3d\.(pipe|inspect|export|render)$/.test(artCmd) ||
+      if (/^(code|motion|visual|cad)\.(generate|create|edit|verify|export|extrude)$/.test(artCmd) || /^scene3d\.(create|edit|render|export|inspect)$/.test(artCmd) || /^vision\.(create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix)$/.test(artCmd) || /^pdf\.(extract|extract_tables|extract_vectors|inspect)$/ || /^solid3d\.(pipe|inspect|export|render)$/.test(artCmd) ||
           /^craft\.(undo|redo|history)$/.test(artCmd)) {
         return runIntent({ kind: 'ARTCRAFT', command: artCmd, args });
       }

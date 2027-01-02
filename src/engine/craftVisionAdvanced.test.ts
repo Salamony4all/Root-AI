@@ -1,0 +1,226 @@
+/**
+ * Drop 2 smoke tests (authored, labelled smoke — not sealed validation).
+ * Synthetic ground truth: rotated/scaled symbol copies, directional-lit
+ * photo composite with contact shadow, low-contrast + overexposed healing,
+ * journal undo/redo, registry/planner/MCP wiring EN+AR.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createCraftVisionState, executeCraftVisionCommand, type VisionImage,
+} from './craftVision';
+import {
+  autoFixVision, composite3d, estimateLight, matchSymbol,
+  parametricSymbolTemplate, planLayoutFix,
+} from './craftVisionAdvanced';
+import { crc32 } from './craftSynthesizers';
+import {
+  CRAFT_TOOL_REGISTRY, executeCraftCommand, createEmptyCraftWorkspace,
+  parseCraftCommandIntent,
+} from './craftRuntime';
+import { listMcpTools } from './craftMcpBridge';
+import { planNaturalLanguageCraftGoal } from './craftPlanner';
+
+function blank(w: number, h: number, v = 245): VisionImage {
+  const rgba = new Array(w * h * 4);
+  for (let i = 0; i < w * h; i++) rgba.splice(i * 4, 4, v, v, v, 255);
+  return { width: w, height: h, rgba };
+}
+function ink(img: VisionImage, x: number, y: number, v = 15): void {
+  const xi = Math.round(x), yi = Math.round(y);
+  if (xi >= 0 && yi >= 0 && xi < img.width && yi < img.height)
+    img.rgba.splice((yi * img.width + xi) * 4, 4, v, v, v, 255);
+}
+/** Elongated arrow polygon, filled, rotated/scaled about (cx,cy). */
+function drawArrow(img: VisionImage, cx: number, cy: number, scale: number, deg: number): void {
+  const poly: Array<[number, number]> = [
+    [-24, -4], [10, -4], [10, -10], [24, 0], [10, 10], [10, 4], [-24, 4],
+  ];
+  const th = deg * Math.PI / 180, cos = Math.cos(th), sin = Math.sin(th);
+  const pts = poly.map(([x, y]) => [
+    cx + (x * cos - y * sin) * scale, cy + (x * sin + y * cos) * scale,
+  ] as [number, number]);
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  for (let y = Math.floor(Math.min(...ys)); y <= Math.max(...ys); y++)
+    for (let x = Math.floor(Math.min(...xs)); x <= Math.max(...xs); x++) {
+      // even-odd point in polygon
+      let inside = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const [xi, yi] = pts[i], [xj, yj] = pts[j];
+        if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+      }
+      if (inside) ink(img, x, y);
+    }
+}
+function pngChunksValid(bytes: Uint8Array): string[] {
+  const types: string[] = [];
+  let pos = 8;
+  while (pos + 12 <= bytes.length) {
+    const len = ((bytes[pos] << 24) | (bytes[pos + 1] << 16) | (bytes[pos + 2] << 8) | bytes[pos + 3]) >>> 0;
+    const type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
+    const crcStored = ((bytes[pos + 8 + len] << 24) | (bytes[pos + 9 + len] << 16)
+      | (bytes[pos + 10 + len] << 8) | bytes[pos + 11 + len]) >>> 0;
+    assert.equal(crc32(bytes.subarray(pos + 4, pos + 8 + len)), crcStored, `CRC32 valid for ${type}`);
+    types.push(type);
+    pos += 12 + len;
+    if (type === 'IEND') break;
+  }
+  return types;
+}
+
+test('smoke: match_symbol finds rotated/scaled copies, no false negatives; flat template HALTs', () => {
+  const template = blank(64, 40);
+  drawArrow(template, 32, 20, 1, 0);
+  const scan = blank(240, 170);
+  const truth: Array<[number, number]> = [[45, 40], [150, 45], [90, 125]];
+  drawArrow(scan, 45, 40, 1, 0);
+  drawArrow(scan, 150, 45, 1.35, 35);
+  drawArrow(scan, 90, 125, 0.8, -55);
+  // Distractors: filled circle + filled rect.
+  for (let y = 0; y < 170; y++) for (let x = 0; x < 240; x++) {
+    if ((x - 200) ** 2 + (y - 125) ** 2 <= 18 ** 2) ink(scan, x, y);
+    if (x >= 180 && x < 225 && y >= 15 && y < 40) ink(scan, x, y);
+  }
+  const r = matchSymbol(scan, template, { threshold: 0.55 });
+  assert.equal(r.verified, false);
+  assert.equal(r.count, 3, `expected 3 arrows, got ${JSON.stringify(r.detections)}`);
+  for (const [tx, ty] of truth) {
+    const hit = r.detections.find((d) => Math.hypot(d.centroid[0] - tx, d.centroid[1] - ty) < 6);
+    assert.ok(hit, `detection near (${tx},${ty})`);
+    assert.ok(hit.score >= 0.55 && hit.huDistance >= 0 && hit.ncc > 0);
+  }
+  assert.match(r.svg, /<rect/);
+  // Determinism: identical re-run.
+  assert.deepEqual(matchSymbol(scan, template, { threshold: 0.55 }).detections, r.detections);
+  // Parametric template + flat template HALT + invalid threshold HALT.
+  const door = parametricSymbolTemplate('door');
+  assert.ok(matchSymbol(door, door).count >= 1);
+  assert.throws(() => matchSymbol(scan, blank(20, 20)), /flat\/empty/);
+  assert.throws(() => matchSymbol(scan, template, { threshold: 2 }), /threshold/);
+});
+
+test('smoke: composite_3d estimates light, contact shadow darkens, CRC PNG, Poisson', () => {
+  // Directional-lit photo: bright left -> dark right, warm tint.
+  const bg = blank(200, 150, 0);
+  for (let y = 0; y < 150; y++) for (let x = 0; x < 200; x++) {
+    const t = 1 - x / 199;
+    bg.rgba.splice((y * 200 + x) * 4, 4,
+      Math.round(70 + 170 * t), Math.round(60 + 140 * t), Math.round(55 + 105 * t), 255);
+  }
+  const light = estimateLight(bg);
+  assert.ok(light.estimatedLightDir[0] < -0.3, `light from left: ${light.estimatedLightDir}`);
+  assert.ok(light.gradientMagnitude > 0);
+
+  const r = composite3d(bg, { solidSpec: 'box(20,12,8)' },
+    { at: [100, 128], scale: 0.45, poisson: true, samples: 2 });
+  assert.equal(r.verified, false);
+  assert.equal(r.source, 'solid3d');
+  assert.ok(r.objectPixels > 200, `object pixels ${r.objectPixels}`);
+  assert.ok(r.shadowDarkening > 1, `shadow darkening ${r.shadowDarkening}`);
+  assert.ok(r.poissonResidual !== null && Number.isFinite(r.poissonResidual));
+  assert.ok(r.bbox[2] > 10 && r.bbox[3] > 10);
+  // Pixels beneath the object measurably darker than the photo there.
+  const lum = (img: VisionImage, x: number, y: number) => {
+    const i = (y * img.width + x) * 4;
+    return 0.2126 * img.rgba[i] + 0.7152 * img.rgba[i + 1] + 0.0722 * img.rgba[i + 2];
+  };
+  assert.ok(lum(r.image, 100, 132) < lum(bg, 100, 132) - 2, 'contact shadow darkens ground');
+
+  // Through the command layer: journal commit + CRC32-valid PNG + undo.
+  let state = executeCraftVisionCommand('vision.create', { image: bg }, createCraftVisionState()).state;
+  const comp = executeCraftVisionCommand('vision.composite_3d',
+    { solidspec: 'box(20,12,8)', at: '100,128', scale: 0.45, samples: 2 }, state);
+  state = comp.state;
+  assert.match(comp.summary, /composite_3d/);
+  const png = comp.artifacts.find((a) => a.mimeType === 'image/png');
+  assert.ok(png);
+  assert.deepEqual(pngChunksValid(png.bytes), ['IHDR', 'IDAT', 'IEND']);
+  const undone = executeCraftVisionCommand('craft.undo', {}, state);
+  assert.deepEqual(undone.state.image?.rgba, bg.rgba, 'undo restores photo exactly');
+  const redone = executeCraftVisionCommand('craft.redo', {}, undone.state);
+  assert.deepEqual(redone.state.image?.rgba, state.image?.rgba, 'redo restores composite exactly');
+  assert.throws(
+    () => executeCraftVisionCommand('vision.composite_3d', { scale: 9 }, state),
+    /scale/);
+});
+
+test('smoke: auto_fix heals low contrast + overexposure, monotonic, undo/redo', () => {
+  // Low contrast: fg 150 on bg 175.
+  const low = blank(120, 90, 175);
+  for (let y = 25; y < 65; y++) for (let x = 30; x < 90; x++) ink(low, x, y, 150);
+  const healed = autoFixVision(low, { maxIters: 4 });
+  assert.equal(healed.verified, false);
+  assert.ok(healed.contrastAfter > healed.contrastBefore,
+    `contrast ${healed.contrastBefore} -> ${healed.contrastAfter}`);
+  assert.ok(healed.after.dynamicRange[1] - healed.after.dynamicRange[0]
+    > healed.before.dynamicRange[1] - healed.before.dynamicRange[0], 'dynamic range widened');
+  assert.ok(healed.iterations >= 1 && healed.ssimVsOriginal <= 1);
+  // Deterministic.
+  assert.deepEqual(autoFixVision(low, { maxIters: 4 }).image.rgba, healed.image.rgba);
+
+  // Overexposed: most of frame clipped white, mid-gray subject.
+  const over = blank(120, 90, 255);
+  for (let y = 20; y < 70; y++) for (let x = 25; x < 95; x++) ink(over, x, y, 235);
+  const fixed = autoFixVision(over, { maxIters: 4 });
+  assert.ok(fixed.clippedAfter < fixed.clippedBefore,
+    `clipped ${fixed.clippedBefore} -> ${fixed.clippedAfter}`);
+
+  // Command layer + journal undo/redo exact restore.
+  let state = executeCraftVisionCommand('vision.create', { image: low }, createCraftVisionState()).state;
+  const r = executeCraftVisionCommand('vision.auto_fix', { maxiters: 4 }, state);
+  state = r.state;
+  assert.match(r.summary, /auto_fix: contrast/);
+  const png = r.artifacts.find((a) => a.mimeType === 'image/png');
+  assert.ok(png);
+  assert.deepEqual(pngChunksValid(png.bytes), ['IHDR', 'IDAT', 'IEND']);
+  const undone = executeCraftVisionCommand('craft.undo', {}, state);
+  assert.deepEqual(undone.state.image?.rgba, low.rgba);
+  const redone = executeCraftVisionCommand('craft.redo', {}, undone.state);
+  assert.deepEqual(redone.state.image?.rgba, state.image?.rgba);
+
+  // Layout plan: overlap + clipping resolved deterministically.
+  const moves = planLayoutFix(
+    [{ id: 'a', x: 0, y: 0, w: 50, h: 40 }, { id: 'b', x: 20, y: 10, w: 50, h: 40 },
+     { id: 'c', x: 180, y: 90, w: 50, h: 40 }],
+    { w: 200, h: 120 });
+  assert.ok(moves.some((m) => m.id === 'b'), 'overlap b moved');
+  assert.ok(moves.some((m) => m.id === 'c' && m.x + 50 <= 200 && m.y + 40 <= 120), 'clipped c clamped');
+});
+
+test('smoke: registry/planner/MCP wiring EN+AR; runtime solid->photo composite + auto_fix layout', async () => {
+  const names = CRAFT_TOOL_REGISTRY.map((t) => t.name);
+  for (const n of ['vision.match_symbol', 'vision.composite_3d', 'vision.auto_fix'])
+    assert.ok(names.includes(n), `registry has ${n}`);
+  assert.equal(names.length, 67);
+  const mcp = listMcpTools(CRAFT_TOOL_REGISTRY, { compact: true }).map((t) => t.name);
+  for (const n of ['vision_match_symbol', 'vision_composite_3d', 'vision_auto_fix'])
+    assert.ok(mcp.includes(n), `compact MCP has ${n}`);
+  assert.ok(listMcpTools(CRAFT_TOOL_REGISTRY).every((t) => /^[a-z0-9_]+$/.test(t.name)));
+
+  const planCmd = (goal: string) =>
+    (planNaturalLanguageCraftGoal(goal, null, true)?.steps ?? []).map((s) => s.command).join(' | ');
+  assert.match(planCmd('find all door symbols in the floorplan'), /vision\.match_symbol/);
+  assert.match(planCmd('place the 3d model on the photo background'), /vision\.composite_3d/);
+  assert.match(planCmd('auto-fix the image contrast'), /vision\.auto_fix/);
+  assert.match(planCmd('ابحث عن رمز الباب في المخطط'), /vision\.match_symbol/);
+  assert.match(planCmd('إصلاح تلقائي للصورة'), /vision\.auto_fix/);
+
+  let ws = createEmptyCraftWorkspace();
+  const run = async (cmd: string) => {
+    const intent = parseCraftCommandIntent(cmd, ws);
+    assert.ok(intent, `intent parses: ${cmd}`);
+    const r = await executeCraftCommand(intent, ws);
+    ws = r.workspace;
+    return r;
+  };
+  const pipe = await run('/craft solid3d.pipe spec="box(20,12,8)"');
+  assert.notEqual(pipe.status, 'HALTED', pipe.summaryText);
+  const photo = await run('/craft vision.create spec="width=160 height=120 bg=#8a94a6; gradient from=#c8d2e0 to=#5a6474"');
+  assert.notEqual(photo.status, 'HALTED', photo.summaryText);
+  const comp = await run('/craft vision.composite_3d at=80,102 scale=0.45 samples=2');
+  assert.notEqual(comp.status, 'HALTED', comp.summaryText);
+  assert.match(comp.summaryText, /composite_3d \(solid3d\)/);
+  const fix = await run('/craft vision.auto_fix maxIters=4');
+  assert.notEqual(fix.status, 'HALTED', fix.summaryText);
+  assert.match(fix.summaryText, /auto_fix: contrast/);
+});
