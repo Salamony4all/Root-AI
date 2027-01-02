@@ -502,14 +502,16 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
 
   // 0. Explicit export clauses route to export tools, never duplicate create.
   {
-    const fmt = (cn.match(/\b(dxf|pdf|png|svg|lottie|apng|obj|gltf|json)\b/i)?.[1] ?? '').toLowerCase();
+    const fmt = (cn.match(/\b(dxf|pdf|png|svg|lottie|apng|obj|gltf|json|stl|csv)\b/i)?.[1] ?? '').toLowerCase();
     const isExport = /\bexport\b/i.test(cn) || /(?:صدر|تصدير)/.test(cn);
     if (isExport && fmt && !(fmt === 'png' && /\d\s*x|rasterize/i.test(cn)) && !(fmt === 'pdf' && /\breport\b/i.test(cn))) {
       const sceneCtx = /\b(?:scene3d|3d|scene|model|mesh)\b/i.test(cn) || /(?:مشهد|ثلاثي|نموذج)/.test(cn);
       const cadCtx = /\b(?:cad|drawing|draft|blueprint)\b/i.test(cn) || /(?:رسم هندسي|مخطط هندسي)/.test(cn);
       const motionCtx = /\b(?:motion|animation|timeline)\b/i.test(cn) || /(?:حركة|تحريك)/.test(cn);
       const visionCtx = /\b(?:vision|pixel|image analysis)\b/i.test(cn) || /(?:رؤية|بكسل|تحليل الصورة)/.test(cn);
-      const cmd = visionCtx && (fmt === 'png' || fmt === 'svg' || fmt === 'json') ? 'vision.export'
+      const solidCtx = /\b(?:solid3d|solid|stl|extrude|pipe)\b/i.test(cn) || /(?:مجسم|بثق)/.test(cn);
+      const cmd = fmt === 'stl' || (solidCtx && ['obj','gltf','svg'].includes(fmt)) ? 'solid3d.export'
+        : visionCtx && (fmt === 'png' || fmt === 'svg' || fmt === 'json') ? 'vision.export'
         : fmt === 'obj' || fmt === 'gltf' || (sceneCtx && (fmt === 'png' || fmt === 'apng')) ? 'scene3d.export'
         : fmt === 'dxf' || (cadCtx && (fmt === 'pdf' || fmt === 'svg')) ? 'cad.export'
         : fmt === 'lottie' || fmt === 'apng' || (motionCtx && fmt === 'svg') ? 'motion.export'
@@ -524,6 +526,17 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
     return { title: 'Generate verified code project', pillar: 'HANDS', command: `code.generate spec="${escapeQuoted(c)}"`, rationale: 'systemCompiler + proveSafety preview before commit, ZIP tree' };
   if (/\b(?:verify|prove|audit)\b[\s\S]*\b(?:code|project|spec|system)\b|(?:تحقق|برهن)[\s\S]*(?:كود|مشروع|نظام)/i.test(c))
     return { title: 'Verify code project', pillar: 'EYES', command: 'code.verify', rationale: 'evaluateSystem + certificate verification, honest verified flag' };
+  if (/\b(?:pdf)\b[\s\S]*\b(?:table|tables|boq|extract|vectors?|geometry|metadata|text)\b|\b(?:extract|parse)\b[\s\S]*\bpdf\b|(?:استخرج|حلل)[\s\S]*(?:pdf|جدول|مخطط)/i.test(cn)) {
+    const tables = /\b(?:table|tables|boq)\b|جدول/.test(cn);
+    const vectors = /\b(?:vectors?|geometry|floorplan|walls?)\b|مخطط/.test(cn);
+    return { title: tables ? 'Extract PDF tables (exact reconciliation)' : vectors ? 'Extract PDF vector geometry' : 'Extract PDF metadata + positioned text',
+      pillar: 'EYES', command: tables ? 'pdf.extract_tables' : vectors ? 'pdf.extract_vectors' : 'pdf.extract',
+      rationale: 'Pure-TS PDF parser: FlateDecode/ToUnicode/Arabic shaping, exact rational table checks, vector->CadIR' };
+  }
+  if (/\b(?:solid3d|solid\s*(?:model|pipe)|extrude|revolve|stl)\b|(?:مجسم|بثق|اسطوانة مجسمة)/i.test(cn))
+    return { title: 'Build solid 3D model (pipe/extrude)', pillar: 'HANDS',
+      command: /\bextrude\b|بثق/.test(cn) ? `cad.extrude spec="${escapeQuoted(c)}"` : `solid3d.pipe spec="${escapeQuoted(c)}"`,
+      rationale: 'Clean-room parametric solid: Euler/manifold invariants, STL/OBJ/glTF/blueprint, scene3d+vision bridge' };
   if (/\b(?:scene3d|3d\s*(?:scene|render|model)|render\b[\s\S]*\b3d)\b/i.test(cn) || /(?:مشهد ثلاثي|تصيير ثلاثي|نموذج ثلاثي)/.test(cn))
     return { title: 'Create 3D PBR scene', pillar: 'HANDS', command: `scene3d.create spec="${escapeQuoted(c)}"`, rationale: 'Scene3DIR CPU PBR ray/path tracing, PNG/APNG/OBJ/glTF' };
   if (/\b(?:vision|decompose|matte|inpaint|relight|recolor layer|audit (?:the )?(?:image|render|pixels?)|contrast audit|pixel (?:analysis|audit))\b/i.test(cn) || /(?:حلل الصورة|تحليل الصورة|افحص التباين|دقق الصورة|ازالة|أزل|استنسخ)/.test(cn)) {

@@ -21,13 +21,14 @@
 import { createJournal, journalCommit, journalHistory, journalPreview, journalRedo, journalUndo, type Journal } from './craftJournal';
 import { parseColor, colorToHex, type Artifact, type CraftReport } from './craftArt';
 import { encodeRgbaToPng, decodeStoredPngRgba } from './craftSynthesizers';
+import { inflateZlib } from './craftPdfDeep';
 
 export class CraftVisionHalt extends Error { readonly halt = true; constructor(m: string) { super(m); this.name = 'CraftVisionHalt'; } }
 const halt = (m: string): never => { throw new CraftVisionHalt(m); };
 
 export interface VisionImage { width: number; height: number; rgba: number[] }
 export interface VisionDoc { image: VisionImage | null; name: string }
-export interface CraftVisionState { image: VisionImage | null; name: string; journal: Journal<VisionDoc> }
+export interface CraftVisionState { image: VisionImage | null; name: string; journal: Journal<VisionDoc>; sourceArtifactId?: string | null }
 export interface CraftVisionResult {
   state: CraftVisionState; artifacts: Artifact[]; report: CraftReport; summary: string; data?: unknown;
 }
@@ -62,6 +63,67 @@ function assertImage(img: VisionImage | null | undefined): VisionImage {
 }
 export function imageFromRgba(width: number, height: number, rgba: ArrayLike<number>): VisionImage {
   return assertImage({ width, height, rgba: Array.from(rgba, (v) => clamp255(v)) });
+}
+/** Pure-TS PNG decoder: stored + FlateDecode IDAT, filters, color types 0/2/3/4/6, bit depth 8/16. */
+export function decodePngRgba(png: Uint8Array): { width: number; height: number; rgba: Uint8Array } | null {
+  const stored = decodeStoredPngRgba(png);
+  if (stored) return stored;
+  try {
+    if (png.length < 8 || png[0] !== 0x89 || png[1] !== 0x50) return null;
+    let off = 8, width = 0, height = 0, bitDepth = 8, colorType = 6;
+    const idat: number[] = []; let palette: number[] = []; let trns: number[] = [];
+    const u32 = (o: number) => ((png[o] << 24) | (png[o+1] << 16) | (png[o+2] << 8) | png[o+3]) >>> 0;
+    while (off + 8 <= png.length) {
+      const len = u32(off), type = String.fromCharCode(png[off+4], png[off+5], png[off+6], png[off+7]);
+      const data = png.subarray(off + 8, off + 8 + len);
+      if (type === 'IHDR') { width = u32(off+8); height = u32(off+12); bitDepth = png[off+16]; colorType = png[off+17]; if (png[off+20] !== 0) return null; }
+      else if (type === 'PLTE') palette = Array.from(data);
+      else if (type === 'tRNS') trns = Array.from(data);
+      else if (type === 'IDAT') idat.push(...data);
+      else if (type === 'IEND') break;
+      off += 12 + len;
+    }
+    if (!width || !height || width > 4096 || height > 4096 || !idat.length) return null;
+    const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : colorType === 6 ? 4 : 0;
+    if (!channels || (bitDepth !== 8 && bitDepth !== 16 && !(colorType === 3 && [1,2,4].includes(bitDepth)))) return null;
+    const raw = inflateZlib(new Uint8Array(idat));
+    const bytesPerPixel = Math.max(1, Math.floor(channels * bitDepth / 8));
+    const rowBytes = Math.ceil(width * channels * bitDepth / 8);
+    if (raw.length < height * (rowBytes + 1)) return null;
+    const rows: Uint8Array[] = [];
+    for (let y = 0; y < height; y++) {
+      const filter = raw[y * (rowBytes + 1)], src = raw.subarray(y * (rowBytes + 1) + 1, (y + 1) * (rowBytes + 1));
+      const row = new Uint8Array(rowBytes), prev = rows[y - 1];
+      for (let i = 0; i < rowBytes; i++) {
+        const a = i >= bytesPerPixel ? row[i - bytesPerPixel] : 0, b = prev ? prev[i] : 0;
+        const c = prev && i >= bytesPerPixel ? prev[i - bytesPerPixel] : 0;
+        let pred = 0;
+        if (filter === 1) pred = a; else if (filter === 2) pred = b;
+        else if (filter === 3) pred = Math.floor((a + b) / 2);
+        else if (filter === 4) { const p = a + b - c, pa = Math.abs(p-a), pb = Math.abs(p-b), pc = Math.abs(p-c); pred = pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
+        else if (filter !== 0) return null;
+        row[i] = (src[i] + pred) & 255;
+      }
+      rows.push(row);
+    }
+    const rgba = new Uint8Array(width * height * 4);
+    const sample = (row: Uint8Array, idx: number) => bitDepth === 16 ? row[idx * 2] : row[idx];
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const o = (y * width + x) * 4, row = rows[y];
+      if (colorType === 3) {
+        let idx: number;
+        if (bitDepth === 8) idx = row[x];
+        else { const per = 8 / bitDepth, byte = row[Math.floor(x / per)], shift = 8 - bitDepth * (x % per + 1); idx = (byte >> shift) & ((1 << bitDepth) - 1); }
+        rgba[o] = palette[idx*3] ?? 0; rgba[o+1] = palette[idx*3+1] ?? 0; rgba[o+2] = palette[idx*3+2] ?? 0; rgba[o+3] = trns[idx] ?? 255;
+      } else {
+        const base = x * channels * (bitDepth === 16 ? 2 : 1);
+        if (colorType === 0) { const g = sample(row, base); rgba[o]=rgba[o+1]=rgba[o+2]=g; rgba[o+3]=255; }
+        else if (colorType === 4) { const g = sample(row, base); rgba[o]=rgba[o+1]=rgba[o+2]=g; rgba[o+3]=sample(row, base + (bitDepth===16?2:1)); }
+        else { rgba[o]=sample(row,base); rgba[o+1]=sample(row,base+(bitDepth===16?2:1)); rgba[o+2]=sample(row,base+(bitDepth===16?4:2)); rgba[o+3]=colorType===6?sample(row,base+(bitDepth===16?6:3)):255; }
+      }
+    }
+    return { width, height, rgba };
+  } catch { return null; }
 }
 const px = (img: VisionImage, i: number): [number, number, number, number] =>
   [img.rgba[i * 4], img.rgba[i * 4 + 1], img.rgba[i * 4 + 2], img.rgba[i * 4 + 3]];
@@ -742,7 +804,7 @@ function commitVision(state: CraftVisionState, image: VisionImage, label: string
   const preview = journalPreview(state.journal, doc, (c) => validateVisionImage(c.image), label);
   if (!preview.ok) halt(`vision preview rollback: ${preview.errors.join('; ')}`);
   const journal = journalCommit(preview.journal);
-  return { image: journal.present.image, name: journal.present.name, journal };
+  return { image: journal.present.image, name: journal.present.name, journal, sourceArtifactId: state.sourceArtifactId ?? null };
 }
 
 export function executeCraftVisionCommand(
@@ -761,8 +823,8 @@ export function executeCraftVisionCommand(
       } else if (typeof args.pngBase64 === 'string' || typeof args.base64 === 'string') {
         const b64 = String(args.pngBase64 ?? args.base64);
         const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
-        const decoded = decodeStoredPngRgba(bytes);
-        if (!decoded) return halt('vision.create: PNG is not a stored-block RGBA PNG this CPU decoder reads; pass image {width,height,rgba} or a workspace artifact');
+        const decoded = decodePngRgba(bytes);
+        if (!decoded) return halt('vision.create: PNG could not be decoded by the pure-TS decoder (interlaced/unsupported); pass image {width,height,rgba} or a workspace artifact');
         image = imageFromRgba(decoded.width, decoded.height, decoded.rgba);
       } else {
         image = parseVisionSpec(String(args.spec ?? ''));
@@ -790,7 +852,7 @@ export function executeCraftVisionCommand(
       const op = String(args.op ?? halt('vision.edit needs op'));
       if (op === 'undo' || op === 'redo') {
         const journal = op === 'undo' ? journalUndo(state.journal) : journalRedo(state.journal);
-        const next: CraftVisionState = { image: journal.present.image, name: journal.present.name, journal };
+        const next: CraftVisionState = { image: journal.present.image, name: journal.present.name, journal, sourceArtifactId: state.sourceArtifactId ?? null };
         return done(next, journal === state.journal ? `nothing to ${op}` : `${op} vision`,
           next.image ? [artifact(name, 'png', pngOf(next.image))] : []);
       }
@@ -830,7 +892,7 @@ export function executeCraftVisionCommand(
     }
     case 'craft.undo': case 'craft.redo': {
       const journal = command === 'craft.undo' ? journalUndo(state.journal) : journalRedo(state.journal);
-      const next: CraftVisionState = { image: journal.present.image, name: journal.present.name, journal };
+      const next: CraftVisionState = { image: journal.present.image, name: journal.present.name, journal, sourceArtifactId: state.sourceArtifactId ?? null };
       return done(next, journal === state.journal ? 'nothing to undo/redo' : `${command} vision`,
         next.image ? [artifact(name, 'png', pngOf(next.image))] : []);
     }

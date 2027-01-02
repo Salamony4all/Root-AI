@@ -455,13 +455,32 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
       )}
 
       {/* Pure-math pixel vision actions */}
-      {onRunCommand && (artifact.toolOrigin.startsWith('vision.') || artifact.fileName.startsWith('vision')) && (
+      {onRunCommand && (artifact.toolOrigin.startsWith('vision.') || artifact.fileName.startsWith('vision') || artifact.mimeType === 'image/png') && (
         <div data-testid="vision-actions" className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 px-3.5 py-2 font-mono text-[11px] dark:border-slate-800">
           <span className="text-slate-500 dark:text-slate-400">Pixel vision (verified: false):</span>
           <button type="button" onClick={() => onRunCommand('/craft vision.decompose layers=4')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Decompose</button>
           <button type="button" onClick={() => onRunCommand('/craft vision.audit')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Audit</button>
           <button type="button" onClick={() => onRunCommand('/craft vision.export format=svg')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Primitive SVG</button>
           <button type="button" onClick={() => onRunCommand('/craft vision.edit op=relight strength=0.5')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Relight</button>
+        </div>
+      )}
+
+      {/* Deep PDF + solid3d actions */}
+      {onRunCommand && (artifact.mimeType === 'application/pdf' || artifact.fileName.toLowerCase().endsWith('.pdf')) && (
+        <div data-testid="pdf-actions" className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 px-3.5 py-2 font-mono text-[11px] dark:border-slate-800">
+          <span className="text-slate-500 dark:text-slate-400">Deep PDF (verified: false):</span>
+          <button type="button" onClick={() => onRunCommand('/craft pdf.extract')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Text+Metadata</button>
+          <button type="button" onClick={() => onRunCommand('/craft pdf.extract_tables')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Tables</button>
+          <button type="button" onClick={() => onRunCommand('/craft pdf.extract_vectors')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Vectors→CAD</button>
+        </div>
+      )}
+      {onRunCommand && (artifact.toolOrigin.startsWith('solid3d.') || artifact.toolOrigin.startsWith('cad.extrude') || /\.(stl|obj|gltf)$/i.test(artifact.fileName)) && (
+        <div data-testid="solid-actions" className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 px-3.5 py-2 font-mono text-[11px] dark:border-slate-800">
+          <span className="text-slate-500 dark:text-slate-400">Solid3D (verified: false):</span>
+          <button type="button" onClick={() => onRunCommand('/craft solid3d.inspect')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Euler/Manifold</button>
+          <button type="button" onClick={() => onRunCommand('/craft solid3d.export format=stl,svg')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">STL+Blueprint</button>
+          <button type="button" onClick={() => onRunCommand('/craft solid3d.render')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">PBR Render</button>
+          <button type="button" onClick={() => onRunCommand('/craft vision.audit')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Vision Audit</button>
         </div>
       )}
 

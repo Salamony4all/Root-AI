@@ -15,7 +15,8 @@ const halt: (m: string) => never = (m) => { throw new CraftScene3dHalt(`${m} (HA
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
 export type Vec3 = [number, number, number];
-export type PrimitiveKind = 'sphere' | 'box' | 'cylinder' | 'cone' | 'plane' | 'torus';
+export type PrimitiveKind = 'sphere' | 'box' | 'cylinder' | 'cone' | 'plane' | 'torus' | 'mesh';
+export interface Mesh3d { vertices: Vec3[]; faces: Array<[number, number, number]> }
 export type CsgOp = 'union' | 'subtract' | 'intersect';
 export type PatternKind = 'none' | 'checker' | 'brushed' | 'wood';
 export interface Material3d {
@@ -27,7 +28,7 @@ export interface Node3d {
   id: string; kind: PrimitiveKind | 'csg'; material: string; parent?: string;
   transform: Transform3d;
   radius?: number; tubeRadius?: number; height?: number; size?: Vec3;
-  csgOp?: CsgOp; children?: Node3d[];
+  csgOp?: CsgOp; children?: Node3d[]; mesh?: Mesh3d;
 }
 export interface Camera3d { position: Vec3; target: Vec3; fovDeg: number; aperture: number; focusDistance: number }
 export interface Light3d {
@@ -129,6 +130,15 @@ export function validateScene(scene: Scene3DIR): string[] {
     if ((n.kind === 'cylinder' || n.kind === 'cone') && !(Number(n.height) > 0)) errors.push(`node ${n.id}: height must be > 0`);
     if ((n.kind === 'box' || n.kind === 'plane') && (!n.size || n.size.some((s, i) => !(s > 0) && !(n.kind === 'plane' && i === 1))))
       errors.push(`node ${n.id}: size must be positive`);
+    if (n.kind === 'mesh') {
+      const mesh = n.mesh;
+      if (!mesh || mesh.vertices.length < 3 || !mesh.faces.length) errors.push(`node ${n.id}: mesh needs vertices + faces`);
+      else {
+        if (mesh.vertices.some((v) => !finiteVec(v))) errors.push(`node ${n.id}: mesh non-finite vertex`);
+        if (mesh.faces.some((f) => f.some((i) => !Number.isInteger(i) || i < 0 || i >= mesh.vertices.length)))
+          errors.push(`node ${n.id}: mesh face index out of range`);
+      }
+    }
     if (n.kind === 'csg') {
       if (!n.csgOp || !n.children?.length) errors.push(`node ${n.id}: csg needs op + children`);
       n.children?.forEach(walk);
@@ -314,6 +324,11 @@ function localBounds(n: Node3d): { min: Vec3; max: Vec3 } {
     case 'plane': return { min: [-n.size![0] / 2, 0, -n.size![2] / 2], max: [n.size![0] / 2, 0, n.size![2] / 2] };
     case 'cylinder': case 'cone': { const r = n.radius!, h = n.height! / 2; return { min: [-r, -h, -r], max: [r, h, r] }; }
     case 'torus': { const R = n.radius! + n.tubeRadius!, r = n.tubeRadius!; return { min: [-R, -r, -R], max: [R, r, R] }; }
+    case 'mesh': {
+      const vs = n.mesh?.vertices ?? [[0,0,0]];
+      return { min: [Math.min(...vs.map((v) => v[0])), Math.min(...vs.map((v) => v[1])), Math.min(...vs.map((v) => v[2]))],
+               max: [Math.max(...vs.map((v) => v[0])), Math.max(...vs.map((v) => v[1])), Math.max(...vs.map((v) => v[2]))] };
+    }
     case 'csg': {
       const bs = (n.children ?? []).map((c) => worldBounds(c, matIdentity()));
       return { min: [Math.min(...bs.map((b) => b.min[0])), Math.min(...bs.map((b) => b.min[1])), Math.min(...bs.map((b) => b.min[2]))],
@@ -496,6 +511,27 @@ function primitiveIntervals(n: Node3d, ray: Ray): Interval[] {
         out.push({ t0: mk(roots[i], grad(add(o, mul(d, roots[i])))), t1: mk(roots[i+1], grad(add(o, mul(d, roots[i+1])))) });
       return out;
     }
+    case 'mesh': {
+      // Möller–Trumbore over indexed triangles; closed-mesh hits pair into intervals.
+      const hits: Boundary[] = [];
+      for (const f of n.mesh?.faces ?? []) {
+        const a = n.mesh!.vertices[f[0]], b = n.mesh!.vertices[f[1]], c = n.mesh!.vertices[f[2]];
+        const e1 = sub(b, a), e2 = sub(c, a), pv = cross(d, e2), det = dot(e1, pv);
+        if (Math.abs(det) < 1e-14) continue;
+        const invDet = 1 / det, tv = sub(o, a), u = dot(tv, pv) * invDet;
+        if (u < -1e-9 || u > 1 + 1e-9) continue;
+        const qv = cross(tv, e1), v = dot(d, qv) * invDet;
+        if (v < -1e-9 || u + v > 1 + 1e-9) continue;
+        const t = dot(e2, qv) * invDet;
+        hits.push(mk(t, norm(cross(e1, e2))));
+      }
+      hits.sort((x, y) => x.t - y.t);
+      const dedup = hits.filter((h, i) => i === 0 || Math.abs(h.t - hits[i - 1].t) > 1e-9);
+      const out: Interval[] = [];
+      for (let i = 0; i + 1 < dedup.length; i += 2) out.push({ t0: dedup[i], t1: dedup[i + 1] });
+      if (dedup.length % 2 === 1) { const last = dedup[dedup.length - 1]; out.push({ t0: last, t1: last }); }
+      return out;
+    }
     default: return [];
   }
 }
@@ -545,7 +581,7 @@ function nodeIntervals(prep: PreparedNode, ray: Ray): Interval[] {
 
 function directHit(prep: PreparedNode, ray: Ray, tMin: number, tMax: number): Hit | null {
   const n = prep.node;
-  if (n.kind === 'csg' || n.kind === 'cylinder' || n.kind === 'cone' || n.kind === 'torus') {
+  if (n.kind === 'csg' || n.kind === 'cylinder' || n.kind === 'cone' || n.kind === 'torus' || n.kind === 'mesh') {
     let best: Hit | null = null;
     for (const iv of nodeIntervals(prep, ray)) for (const b of [iv.t0, iv.t1]) {
       if (b.t > tMin && b.t < tMax && (!best || b.t < best.t))
@@ -604,7 +640,7 @@ function intersectScene(scene: Scene3DIR, bvh: BvhNode, ray: Ray, tMin: number, 
 
 function directHitT(prep: PreparedNode, ray: Ray, tMin: number, tMax: number): number {
   const n = prep.node;
-  if (n.kind === 'csg' || n.kind === 'cylinder' || n.kind === 'cone' || n.kind === 'torus') {
+  if (n.kind === 'csg' || n.kind === 'cylinder' || n.kind === 'cone' || n.kind === 'torus' || n.kind === 'mesh') {
     const hit = directHit(prep, ray, tMin, tMax); return hit ? hit.t : Infinity;
   }
   const m = prep.inv, o = ray.origin, d = ray.dir;
@@ -885,7 +921,14 @@ function tessellate(n: Node3d, world: Mat4): Mesh[] {
   const push = (p: Vec3, normal: Vec3) => { positions.push(xformPoint(m, p)); normals.push(xformNormal(m, normal)); return positions.length - 1; };
   const tri = (a: number, b: number, c: number) => indices.push(a, b, c);
   const quad = (a: number, b: number, c: number, d: number) => { tri(a, b, c); tri(a, c, d); };
-  if (n.kind === 'sphere' || n.kind === 'torus') {
+  if (n.kind === 'mesh') {
+    for (const f of n.mesh?.faces ?? []) {
+      const [a, b, c] = f.map((i) => n.mesh!.vertices[i]);
+      const normal = norm(cross(sub(b, a), sub(c, a)));
+      const ids = [a, b, c].map((p) => push(p, normal));
+      tri(ids[0], ids[1], ids[2]);
+    }
+  } else if (n.kind === 'sphere' || n.kind === 'torus') {
     const nu = 24, nv = 16;
     const pt = (u: number, v: number): [Vec3, Vec3] => {
       if (n.kind === 'sphere') {

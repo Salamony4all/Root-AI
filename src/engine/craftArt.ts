@@ -29,6 +29,7 @@ import {
   journalUndo, journalRedo, journalHistory, diffSummary,
 } from './craftJournal';
 import { crc32, encodeRgbaToPng } from './craftSynthesizers';
+import { shapeArabicForPdf } from './craftPdfDeep';
 
 export class CraftArtHalt extends Error {
   readonly halt = true;
@@ -1303,9 +1304,12 @@ function pdfNode(n: VisualNode, pageHpt: number, k: number): string {
       break;
     }
     case 'text': {
-      // UTF-16BE hex string; base-14 Helvetica renders Latin, other scripts
-      // need an embedded font (documented limitation, text bytes preserved).
-      const hex = [...(n.text ?? '')].map((ch) => ch.charCodeAt(0).toString(16).padStart(4, '0')).join('');
+      // UTF-16BE hex string; Arabic is contextually shaped + BiDi visual-ordered
+      // (presentation forms, lam-alef) so extraction/renderers see clean glyphs.
+      // Base-14 Helvetica renders Latin; Arabic glyphs need an embedded font
+      // (documented limitation, shaped text bytes preserved exactly).
+      const shaped = /[\u0600-\u06FF]/.test(n.text ?? '') ? shapeArabicForPdf(n.text ?? '') : (n.text ?? '');
+      const hex = [...shaped].map((ch) => ch.charCodeAt(0).toString(16).padStart(4, '0')).join('');
       const fs = rnum(n.fontSize ?? '16') * k;
       ops += `BT /F1 ${fs.toFixed(3)} Tf ${X(n.x)} ${Y(add(n.y, n.fontSize ?? '16'))} Td <${hex}> Tj ET\n`;
       break;

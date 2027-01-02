@@ -98,7 +98,7 @@ export function listMcpTools(
       'photo_filter',
       'pdf_create',
       'exec_js',
-      'craft_pipeline', 'code_generate', 'motion_create', 'visual_create', 'cad_create', 'scene3d_create', 'scene3d_render', 'vision_create', 'vision_decompose', 'vision_audit', 'craft_undo', 'craft_redo', 'craft_history',
+      'craft_pipeline', 'code_generate', 'motion_create', 'visual_create', 'cad_create', 'scene3d_create', 'scene3d_render', 'vision_create', 'vision_decompose', 'vision_audit', 'pdf_extract', 'pdf_extract_tables', 'pdf_extract_vectors', 'solid3d_pipe', 'cad_extrude', 'solid3d_export', 'craft_undo', 'craft_redo', 'craft_history',
     ]);
     return all.filter((t) => core.has(t.name));
   }
@@ -127,7 +127,7 @@ export function buildStorytoldMcpConfig(workspaceRoot = './craft-workspace'): Re
         workspaceRoot,
         status: 'active',
         methods: ['initialize', 'tools/list', 'tools/search', 'tools/call', 'mcp/config'],
-        notes: 'Live Mīzān Craft Runtime: code/motion/visual/cad/scene3d/vision ArtCraft tracks + journal undo/redo, exact-rational geometry, ZIP/SVG/Lottie/APNG/PNG/PDF/DXF/OBJ/glTF, preview-rollback invariant checks',
+        notes: 'Live Mīzān Craft Runtime: code/motion/visual/cad/scene3d/vision/pdf/solid3d ArtCraft tracks + journal undo/redo, exact-rational geometry, ZIP/SVG/Lottie/APNG/PNG/PDF/DXF/OBJ/glTF, preview-rollback invariant checks',
         scopedRoots: { read: [`${workspaceRoot}/read`], write: [`${workspaceRoot}/write`] },
       },
     },
