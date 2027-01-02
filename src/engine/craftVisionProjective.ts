@@ -16,6 +16,7 @@
  * carries verified:false plus quantitative residuals.
  */
 import type { VisionImage } from './craftVision';
+import { detectLines, quadFromLines } from './craftVisionLines';
 import { parseRational, rationalToString, mulRational, divRational, type Rational } from './exactAlgebraSolver';
 
 export class CraftVisionProjectiveHalt extends Error {
@@ -359,11 +360,18 @@ export function detectBorderQuad(img: VisionImage): { quad: Pt[]; method: string
     addCandidate(maskHullQuad(mask), 'adaptive local-contrast mask convex hull');
   }
 
+  // (e) EDLine/Hough dominant-line quad: color-gradient edge chains find
+  // borders luminance masks cannot (isoluminant color documents).
+  try {
+    const lineResult = detectLines(img, { minLength: Math.max(20, Math.round(0.18 * Math.min(w, h))) });
+    addCandidate(quadFromLines(lineResult.lines, w, h), 'edline-hough line quad');
+  } catch { /* line detection is one candidate among several */ }
+
   // Score every candidate on perimeter evidence; keep the best.
   let winner: Candidate | null = null;
   let winnerScore = 0;
   for (const cand of candidates) {
-    const score = scoreQuadCandidate(cand.quad, lum, gradX, gradY, gradRef, w, h);
+    const score = scoreQuadCandidate(cand.quad, img, gradRef);
     if (score !== null && score > winnerScore) { winner = cand; winnerScore = score; }
   }
   if (!winner || winnerScore < 0.08)
@@ -384,21 +392,38 @@ function quadAreaAbs(quad: Pt[]): number {
 
 /** Perimeter-evidence score in ~[0,1]; null when area is implausible. */
 function scoreQuadCandidate(
-  quad: Pt[], lum: Float64Array, gradX: Float64Array, gradY: Float64Array,
-  gradRef: number, w: number, h: number,
+  quad: Pt[], img: VisionImage, gradRef: number,
 ): number | null {
+  const { width: w, height: h, rgba } = img;
   const areaFrac = quadAreaAbs(quad) / (w * h);
   if (!(areaFrac > 0.02 && areaFrac < 0.985)) return null;
   const centroid: Pt = [
     quad.reduce((s, p) => s + p[0], 0) / 4,
     quad.reduce((s, p) => s + p[1], 0) / 4,
   ];
-  const at = (channel: Float64Array, x: number, y: number): number | null => {
+  const pxAt = (x: number, y: number): [number, number, number] | null => {
     const xi = Math.round(x), yi = Math.round(y);
-    return xi < 0 || yi < 0 || xi >= w || yi >= h ? null : channel[yi * w + xi];
+    if (xi < 0 || yi < 0 || xi >= w || yi >= h) return null;
+    const i = (yi * w + xi) * 4;
+    return [rgba[i], rgba[i + 1], rgba[i + 2]];
+  };
+  // Strongest per-channel Sobel gradient projected on the border normal:
+  // an isoluminant red/green border has zero luminance gradient but a large
+  // channel gradient, so luminance-only support would reject the true quad.
+  const colorGradNormal = (x: number, y: number, nx: number, ny: number): number | null => {
+    const xi = Math.round(x), yi = Math.round(y);
+    if (xi < 1 || yi < 1 || xi >= w - 1 || yi >= h - 1) return null;
+    let best = 0;
+    for (let c = 0; c < 3; c++) {
+      const atC = (ox: number, oy: number) => rgba[((yi + oy) * w + xi + ox) * 4 + c];
+      const gx = -atC(-1, -1) - 2 * atC(-1, 0) - atC(-1, 1) + atC(1, -1) + 2 * atC(1, 0) + atC(1, 1);
+      const gy = -atC(-1, -1) - 2 * atC(0, -1) - atC(1, -1) + atC(-1, 1) + 2 * atC(0, 1) + atC(1, 1);
+      best = Math.max(best, Math.abs(gx * nx + gy * ny));
+    }
+    return best;
   };
   const support: number[] = [];
-  let signedSum = 0, absSum = 0, contrastCount = 0;
+  const signedVec = [0, 0, 0]; let absSum = 0, contrastCount = 0;
   for (let e = 0; e < 4; e++) {
     const a = quad[e], b = quad[(e + 1) % 4];
     const ex = b[0] - a[0], ey = b[1] - a[1];
@@ -418,20 +443,21 @@ function scoreQuadCandidate(
       // perimeter crosses strong internal edges at arbitrary angles.
       let gBest: number | null = null;
       for (let k = -2; k <= 2; k++) {
-        const gx = at(gradX, px + nx * k, py + ny * k);
-        const gy = at(gradY, px + nx * k, py + ny * k);
-        if (gx !== null && gy !== null) {
-          const g = Math.abs(gx * nx + gy * ny);
-          if (gBest === null || g > gBest) gBest = g;
-        }
+        const g = colorGradNormal(px + nx * k, py + ny * k, nx, ny);
+        if (g !== null && (gBest === null || g > gBest)) gBest = g;
       }
       if (gBest !== null) support.push(gBest);
-      // Inside/outside contrast 3px either side of the border line.
-      const inside = at(lum, px - nx * 3, py - ny * 3);
-      const outside = at(lum, px + nx * 3, py + ny * 3);
-      if (inside !== null && outside !== null) {
-        signedSum += inside - outside;
-        absSum += Math.abs(inside - outside);
+      // Inside/outside color contrast 3px either side of the border line
+      // (RGB vector, so isoluminant borders still register).
+      const inside = pxAt(px - nx * 3, py - ny * 3);
+      const outside = pxAt(px + nx * 3, py + ny * 3);
+      if (inside && outside) {
+        let distSq = 0;
+        for (let c = 0; c < 3; c++) {
+          signedVec[c] += inside[c] - outside[c];
+          distSq += (inside[c] - outside[c]) ** 2;
+        }
+        absSum += Math.sqrt(distSq);
         contrastCount++;
       }
     }
@@ -449,10 +475,10 @@ function scoreQuadCandidate(
   const edgeNorm = 0.25 * normGrad(meanGrad) + 0.75 * normGrad(q25Grad);
   let contrastNorm = 0;
   if (contrastCount) {
-    const meanSigned = signedSum / contrastCount;
+    const meanSigned = Math.hypot(signedVec[0], signedVec[1], signedVec[2]) / contrastCount;
     const meanAbs = absSum / contrastCount;
-    const consistency = Math.abs(meanSigned) / (meanAbs + 1e-9);
-    contrastNorm = (Math.abs(meanSigned) / (Math.abs(meanSigned) + 6)) * consistency;
+    const consistency = meanSigned / (meanAbs + 1e-9);
+    contrastNorm = (meanSigned / (meanSigned + 6)) * consistency;
   }
   // Area plausibility: plateau 8%..88% of frame, tapering to 0 at the
   // 2% / 98.5% rejection bounds (frame-filling hulls score ~0).

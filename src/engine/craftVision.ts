@@ -30,6 +30,7 @@ import {
   autoFixVision, composite3d, matchSymbol, parametricSymbolTemplate,
   CraftVisionAdvancedHalt,
 } from './craftVisionAdvanced';
+import { detectLines, CraftVisionLinesHalt } from './craftVisionLines';
 import type { Scene3DIR } from './craftScene3d';
 import type { SolidMesh } from './craftSolid3d';
 
@@ -1187,6 +1188,32 @@ export function executeCraftVisionCommand(
           data);
       } catch (e) {
         if (e instanceof CraftVisionAdvancedHalt) return halt(e.message);
+        throw e;
+      }
+    }
+    case 'vision.lines': {
+      const img = needImage();
+      try {
+        const result = detectLines(img, {
+          minLength: args.minlength !== undefined || args.minLength !== undefined
+            ? num(args.minlength ?? args.minLength, NaN) : undefined,
+          threshold: args.threshold !== undefined ? num(args.threshold, NaN) : undefined,
+          maxLines: args.maxlines !== undefined || args.maxLines !== undefined
+            ? Math.floor(num(args.maxlines ?? args.maxLines, NaN)) : undefined,
+          seed: Math.round(num(args.seed, 1337)),
+        });
+        const { svg, ...data } = result;
+        const top = result.lines.slice(0, 3)
+          .map((s) => `${s.length}px@${s.angleDeg}deg(${s.method})`).join(', ');
+        return done(state,
+          `vision lines: ${result.count} segment(s) from ${result.chains} edge chain(s) + ` +
+          `${result.houghPeaks} Hough peak(s), ${result.edgePixels} edge px` +
+          (top ? `; longest ${top}` : '') + ', verified: false',
+          [artifact(`${name}-lines`, 'svg', svg),
+           artifact(`${name}-lines`, 'json', JSON.stringify(data, null, 2))],
+          data);
+      } catch (e) {
+        if (e instanceof CraftVisionLinesHalt) return halt(e.message);
         throw e;
       }
     }

@@ -552,6 +552,8 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
       rationale: 'Clean-room parametric solid: Euler/manifold invariants, STL/OBJ/glTF/blueprint, scene3d+vision bridge' };
   if (/\b(?:scene3d|3d\s*(?:scene|render|model)|render\b[\s\S]*\b3d)\b/i.test(cn) || /(?:مشهد ثلاثي|تصيير ثلاثي|نموذج ثلاثي)/.test(cn))
     return { title: 'Create 3D PBR scene', pillar: 'HANDS', command: `scene3d.create spec="${escapeQuoted(c)}"`, rationale: 'Scene3DIR CPU PBR ray/path tracing, PNG/APNG/OBJ/glTF' };
+  if (/\b(?:detect|find|extract)\b[\s\S]*\blines?\b|\bline\s*(?:detection|segments?)\b|\b(?:edline|hough)\b/i.test(cn) || /(?:اكتشف الخطوط|استخرج الخطوط|كشف الخطوط)/.test(cn))
+    return { title: 'Detect lines (EDLine + Hough)', pillar: 'EYES', command: 'vision.lines', rationale: 'Color-gradient edge chains + TLS validation + probabilistic Hough/RANSAC, verified: false' };
   if (/\b(?:rectify|deskew|unwarp|perspective\s*(?:correct|rectif)|straighten)\b/i.test(cn) || /(?:تصحيح المنظور|إزالة الانحراف|تقويم الصورة)/.test(cn))
     return { title: 'Rectify perspective (DLT homography)', pillar: 'HANDS', command: 'vision.rectify', rationale: 'Explicit/auto quad DLT + bilinear warp, condition + reprojection RMSE, verified: false' };
   if (/\b(?:measure|metrology|real[- ]world (?:length|size|area)|how (?:long|wide|tall|big))\b/i.test(cn) || /(?:قياس|قِس|الطول الحقيقي|المساحة الحقيقية)/.test(cn))

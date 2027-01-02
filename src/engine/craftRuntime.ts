@@ -471,6 +471,7 @@ export const CRAFT_TOOL_REGISTRY: ReadonlyArray<CraftToolDef> = [
     ['vision.diff','EYES','Projective Vision','Perceptual Change Detection','CIELAB ΔE76/ΔE00 + SSIM/PSNR + changed-region boxes + CRC32 PNG heatmap.','/craft vision.diff compare=previous threshold=10'],
     ['vision.match_symbol','EYES','Invariant Symbol Vision','Match Symbol (Hu/Chamfer/NCC)','Scale/rotation-invariant Hu I1..I7 + oriented Chamfer + NCC + NMS detections + annotated SVG, verified:false.','/craft vision.match_symbol symbol=door threshold=0.55'],
     ['vision.composite_3d','HANDS','Photo-3D Compositing','Composite 3D Object on Photo','Inverse-lighting estimate + scene3d/solid3d PBR render + geometry matte + contact shadow + optional Poisson -> PNG.','/craft vision.composite_3d at=320,420 scale=0.4 poisson=true'],
+    ['vision.lines','EYES','Clean-Room Line Vision','Detect Lines (EDLine + Hough)','Color-gradient edge chains + TLS validation + probabilistic Hough/RANSAC segments + SVG overlay, verified:false.','/craft vision.lines minLength=40'],
     ['vision.auto_fix','HANDS','Self-Healing Vision','Autonomous Visual Self-Healing','Audit->repair->re-audit loop: WCAG contrast, exposure clipping, dynamic range, optional visual layout fix; monotonic rollback, undo/redo.','/craft vision.auto_fix maxIters=4'],
     ['pdf.extract','EYES','Deep PDF','Extract PDF Metadata + Text','Pure-TS FlateDecode/ToUnicode/Arabic shaping -> metadata + positioned segments JSON.','/craft pdf.extract'],
     ['pdf.extract_tables','EYES','Deep PDF','Extract PDF Tables','Geometric + spatial-grid tables, exact BigInt reconciliation -> JSON+CSV+claims.','/craft pdf.extract_tables'],
@@ -746,7 +747,7 @@ export function parseCraftCommandIntent(
       const fn = body.replace(/^(?:craft\.)?inspect\s*/i, '').trim();
       return { kind: 'INSPECT', fileName: fn || undefined };
     }
-    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix)|pdf\.(?:extract_tables|extract_vectors|extract|inspect)|solid3d\.(?:pipe|inspect|export|render|blueprint)|cad\.extrude|craft\.(?:undo|redo|history))(?:\s+([\s\S]+))?$/i);
+    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines)|pdf\.(?:extract_tables|extract_vectors|extract|inspect)|solid3d\.(?:pipe|inspect|export|render|blueprint)|cad\.extrude|craft\.(?:undo|redo|history))(?:\s+([\s\S]+))?$/i);
     if (artMatch) {
       const command = artMatch[1].toLowerCase();
       const rest = (artMatch[2] ?? '').trim();
@@ -3161,7 +3162,7 @@ function boolArg(val: unknown): boolean {
 }
 
 /**
- * Real deterministic executor binding ALL 67 Craft MCP tools (`[a-z0-9_]+`) directly
+ * Real deterministic executor binding ALL 68 Craft MCP tools (`[a-z0-9_]+`) directly
  * to `executeCraftCommand(...)` and the live `CraftWorkspaceState` (zero mocks).
  */
 export async function executeMcpToolCall(
@@ -3502,7 +3503,7 @@ export async function executeMcpToolCall(
 
     default: {
       const artCmd = mcpName.replace(/^(scene3d|solid3d|vision|code|motion|visual|cad|craft|pdf)_/, '$1.');
-      if (/^(code|motion|visual|cad)\.(generate|create|edit|verify|export|extrude)$/.test(artCmd) || /^scene3d\.(create|edit|render|export|inspect)$/.test(artCmd) || /^vision\.(create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix)$/.test(artCmd) || /^pdf\.(extract|extract_tables|extract_vectors|inspect)$/ || /^solid3d\.(pipe|inspect|export|render)$/.test(artCmd) ||
+      if (/^(code|motion|visual|cad)\.(generate|create|edit|verify|export|extrude)$/.test(artCmd) || /^scene3d\.(create|edit|render|export|inspect)$/.test(artCmd) || /^vision\.(create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines)$/.test(artCmd) || /^pdf\.(extract|extract_tables|extract_vectors|inspect)$/ || /^solid3d\.(pipe|inspect|export|render)$/.test(artCmd) ||
           /^craft\.(undo|redo|history)$/.test(artCmd)) {
         return runIntent({ kind: 'ARTCRAFT', command: artCmd, args });
       }
