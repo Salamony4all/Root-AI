@@ -713,15 +713,23 @@ export async function performWebSotLookup(input: {
           ? [`${topic} concept`, topic]
           : [topic];
 
-      for (const sq of searchQueries) {
-        if (foundCleanCandidate) break;
+      const queue = [...searchQueries];
+      const visitedQueries = new Set<string>(queue.map((q) => q.toLowerCase()));
+      let effectiveTopic = topic;
+
+      while (queue.length > 0 && !foundCleanCandidate) {
+        const sq = queue.shift()!;
         const searchUrl = `https://${host}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(sq)}&srlimit=6&format=json`;
         const searchOutcome = await fetchAllowlistedUrl(searchUrl);
         if (!searchOutcome.ok || !searchOutcome.bodyText) continue;
 
         const searchJson = JSON.parse(searchOutcome.bodyText) as {
-          query?: { search?: Array<{ title?: string; snippet?: string }> };
+          query?: {
+            searchinfo?: { suggestion?: string };
+            search?: Array<{ title?: string; snippet?: string }>;
+          };
         };
+        const suggestion = searchJson?.query?.searchinfo?.suggestion?.trim();
         const candidates = (searchJson?.query?.search ?? [])
           .map((s) => ({
             title: s.title?.trim() ?? '',
@@ -746,13 +754,19 @@ export async function performWebSotLookup(input: {
           const candDoc = parseSotDocument(candOutcome);
           if (isDisambiguationSotDoc(candDoc)) continue;
           if (isPopCultureMediaSotDoc(candDoc, rawTopic)) continue;
-          if (!hasLexicalRelevanceToTopic(candDoc, topic)) continue;
+          if (!hasLexicalRelevanceToTopic(candDoc, effectiveTopic)) continue;
 
           targetUrl = candUrl;
           outcome = candOutcome;
           doc = candDoc;
           foundCleanCandidate = true;
           break;
+        }
+
+        if (!foundCleanCandidate && suggestion && !visitedQueries.has(suggestion.toLowerCase())) {
+          visitedQueries.add(suggestion.toLowerCase());
+          effectiveTopic = suggestion;
+          queue.push(suggestion);
         }
       }
     } catch {

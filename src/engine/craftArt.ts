@@ -175,7 +175,7 @@ export function parseColor(raw: string): Rgba | null {
   return halt(`unknown color "${raw}"`);
 }
 export const colorToHex = (c: Rgba): string =>
-  '#' + [c.r, c.g, c.b].map((v) => v.toString(16).padStart(2, '0')).join('');
+  '#' + [c.r, c.g, c.b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
 export function interpolateColor(from: string, to: string, t: RatInput): string {
   const a = parseColor(from) ?? { r: 0, g: 0, b: 0, a: 0 };
   const b = parseColor(to) ?? { r: 0, g: 0, b: 0, a: 0 };

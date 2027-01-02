@@ -1890,6 +1890,7 @@ async function processDialogueTurnCore(
   const activeOntology = params.ontology ?? DEFAULT_ARABIC_ONTOLOGY;
   const activeQuantStore = params.quantStore ?? createEmptyQuantTemporalStore();
   const enrichedCorpus = buildDictionaryEnrichedCorpus(params.corpus);
+  let isSpineDirectSolver = false;
 
   const dialectNorm =
     !originalRawInput.startsWith('/')
@@ -4537,8 +4538,11 @@ async function processDialogueTurnCore(
     // invoice?") — let the brain loop / grounder answer from perception.
     const workspaceHasData = (nextState.craftWorkspace?.artifacts.length ?? 0) > 0
       || (nextState.craftWorkspace?.perceivedAtoms?.length ?? 0) > 0;
-    const craftIntent = spineSolverIR && spineSolverKinds.has(spineSolverIR.kind)
-      && !(spineSolverMissing > 0 && (multiStepCraftGoal || workspaceHasData))
+    isSpineDirectSolver = Boolean(
+      spineSolverIR && spineSolverKinds.has(spineSolverIR.kind)
+        && !(spineSolverMissing > 0 && (multiStepCraftGoal || workspaceHasData))
+    );
+    const craftIntent = isSpineDirectSolver
       ? null
       : parsedCraftIntent;
     if (craftIntent) {
@@ -4672,13 +4676,15 @@ async function processDialogueTurnCore(
 
     // Drop 3B brain->body: plain EN/AR follow-ups over persisted
     // perceived atoms; gaps dispatch <=2 Craft tools; else null.
-    const brainLoop = await tryResolveWithBrainLoop(originalRawInput,
-      nextState.craftWorkspace ?? createEmptyCraftWorkspace(), async (tool, ws) => {
-        const intent = parseCraftCommandIntent(`/craft ${tool}`, ws);
-        if (!intent) return { workspace: ws, ok: false };
-        const out = await executeCraftCommand(intent, ws, params.craftExecFetcher ?? fetchCraftSandboxExec);
-        return { workspace: out.workspace, ok: out.status !== 'HALTED', summary: out.summaryText };
-      });
+    const brainLoop = isSpineDirectSolver
+      ? null
+      : await tryResolveWithBrainLoop(originalRawInput,
+          nextState.craftWorkspace ?? createEmptyCraftWorkspace(), async (tool, ws) => {
+            const intent = parseCraftCommandIntent(`/craft ${tool}`, ws);
+            if (!intent) return { workspace: ws, ok: false };
+            const out = await executeCraftCommand(intent, ws, params.craftExecFetcher ?? fetchCraftSandboxExec);
+            return { workspace: out.workspace, ok: out.status !== 'HALTED', summary: out.summaryText };
+          });
     if (brainLoop) {
       nextState = { ...nextState, craftWorkspace: brainLoop.workspace };
       const h = brainLoop.audit?.proofSha256 ?? await sealDialogueTurn({ mode: 'BRAIN_LOOP', input: originalRawInput });
@@ -5749,7 +5755,7 @@ async function processDialogueTurnCore(
     // to typed atoms stored for turn-2 reasoning; clean prose first,
     // mechanism in the collapsed card, growth unverified.
     const docWords = originalRawInput.trim().split(/\s+/).filter(Boolean);
-    if (docWords.length >= 60 && !/^---\s*\n[\s\S]*?\n---/.test(originalRawInput.trim()) && !originalRawInput.trim().endsWith('?') && !originalRawInput.trim().endsWith('؟')) {
+    if (!isSpineDirectSolver && docWords.length >= 60 && !/^---\s*\n[\s\S]*?\n---/.test(originalRawInput.trim()) && !originalRawInput.trim().endsWith('?') && !originalRawInput.trim().endsWith('؟')) {
       const verifierPacket = await buildVerifierPacket(originalRawInput, enrichedCorpus, undefined, nextState.soilAtoms ?? []);
       if (verifierPacket.soilAtoms.length) {
         const proofHash = await sealDialogueTurn({ mode: 'DOCUMENT_ABSORPTION', atoms: verifierPacket.soilAtoms.length });
@@ -5841,6 +5847,7 @@ async function processDialogueTurnCore(
     const longArabicTokens = originalRawInput.trim().split(/\s+/).filter(Boolean);
     const arabicTokenCount = longArabicTokens.filter((t) => /[\u0621-\u064A]/.test(t)).length;
     if (
+      !isSpineDirectSolver &&
       longArabicTokens.length >= 12 &&
       arabicTokenCount >= 10 &&
       !/^(هل|ما|من|أين|متى|كيف|لماذا)\b/.test(originalRawInput.trim()) &&
@@ -7731,7 +7738,9 @@ async function processDialogueTurnCore(
           const isArTopic = isArabicText(topicToGrow);
           const doc = params.webSotFetcher
             ? await params.webSotFetcher(topicToGrow)
-            : typeof fetch === 'function' && typeof window !== 'undefined'
+            : params.autoResearchGaps !== false &&
+                typeof fetch === 'function' &&
+                typeof window !== 'undefined'
               ? await fetchWebSotLookup(topicToGrow, isArTopic ? 'ar' : 'en')
               : null;
 
@@ -8055,7 +8064,9 @@ async function processDialogueTurnCore(
         const isArTopic = isArabicText(topic);
         return params.webSotFetcher
           ? await params.webSotFetcher(topic)
-          : typeof fetch === 'function' && typeof window !== 'undefined'
+          : params.autoResearchGaps !== false &&
+              typeof fetch === 'function' &&
+              typeof window !== 'undefined'
             ? await fetchWebSotLookup(topic, isArTopic ? 'ar' : 'en')
             : null;
       } catch {
@@ -8490,10 +8501,71 @@ async function processDialogueTurnCore(
         ungroundedTokens: tokensForHalt,
       });
       const ms = elapsedMs();
+      const damerauLev = (a: string, b: string): number => {
+        const m = a.length;
+        const n = b.length;
+        const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+        for (let i = 0; i <= m; i++) dp[i][0] = i;
+        for (let j = 0; j <= n; j++) dp[0][j] = j;
+        for (let i = 1; i <= m; i++) {
+          for (let j = 1; j <= n; j++) {
+            const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+            let best = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+            if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+              best = Math.min(best, dp[i - 2][j - 2] + 1);
+            }
+            dp[i][j] = best;
+          }
+        }
+        return dp[m][n];
+      };
+      const typoSuggestions: Array<{ term: string; dist: number }> = [];
+      const primaryToken = (tokensForHalt[0] ?? '').trim().toLowerCase();
+      if (primaryToken.length >= 4 && /^[a-z]+$/i.test(primaryToken)) {
+        const maxDist = Math.min(2, Math.max(1, Math.floor(primaryToken.length * 0.34)));
+        const seenCand = new Set<string>();
+        const vocab: string[] = [];
+        for (const r of workingCorpus.roots) {
+          for (const w of (r.core_meaning ?? '').toLowerCase().split(/[^a-z]+/)) {
+            if (w.length >= 4 && !seenCand.has(w)) {
+              seenCand.add(w);
+              vocab.push(w);
+            }
+          }
+        }
+        for (const p of workingCorpus.proper_nouns ?? []) {
+          for (const w of (p.gloss ?? '').toLowerCase().split(/[^a-z]+/)) {
+            if (w.length >= 4 && !seenCand.has(w)) {
+              seenCand.add(w);
+              vocab.push(w);
+            }
+          }
+        }
+        for (const w of vocab) {
+          if (Math.abs(w.length - primaryToken.length) > maxDist) continue;
+          const dist = damerauLev(primaryToken, w);
+          if (dist > 0 && dist <= maxDist) {
+            typoSuggestions.push({ term: w, dist });
+          }
+        }
+        typoSuggestions.sort((a, b) => a.dist - b.dist || a.term.localeCompare(b.term));
+      }
+      const topSuggestions = typoSuggestions.slice(0, 3);
+      const suggestionLine =
+        topSuggestions.length > 0
+          ? `\nDid you mean: ${topSuggestions.map((s) => `"${s.term}"`).join(', ')}?`
+          : '';
+      const suggestionOptions = topSuggestions.map((s, idx) => ({
+        qid: `typo-${idx + 1}`,
+        term: s.term,
+        label: s.term,
+        description: `edit distance ${s.dist}`,
+        command: originalRawInput.replace(new RegExp(primaryToken, 'i'), s.term),
+      }));
       const haltText =
         lang === 'AR' && isCausalWhyQuestion
           ? `توقّف استدلالي (نقص برهان سببي): لا توجد قاعدة أو حقيقة موثّقة تثبت سبب «${originalRawInput.trim()}».`
-          : `${haltPayload.reason}\n${abstain.explanationText}`;
+          : `${haltPayload.reason}\n${abstain.explanationText}${suggestionLine}`;
       return {
         userMessage,
         assistantMessage: {
@@ -8511,6 +8583,7 @@ async function processDialogueTurnCore(
           ungroundedTokens: haltPayload.ungroundedTokens,
           parentFactHashes,
           status: 'HALTED',
+          disambiguationOptions: suggestionOptions.length > 0 ? suggestionOptions : undefined,
           unmappedSpans:
             losslessFrontendPreview && losslessFrontendPreview.unmappedSpans.length > 0
               ? losslessFrontendPreview.unmappedSpans
@@ -11600,7 +11673,9 @@ async function processDialogueTurnCore(
         try {
           fetchedDoc = params.webSotFetcher
             ? await params.webSotFetcher(openSeed.term)
-            : typeof fetch === 'function' && typeof window !== 'undefined'
+            : params.autoResearchGaps !== false &&
+                typeof fetch === 'function' &&
+                typeof window !== 'undefined'
               ? await fetchWebSotLookup(openSeed.term, isArTerm ? 'ar' : 'en')
               : null;
         } catch {

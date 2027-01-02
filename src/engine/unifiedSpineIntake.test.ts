@@ -337,3 +337,52 @@ test('spine-direct dialogue: beam/finance/assign bypass planner boilerplate', as
   assert.match(assign.assistantMessage.text, /Carol = "(Evening|Night)"/);
   assert.equal(assign.assistantMessage.status, 'DEDUCED');
 });
+
+test('multi-turn spine routing: invoice after beam & alphanumeric assign UNSAT', async () => {
+  const base = {
+    facts: [], rules: DEFAULT_HORN_RULES, corpus: DEFAULT_LEXICON,
+    proofCache: new ProofCache(),
+    onCommitVerifiedRun: () => ({ committedFact: undefined, duplicate: false, updatedFacts: [] }),
+  };
+  const t1 = await processDialogueTurn({
+    ...base,
+    userInput: 'Simply supported beam length 10 m with point load 20 kN at 3 m and distributed load 4 kN/m.',
+    state: createInitialDiscourseState(),
+  });
+  assert.ok((t1.nextState.craftWorkspace?.perceivedAtoms?.length ?? 0) > 0, 'beam populates perceivedAtoms');
+
+  // Turn 2: self-contained invoice audit must NOT be hijacked by craftBrainLoop over Turn 1 beam atoms.
+  const t2 = await processDialogueTurn({
+    ...base,
+    userInput: 'Audit invoice: 3 units at $12.50, 2 units at $8.25, tax 10%, claimed total $59.41.',
+    state: t1.nextState,
+  });
+  assert.equal(t2.assistantMessage.status, 'HALTED');
+  assert.match(t2.assistantMessage.text, /TAARUD/);
+  assert.match(t2.assistantMessage.text, /5940|59\.40|297\/5/);
+  assert.doesNotMatch(t2.assistantMessage.text, /beam\.max_moment/);
+
+  // Turn 3: alphanumeric variable IDs (P1..P3, R1..R2) must NOT be hijacked by exactAlgebraSolver.
+  const t3 = await processDialogueTurn({
+    ...base,
+    userInput: 'Assign P1, P2, P3 to rooms R1, R2 where P1 != P2, P2 != P3, P1 != P3.',
+    state: t2.nextState,
+  });
+  assert.equal(t3.assistantMessage.status, 'HALTED');
+  assert.match(t3.assistantMessage.text, /UNSAT/i);
+  assert.doesNotMatch(t3.assistantMessage.text, /Exact algebra halted/);
+
+  // Turn 4: long Arabic LP must reach executeUnifiedSpineIR (exact 688), never CLAUSE_PARTIAL_PROOF.
+  const t4 = await processDialogueTurn({
+    ...base,
+    userInput:
+      'مصنع ينتج لوح شمسي وبطارية ليثيوم. كل لوح شمسي يربح ١٢٠ ويحتاج ٣ ساعات تجميع وساعة اختبار. '
+      + 'كل بطارية ليثيوم يربح ٨٠ ويحتاج ساعة تجميع وساعتين اختبار. المتاح ١٤ ساعة تجميع و١٠ ساعات اختبار. عظّم الربح.',
+    state: t3.nextState,
+  });
+  assert.equal(t4.assistantMessage.status, 'DEDUCED');
+  assert.match(t4.assistantMessage.text, /18\/5/);
+  assert.match(t4.assistantMessage.text, /688/);
+  assert.doesNotMatch(t4.assistantMessage.text, /Here's my reading/i);
+});
+

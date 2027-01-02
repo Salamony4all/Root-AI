@@ -58,6 +58,10 @@ function decodeXmlEntities(raw: string): string {
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const n = parseInt(hex, 16);
+      return Number.isFinite(n) && n >= 32 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ';
+    })
     .replace(/&#(\d+);/g, (_, code) => {
       const n = Number(code);
       return Number.isFinite(n) && n >= 32 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ';
@@ -180,9 +184,23 @@ function scoreResultRelevance(
   if (item.snippet.length >= 60) score += 1;
   if (item.source === 'wikipedia_en' || item.source === 'wikipedia_ar') {
     score += 1.5;
-    // Reward concise encyclopedic titles whose words align with the query
-    const titleWords = lowTitle.split(/\s+/).filter(Boolean);
-    if (titleWords.length <= 2 && titleHits >= 1) score += 2;
+    // Reward exact canonical title alignment and penalize unrequested extra title words
+    const normTitle = lowTitle.replace(/[^\p{L}\p{N}\s-]/gu, '').trim();
+    const normQuery = rawQueryLower.replace(/[^\p{L}\p{N}\s-]/gu, '').trim();
+    if (
+      normTitle === normQuery ||
+      normTitle === `${normQuery}s` ||
+      normQuery === `${normTitle}s`
+    ) {
+      score += 10;
+    } else {
+      const titleWords = normTitle.split(/\s+/).filter(Boolean);
+      const extraWords = titleWords.filter(
+        (tw) => !stems.some((st) => tw.includes(st) || st.includes(tw))
+      ).length;
+      if (titleWords.length <= 2 && titleHits >= 1 && extraWords === 0) score += 2;
+      if (extraWords > 0) score -= extraWords * 2;
+    }
   }
   if (item.source === 'web_article') score += 1.5;
   if (/\(disambiguation\)|may refer to/i.test(combined)) score -= 12;
@@ -203,9 +221,11 @@ export async function searchFullOpenWeb(params: {
   rawQuery: string;
   lang?: 'en' | 'ar';
   limit?: number;
+  _allowSuggestionRetry?: boolean;
 }): Promise<{
   ok: true;
   query: string;
+  correctedQuery?: string;
   lang: 'en' | 'ar';
   results: OpenWebSearchResult[];
   sourcesQueried: string[];
@@ -239,10 +259,19 @@ export async function searchFullOpenWeb(params: {
     'api.stackexchange.com',
   ];
 
-  const [bingRes, gnewsRes, wikiRes, oaRes, arxivRes, hnRes, seRes] = await Promise.all([
+  const wordCount = query.split(/\s+/).filter(Boolean).length;
+  const wikiDirectUrl =
+    wordCount >= 1 && wordCount <= 4
+      ? `https://${wikiHost}/api/rest_v1/page/summary/${encodeURIComponent(query.replace(/\s+/g, '_'))}`
+      : '';
+
+  const [bingRes, gnewsRes, wikiRes, wikiDirectRes, oaRes, arxivRes, hnRes, seRes] = await Promise.all([
     fetchPublicWebUrl(urls.bingNews, { timeoutMs: 6000, maxBytes: 180_000 }),
     fetchPublicWebUrl(urls.googleNews, { timeoutMs: 6000, maxBytes: 180_000 }),
     fetchPublicWebUrl(urls.wiki, { timeoutMs: 6000, maxBytes: 180_000 }),
+    wikiDirectUrl
+      ? fetchPublicWebUrl(wikiDirectUrl, { timeoutMs: 5000, maxBytes: 120_000 })
+      : Promise.resolve({ ok: false, httpStatus: 0, finalUrl: '', host: '', contentType: '', bodyText: '' }),
     fetchPublicWebUrl(urls.openAlex, { timeoutMs: 6000, maxBytes: 180_000 }),
     fetchPublicWebUrl(urls.arxiv, { timeoutMs: 6000, maxBytes: 180_000 }),
     lang === 'en'
@@ -255,6 +284,37 @@ export async function searchFullOpenWeb(params: {
 
   const rawResults: OpenWebSearchResult[] = [];
 
+  if (wikiDirectRes.ok && wikiDirectRes.bodyText) {
+    try {
+      const direct = JSON.parse(wikiDirectRes.bodyText) as {
+        type?: string;
+        title?: string;
+        extract?: string;
+        content_urls?: { desktop?: { page?: string } };
+      };
+      if (
+        direct.title &&
+        direct.type !== 'disambiguation' &&
+        direct.extract &&
+        !/may refer to:/i.test(direct.extract)
+      ) {
+        const pageUrl =
+          direct.content_urls?.desktop?.page ||
+          `https://${wikiHost}/wiki/${encodeURIComponent(direct.title.replace(/ /g, '_'))}`;
+        rawResults.push({
+          source: lang === 'ar' ? 'wikipedia_ar' : 'wikipedia_en',
+          sourceHost: wikiHost,
+          title: direct.title,
+          snippet: direct.extract.slice(0, 360),
+          url: pageUrl,
+          score: 0,
+        });
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
   if (bingRes.ok && bingRes.bodyText) {
     for (const item of parseRssItems(bingRes.bodyText, 6)) {
       const targetUrl = unwrapBingApiclickUrl(item.link);
@@ -263,8 +323,8 @@ export async function searchFullOpenWeb(params: {
       rawResults.push({
         source: 'web_article',
         sourceHost: host,
-        title: item.title,
-        snippet: item.description,
+        title: decodeXmlEntities(item.title),
+        snippet: decodeXmlEntities(item.description),
         url: targetUrl,
         score: 0,
       });
@@ -286,11 +346,19 @@ export async function searchFullOpenWeb(params: {
     }
   }
 
+  let wikiSuggestion: string | undefined;
   if (wikiRes.ok && wikiRes.bodyText) {
     try {
       const parsed = JSON.parse(wikiRes.bodyText) as {
-        query?: { search?: Array<{ title?: string; snippet?: string }> };
+        query?: {
+          searchinfo?: { suggestion?: string };
+          search?: Array<{ title?: string; snippet?: string }>;
+        };
       };
+      const rawSugg = parsed.query?.searchinfo?.suggestion?.trim();
+      if (rawSugg && rawSugg.toLowerCase() !== query.toLowerCase()) {
+        wikiSuggestion = rawSugg;
+      }
       for (const hit of parsed.query?.search ?? []) {
         if (!hit.title) continue;
         const pageUrl = `https://${wikiHost}/wiki/${encodeURIComponent(hit.title.replace(/ /g, '_'))}`;
@@ -402,6 +470,76 @@ export async function searchFullOpenWeb(params: {
 
   scored.sort((a, b) => b.score - a.score);
 
+  const allowRetry = params._allowSuggestionRetry !== false;
+  const topScore = scored[0]?.score ?? 0;
+  const hasWikiHit = rawResults.some(
+    (r) => r.source === 'wikipedia_en' || r.source === 'wikipedia_ar'
+  );
+  if (allowRetry && !hasWikiHit && !wikiSuggestion && query.length >= 4 && !query.includes('~')) {
+    const fuzzyQuery = query
+      .split(/\s+/)
+      .map((w) => (w.length >= 4 ? `${w}~` : w))
+      .join(' ');
+    const fuzzyUrl = `https://${wikiHost}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(fuzzyQuery)}&srlimit=6&format=json`;
+    const fuzzyRes = await fetchPublicWebUrl(fuzzyUrl, { timeoutMs: 5000, maxBytes: 120_000 });
+    if (fuzzyRes.ok && fuzzyRes.bodyText) {
+      try {
+        const fp = JSON.parse(fuzzyRes.bodyText) as {
+          query?: { search?: Array<{ title?: string }> };
+        };
+        const titles = (fp.query?.search ?? [])
+          .map((h) => h.title?.trim() ?? '')
+          .filter((t) => Boolean(t) && !/\(disambiguation\)/i.test(t));
+        const damerau = (a: string, b: string): number => {
+          const m = a.length;
+          const n = b.length;
+          const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+          for (let i = 0; i <= m; i++) dp[i][0] = i;
+          for (let j = 0; j <= n; j++) dp[0][j] = j;
+          for (let i = 1; i <= m; i++) {
+            for (let j = 1; j <= n; j++) {
+              const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+              let best = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+              if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+                best = Math.min(best, dp[i - 2][j - 2] + 1);
+              }
+              dp[i][j] = best;
+            }
+          }
+          return dp[m][n];
+        };
+        const qLow = query.toLowerCase();
+        const maxDist = Math.max(2, Math.floor(qLow.length * 0.35));
+        const ranked = titles
+          .map((t) => ({ title: t, dist: damerau(qLow, t.toLowerCase()) }))
+          .filter((c) => c.dist <= maxDist)
+          .sort((a, b) => a.dist - b.dist || a.title.length - b.title.length);
+        if (ranked[0]) {
+          wikiSuggestion = ranked[0].title;
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
+  const topWikiScore = scored
+    .filter((r) => r.source === 'wikipedia_en' || r.source === 'wikipedia_ar')
+    .reduce((best, r) => Math.max(best, r.score), 0);
+  if (allowRetry && wikiSuggestion && (!hasWikiHit || topWikiScore < 3 || topScore < 3)) {
+    const retried = await searchFullOpenWeb({
+      rawQuery: wikiSuggestion,
+      lang,
+      limit,
+      _allowSuggestionRetry: false,
+    });
+    if (retried.results.length > 0) {
+      return {
+        ...retried,
+        correctedQuery: wikiSuggestion,
+      };
+    }
+  }
+
   return {
     ok: true,
     query,
@@ -420,13 +558,24 @@ async function fetchWikipediaPlainExtract(title: string, lang: 'en' | 'ar'): Pro
   const host = lang === 'ar' ? 'ar.wikipedia.org' : 'en.wikipedia.org';
   const apiUrl = `https://${host}/w/api.php?action=query&prop=extracts&explaintext=1&titles=${encodeURIComponent(title)}&format=json`;
   const res = await fetchPublicWebUrl(apiUrl, { timeoutMs: 6000, maxBytes: 256_000 });
-  if (!res.ok || !res.bodyText) return '';
+  if (res.ok && res.bodyText) {
+    try {
+      const data = JSON.parse(res.bodyText) as {
+        query?: { pages?: Record<string, { extract?: string }> };
+      };
+      const pages = Object.values(data.query?.pages ?? {});
+      const text = (pages[0]?.extract ?? '').slice(0, 18000);
+      if (text.length >= 120) return text;
+    } catch {
+      // Fall through to REST summary fallback
+    }
+  }
+  const restUrl = `https://${host}/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/\s+/g, '_'))}`;
+  const restRes = await fetchPublicWebUrl(restUrl, { timeoutMs: 5000, maxBytes: 120_000 });
+  if (!restRes.ok || !restRes.bodyText) return '';
   try {
-    const data = JSON.parse(res.bodyText) as {
-      query?: { pages?: Record<string, { extract?: string }> };
-    };
-    const pages = Object.values(data.query?.pages ?? {});
-    return (pages[0]?.extract ?? '').slice(0, 18000);
+    const data = JSON.parse(restRes.bodyText) as { extract?: string };
+    return (data.extract ?? '').slice(0, 18000);
   } catch {
     return '';
   }
@@ -635,7 +784,9 @@ export async function fetchOpenWebSoil(params: {
     sourceUrl: primary.url,
     apiUrl: `/api/web-sot/open-soil`,
     title: primary.title,
-    description: `Live open-web research across ${extraSources.length} source(s)`,
+    description: search.correctedQuery
+      ? `Live open-web research for "${search.correctedQuery}" (spelling corrected from "${rawQuery}") across ${extraSources.length} source(s)`
+      : `Live open-web research across ${extraSources.length} source(s)`,
     extract: combinedExtract,
     extraSources: extraSources.slice(0, 6),
     httpStatus: 200,

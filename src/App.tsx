@@ -891,6 +891,14 @@ export default function App() {
           messages={chatMessages}
           discourseState={discourseState}
           pendingTurn={pendingTurn}
+          webSearchEnabled={autoResearchEnabled}
+          onToggleWebSearch={() =>
+            setAutoResearchEnabled((prev) => {
+              const next = !prev;
+              autoResearchEnabledRef.current = next;
+              return next;
+            })
+          }
           onSendTurn={async (t) => {
             await handleSendChatTurn(t);
           }}
@@ -911,7 +919,13 @@ export default function App() {
             installedSkills={discourseState.installedSkills ?? []}
             learnedSkills={learnedSkills}
             webSearchEnabled={autoResearchEnabled}
-            onToggleWebSearch={() => setAutoResearchEnabled((prev) => !prev)}
+            onToggleWebSearch={() =>
+              setAutoResearchEnabled((prev) => {
+                const next = !prev;
+                autoResearchEnabledRef.current = next;
+                return next;
+              })
+            }
             onClearChat={handleResetDialogue}
             onClearMemory={handleClearMemory}
             onUpdateInstalledSkills={handleUpdateInstalledSkills}

@@ -2610,10 +2610,17 @@ export async function executeCraftCommand(
       error: execRes.error,
     };
 
+    const stdoutText = Array.isArray(execRes.stdout) ? execRes.stdout.join('\n').trim() : '';
+    const outputSummary = execRes.resultPreview && execRes.resultPreview !== 'undefined'
+      ? ` Result: ${execRes.resultPreview}.`
+      : stdoutText
+        ? ` Output: ${stdoutText.slice(0, 200)}.`
+        : '';
+
     return {
       status: execRes.ok ? 'VERIFIED' : 'HALTED',
       summaryText: execRes.ok
-        ? `Executed JavaScript inside the isolated Craft VM sandbox in ${execRes.durationMs} ms (zero host/shell access, SHA-256 ${execRes.sha256.slice(0, 16)}…).`
+        ? `Executed JavaScript inside the isolated Craft VM sandbox in ${execRes.durationMs} ms.${outputSummary} (zero host/shell access, SHA-256 ${execRes.sha256.slice(0, 16)}…).`
         : `Craft VM sandbox halted execution: ${execRes.error ?? 'Execution failed.'}`,
       arabicHeadline: execRes.ok
         ? 'تَنْفِيذٌ مَعْزُولٌ مُوَثَّقٌ (ع-م-ل · س-ي-ر · و-ث-ق)'

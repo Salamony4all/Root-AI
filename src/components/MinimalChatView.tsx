@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { ArrowUp, Paperclip, Search } from 'lucide-react';
+import { ArrowUp, Globe, Paperclip, Search } from 'lucide-react';
 import type { DialogueMessage, DiscourseState } from '../engine/dialogue';
 import {
   isolateLatinInRtl,
@@ -14,6 +14,8 @@ interface MinimalChatViewProps {
   messages: DialogueMessage[];
   discourseState: Pick<DiscourseState, 'mode' | 'pendingClarification'>;
   pendingTurn?: LivePendingTurnState | null;
+  webSearchEnabled?: boolean;
+  onToggleWebSearch?: () => void;
   onSendTurn: (text: string) => Promise<void>;
   onUploadFiles: (files: FileList | null) => Promise<void>;
 }
@@ -33,6 +35,8 @@ export function MinimalChatView({
   messages,
   discourseState,
   pendingTurn = null,
+  webSearchEnabled = true,
+  onToggleWebSearch,
   onSendTurn,
   onUploadFiles,
 }: MinimalChatViewProps) {
@@ -140,22 +144,41 @@ export function MinimalChatView({
         className="max-h-44 min-h-[2.5rem] w-full resize-none bg-transparent px-1.5 py-1.5 text-[15px] leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
       />
       <div className="mt-1 flex items-center justify-between gap-2">
-        <label
-          title="Attach files"
-          className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 focus-within:ring-2 focus-within:ring-slate-400 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-        >
-          <Paperclip className="h-4 w-4" aria-hidden="true" />
-          <span className="sr-only">Attach files</span>
-          <input
-            type="file"
-            multiple
-            className="sr-only"
-            onChange={(e) => {
-              void onUploadFiles(e.target.files);
-              e.target.value = '';
-            }}
-          />
-        </label>
+        <div className="flex items-center gap-1">
+          <label
+            title="Attach files"
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 focus-within:ring-2 focus-within:ring-slate-400 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          >
+            <Paperclip className="h-4 w-4" aria-hidden="true" />
+            <span className="sr-only">Attach files</span>
+            <input
+              type="file"
+              multiple
+              className="sr-only"
+              onChange={(e) => {
+                void onUploadFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
+          </label>
+          {onToggleWebSearch && (
+            <button
+              type="button"
+              onClick={onToggleWebSearch}
+              aria-pressed={webSearchEnabled}
+              aria-label={webSearchEnabled ? 'Web search on' : 'Web search off'}
+              title={webSearchEnabled ? 'Web search: On (click to turn off)' : 'Web search: Off (click to turn on)'}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 ${
+                webSearchEnabled
+                  ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950/80'
+                  : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Web</span>
+            </button>
+          )}
+        </div>
         <button
           type="submit"
           disabled={!input.trim() || sending}

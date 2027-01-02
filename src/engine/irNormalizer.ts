@@ -1830,7 +1830,7 @@ function extractLpIR(raw: string, language: IRLanguage): IRLpOptimizeNode | null
     // (كل باب / كل صندوق تمر / كل علبة عسل): 1–4 Arabic words, read
     // structurally up to the objective verb — no item-name whitelist.
     const arItem = sent.match(new RegExp(
-      String.raw`^كل\s+([\u0621-\u064A\u066E-\u06D3]+(?:\s+[\u0621-\u064A\u066E-\u06D3]+){0,3}?)\s+(?:يربح|تربح|يكسب|تكسب|يكلف|تكلف)\s+${NUM}(?:\s*(?:ريال|دولار|ربح))?\s*(?:و)?(?:يحتاج|تحتاج|يستهلك|تستهلك)\s+(.+)$`));
+      String.raw`^كل\s+([\u0621-\u064A\u066E-\u06D3]+(?:\s+[\u0621-\u064A\u066E-\u06D3]+){0,3}?)\s+(?:(?:يحقق|تحقق)\s+ربح|يربح|تربح|يكسب|تكسب|يكلف|تكلف)\s+${NUM}(?:\s*(?:ريال|دولار|ربح))?\s*(?:و)?(?:يحتاج|تحتاج|يستهلك|تستهلك)\s+(.+)$`));
     const itemMatch = enItem ?? arItem;
     if (itemMatch) {
       const name = canonResourceName(itemMatch[1]);
@@ -1843,7 +1843,7 @@ function extractLpIR(raw: string, language: IRLanguage): IRLpOptimizeNode | null
     }
     // Resource cap sentences.
     const capTail = sent.match(
-      /^(?:there (?:are|is)|available(?:\s+is)?|capacity(?:\s+is)?|المتاح|لدينا|السعة|الحد الأقصى(?:\s+هو)?)\s*:?\s*(.+)$/i);
+      /^(?:there (?:are|is)|we have|available(?:\s+capacity)?(?:\s+is)?|capacity(?:\s+is)?|المتاح|لدينا|السعة|الحد الأقصى(?:\s+هو)?)\s*:?\s*(.+)$/i);
     if (capTail) {
       for (const seg of parseAmountSegments(capTail[1].replace(/\bavailable\b.*$/i, ''))) {
         const r = ensureResource(seg.resource, seg.unit);
@@ -2044,7 +2044,7 @@ function extractMultiSourceIR(
   raw: string, language: IRLanguage,
 ): IRMultiSourceTabayyunNode | null {
   const s = spinePreprocess(raw);
-  const markerRe = /(?:source\s+([A-Za-z0-9]+)|(?:first|second|third)\s+source|المصدر\s+(الأول|الاول|الثاني|الثالث|\d+))/gi;
+  const markerRe = /(?:(?:source|report|document)\s+([A-Za-z0-9]+)|(?:first|second|third)\s+(?:source|report)|(?:المصدر|التقرير)\s+(الأول|الاول|الثاني|الثالث|\d+))/gi;
   const markers = [...s.matchAll(markerRe)];
   if (markers.length < 2) return null;
   const sources: Array<{ name: string; text: string }> = [];
@@ -2054,7 +2054,7 @@ function extractMultiSourceIR(
     let segment = s.slice(start, end).trim();
     // Drop a trailing consistency question from the last source.
     segment = segment.replace(
-      /(?:are they consistent|do they agree|هل[^؟?]*[؟?]?)\s*[؟?]?\s*$/i, '').trim();
+      /(?:are they consistent|do they agree|reconcile|هل[^؟?]*[؟?]?)\s*[؟?.]?\s*$/i, '').trim();
     const name = (markers[i][1] ?? markers[i][2] ?? `${i + 1}`).trim();
     const text = canonicalizeSourceClaims(segment.replace(/^[:：]\s*/, ''));
     if (text) sources.push({ name: `source-${name}`, text });

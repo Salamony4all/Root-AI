@@ -1457,6 +1457,8 @@ export const solveExactQuery = solveExactSystem;
 export function looksLikeExactQuery(seed: string): boolean {
   const s = normalizeNumerals(seed.trim());
   if (!s || s.startsWith('/')) return false; // slash commands are not exact queries
+  // Finite-domain assignment CSPs belong to ASSIGN_CSP on the unified spine, even when variable/value IDs contain digits (e.g. P1 != P2).
+  if (/\b(?:assign|all ?different)\b|(?:^|\s)(?:تعيين|عيّن|عين)(?=\s)/iu.test(s)) return false;
   const hasNumber = /\d/.test(s) || Object.keys(ARABIC_FRACTIONS).some((w) => s.includes(w));
   if (!hasNumber) return false;
   if (/^(?:convert|حوّل|حول)\b/iu.test(s)) return true;
