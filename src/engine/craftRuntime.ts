@@ -55,7 +55,8 @@ import {
 } from './craftGrounder';
 import { createCraftArtState, executeCraftArtCommand, type CraftArtState } from './craftArt';
 import { executeCraftCodeCommand, type CraftCodeState } from './craftCode';
-import { createCraftScene3dState, executeCraftScene3dCommand, type CraftScene3dState } from './craftScene3d';
+import { createCraftScene3dState, executeCraftScene3dCommand, renderSceneRgba, type CraftScene3dState } from './craftScene3d';
+import { createCraftVisionState, executeCraftVisionCommand, type CraftVisionState } from './craftVision';
 import {
   countDistinctDocumentFamilies,
   CraftGoalExecutionSummary,
@@ -456,6 +457,11 @@ export const CRAFT_TOOL_REGISTRY: ReadonlyArray<CraftToolDef> = [
     ['scene3d.render','HANDS','Prisma CPU PBR','Render 3D Scene','Deterministic CPU GGX/Fresnel ray/path trace -> PNG or turntable APNG.','/craft scene3d.render width=160 height=120 samples=4'],
     ['scene3d.export','HANDS','Prisma CPU PBR','Export 3D Scene','Wavefront OBJ, glTF 2.0 JSON, PNG, APNG.','/craft scene3d.export format=obj'],
     ['scene3d.inspect','EYES','Prisma CPU PBR','Inspect 3D Scene','Bounds, primitive/triangle counts, material energy audit, verified:false.','/craft scene3d.inspect'],
+    ['vision.create','EYES','Pure-Math Pixel Vision','Load / Synthesize Pixel Image','EN/AR parametric spec, RGBA buffer, stored PNG, active artifact, or scene3d render -> journaled VisionImage.','/craft vision.create spec="width=64 height=48 bg=#101820; rect x=8 y=8 w=20 h=12 fill=#2563eb; circle cx=44 cy=28 r=10 fill=#f59e0b"'],
+    ['vision.decompose','EYES','Pure-Math Pixel Vision','Decompose Pixels','Soft k-means layers + intrinsic albedo/shading + MRF matte + Hu/PCA primitives -> JSON/PNG/SVG, metrics verified:false.','/craft vision.decompose layers=4'],
+    ['vision.edit','HANDS','Pure-Math Pixel Vision','Edit Pixels Mathematically','recolor layer (shading preserved), relight, PatchMatch inpaint, Poisson clone; journal undo/redo + rollback.','/craft vision.edit op=recolor from=#2563eb color=#dc2626'],
+    ['vision.audit','EYES','Pure-Math Pixel Vision','Audit Render / Image','WCAG contrast, exposure, clipping, framing, overlap, SSIM/PSNR vs reference with coordinates + repairs.','/craft vision.audit compare=previous'],
+    ['vision.export','HANDS','Pure-Math Pixel Vision','Export Vision','CRC32 PNG, primitive SVG trace, decomposition JSON.','/craft vision.export format=png,svg,json'],
     ['craft.undo','LEGS','ArtCraft journal','Undo Craft Edit','Command journal undo across code/motion/visual/cad with invariant re-check.','/craft craft.undo'],
     ['craft.redo','LEGS','ArtCraft journal','Redo Craft Edit','Command journal redo.','/craft craft.redo'],
     ['craft.history','EYES','ArtCraft journal','Craft Journal History','Inspect journal steps, diffs, rollback records.','/craft craft.history'],
@@ -501,6 +507,8 @@ export interface CraftWorkspaceState {
   craftArtState?: CraftArtState;
   craftCodeState?: CraftCodeState | null;
   craftScene3dState?: CraftScene3dState | null;
+  craftVisionState?: CraftVisionState | null;
+  craftLastTrack?: string | null;
 }
 
 export function createEmptyCraftWorkspace(): CraftWorkspaceState {
@@ -716,7 +724,7 @@ export function parseCraftCommandIntent(
       const fn = body.replace(/^(?:craft\.)?inspect\s*/i, '').trim();
       return { kind: 'INSPECT', fileName: fn || undefined };
     }
-    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|craft\.(?:undo|redo|history))(?:\s+([\s\S]+))?$/i);
+    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export)|craft\.(?:undo|redo|history))(?:\s+([\s\S]+))?$/i);
     if (artMatch) {
       const command = artMatch[1].toLowerCase();
       const rest = (artMatch[2] ?? '').trim();
@@ -1225,6 +1233,8 @@ export async function executeCraftCommand(
     craftArtState: workspaceInput.craftArtState,
     craftCodeState: workspaceInput.craftCodeState ?? null,
     craftScene3dState: workspaceInput.craftScene3dState ?? null,
+    craftVisionState: workspaceInput.craftVisionState ?? null,
+    craftLastTrack: workspaceInput.craftLastTrack ?? null,
   };
 
 
@@ -1235,9 +1245,28 @@ export async function executeCraftCommand(
       let summary = ''; let report: unknown = null;
       let arts: Array<{ fileName: string; mimeType: string; bytes: Uint8Array }> = [];
       let ok = true;
-      if (cmd.startsWith('scene3d.') || (cmd.startsWith('craft.') && workspace.craftScene3dState?.scene && !workspace.craftArtState?.visual && !workspace.craftArtState?.motion && !workspace.craftArtState?.cad && !workspace.craftCodeState)) {
+      const lastTrack = workspace.craftLastTrack;
+      if (cmd.startsWith('vision.') || (cmd.startsWith('craft.') && lastTrack === 'vision' && workspace.craftVisionState?.image)) {
+        const vargs: Record<string, unknown> = { ...intent.args };
+        // See->Analyze loop: load active artifact pixels or a fresh scene3d render
+        if (cmd === 'vision.create' && !vargs.spec && !vargs.image && !vargs.pngBase64) {
+          const active = getActiveCraftArtifact(workspace);
+          if (String(vargs.source ?? '') === 'scene3d' && workspace.craftScene3dState?.scene) {
+            const r3 = renderSceneRgba(workspace.craftScene3dState.scene, { width: Number(vargs.width) || 160, height: Number(vargs.height) || 120, samples: 4 });
+            vargs.image = { width: r3.width, height: r3.height, rgba: Array.from(r3.rgba) };
+          } else if (active?.rgbaCache) {
+            vargs.image = { width: active.rgbaCache.width, height: active.rgbaCache.height, rgba: Array.from(active.rgbaCache.rgba) };
+            vargs.name = vargs.name ?? active.fileName.replace(/\.[^.]+$/, '');
+          } else if (active && active.mimeType === 'image/png') {
+            vargs.pngBase64 = active.base64Data;
+          }
+        }
+        const r = executeCraftVisionCommand(cmd, vargs, workspace.craftVisionState ?? createCraftVisionState());
+        workspace.craftVisionState = r.state; summary = r.summary; report = r.report; arts = r.artifacts; ok = r.report.ok;
+        workspace.craftLastTrack = 'vision';
+      } else if (cmd.startsWith('scene3d.') || (cmd.startsWith('craft.') && (lastTrack === 'scene3d' || (!lastTrack && workspace.craftScene3dState?.scene && !workspace.craftArtState?.visual && !workspace.craftArtState?.motion && !workspace.craftArtState?.cad && !workspace.craftCodeState)))) {
         const r = executeCraftScene3dCommand(cmd, intent.args, workspace.craftScene3dState ?? createCraftScene3dState());
-        workspace.craftScene3dState = r.state; summary = r.summary; report = r.report; arts = r.artifacts; ok = r.report.ok;
+        workspace.craftScene3dState = r.state; summary = r.summary; report = r.report; arts = r.artifacts; ok = r.report.ok; workspace.craftLastTrack = 'scene3d';
         // create/edit render a real preview immediately (change finish/camera without rebuilding)
         if (ok && (cmd === 'scene3d.create' || cmd === 'scene3d.edit')) {
           const prev = executeCraftScene3dCommand('scene3d.render', { width: 160, height: 120, samples: 4, name: 'scene3d' }, r.state);
@@ -1245,7 +1274,7 @@ export async function executeCraftCommand(
         }
       } else if (cmd.startsWith('code.') || (cmd.startsWith('craft.') && workspace.craftCodeState && !workspace.craftArtState?.visual && !workspace.craftArtState?.motion && !workspace.craftArtState?.cad)) {
         const r = await executeCraftCodeCommand(cmd, intent.args, workspace.craftCodeState ?? null);
-        workspace.craftCodeState = r.state; summary = r.summary; report = r.report; arts = r.artifacts; ok = r.ok;
+        workspace.craftCodeState = r.state; summary = r.summary; report = r.report; arts = r.artifacts; ok = r.ok; workspace.craftLastTrack = 'code';
       } else {
         let state = workspace.craftArtState ?? createCraftArtState();
         const r = executeCraftArtCommand(cmd, intent.args, state);
@@ -1261,12 +1290,12 @@ export async function executeCraftCommand(
             { format: auto[cmd].join(','), name: cmd.split('.')[0] }, state);
           state = exp.state; arts = [...arts, ...exp.artifacts];
         }
-        workspace.craftArtState = state;
+        workspace.craftArtState = state; workspace.craftLastTrack = cmd.split('.')[0];
       }
       let ws = workspace; let last: CraftArtifact | undefined;
       for (const a of arts) {
         const ing = await ingestFileIntoCraftWorkspace(ws, a.fileName, a.bytes, cmd);
-        ws = { ...ing.workspace, craftArtState: workspace.craftArtState, craftCodeState: workspace.craftCodeState, craftScene3dState: workspace.craftScene3dState };
+        ws = { ...ing.workspace, craftArtState: workspace.craftArtState, craftCodeState: workspace.craftCodeState, craftScene3dState: workspace.craftScene3dState, craftVisionState: workspace.craftVisionState, craftLastTrack: workspace.craftLastTrack };
         last = ing.artifact;
       }
       const proofHash = last?.sha256 ?? await sha256Hex(`${cmd}:${summary}`);
@@ -2891,6 +2920,8 @@ export function serializeCraftWorkspaceForRpc(workspace: CraftWorkspaceState): R
     craftArtState: workspace.craftArtState,
     craftCodeState: workspace.craftCodeState ?? null,
     craftScene3dState: workspace.craftScene3dState ?? null,
+    craftVisionState: workspace.craftVisionState ?? null,
+    craftLastTrack: workspace.craftLastTrack ?? null,
   };
 }
 
@@ -2965,6 +2996,8 @@ export function hydrateCraftWorkspaceFromRpc(raw: unknown): CraftWorkspaceState 
     craftArtState: r.craftArtState as CraftArtState | undefined,
     craftCodeState: (r.craftCodeState as CraftCodeState | null | undefined) ?? null,
     craftScene3dState: (r.craftScene3dState as CraftScene3dState | null | undefined) ?? null,
+    craftVisionState: (r.craftVisionState as CraftVisionState | null | undefined) ?? null,
+    craftLastTrack: typeof r.craftLastTrack === 'string' ? r.craftLastTrack : null,
   };
 }
 
@@ -3023,7 +3056,7 @@ function boolArg(val: unknown): boolean {
 }
 
 /**
- * Real deterministic executor binding ALL 45 Craft MCP tools (`[a-z0-9_]+`) directly
+ * Real deterministic executor binding ALL 50 Craft MCP tools (`[a-z0-9_]+`) directly
  * to `executeCraftCommand(...)` and the live `CraftWorkspaceState` (zero mocks).
  */
 export async function executeMcpToolCall(
@@ -3363,8 +3396,8 @@ export async function executeMcpToolCall(
     }
 
     default: {
-      const artCmd = mcpName.replace(/^(scene3d|code|motion|visual|cad|craft)_/, '$1.');
-      if (/^(code|motion|visual|cad)\.(generate|create|edit|verify|export)$/.test(artCmd) || /^scene3d\.(create|edit|render|export|inspect)$/.test(artCmd) ||
+      const artCmd = mcpName.replace(/^(scene3d|vision|code|motion|visual|cad|craft)_/, '$1.');
+      if (/^(code|motion|visual|cad)\.(generate|create|edit|verify|export)$/.test(artCmd) || /^scene3d\.(create|edit|render|export|inspect)$/.test(artCmd) || /^vision\.(create|decompose|edit|audit|export)$/.test(artCmd) ||
           /^craft\.(undo|redo|history)$/.test(artCmd)) {
         return runIntent({ kind: 'ARTCRAFT', command: artCmd, args });
       }

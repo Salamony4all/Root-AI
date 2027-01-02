@@ -454,6 +454,17 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
         </div>
       )}
 
+      {/* Pure-math pixel vision actions */}
+      {onRunCommand && (artifact.toolOrigin.startsWith('vision.') || artifact.fileName.startsWith('vision')) && (
+        <div data-testid="vision-actions" className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 px-3.5 py-2 font-mono text-[11px] dark:border-slate-800">
+          <span className="text-slate-500 dark:text-slate-400">Pixel vision (verified: false):</span>
+          <button type="button" onClick={() => onRunCommand('/craft vision.decompose layers=4')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Decompose</button>
+          <button type="button" onClick={() => onRunCommand('/craft vision.audit')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Audit</button>
+          <button type="button" onClick={() => onRunCommand('/craft vision.export format=svg')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Primitive SVG</button>
+          <button type="button" onClick={() => onRunCommand('/craft vision.edit op=relight strength=0.5')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Relight</button>
+        </div>
+      )}
+
       {/* Provenance footer */}
       <div className="border-t border-slate-100 bg-slate-50/50 px-3.5 py-1.5 font-mono text-[10px] tabular-nums text-slate-400 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-500">
         SHA-256 {artifact.sha256.slice(0, 24)}… · magic {inspection.magicHex} · verified: false until checks pass
