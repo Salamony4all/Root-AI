@@ -997,10 +997,10 @@ export function TestsKbDrawer({
 
                 {unifiedBenchmark && unifiedBenchmark.cases.length > 0 && (
                   <div className="mt-3 overflow-x-auto rounded-lg border border-slate-200/80 dark:border-slate-800">
-                    <table className="w-full text-left text-[11px]">
+                    <table className="w-full min-w-[560px] text-left text-[11px]">
                       <thead>
                         <tr className="border-b border-slate-200/80 font-mono text-[10px] text-slate-400 dark:border-slate-800 dark:text-slate-500">
-                          <th className="px-2.5 py-1.5 font-medium">Case</th>
+                          <th className="min-w-[11rem] px-2.5 py-1.5 font-medium">Case</th>
                           <th className="px-2.5 py-1.5 font-medium">Result</th>
                           <th className="px-2.5 py-1.5 font-medium">Detail</th>
                           <th className="px-2.5 py-1.5 text-right font-medium">ms</th>
@@ -1030,14 +1030,18 @@ export function TestsKbDrawer({
                                 </span>
                               )}
                             </td>
-                            <td className="max-w-[16rem] truncate px-2.5 py-1.5 font-mono text-slate-600 dark:text-slate-300" title={c.detail}>
+                            <td className="max-w-[12rem] truncate px-2.5 py-1.5 font-mono text-slate-600 dark:text-slate-300" title={c.detail}>
                               {c.detail}
                             </td>
                             <td className="px-2.5 py-1.5 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
                               {c.durationMs.toFixed(1)}
                             </td>
-                            <td className="px-2.5 py-1.5 font-mono text-slate-400">
-                              {c.proofHash ? `${c.proofHash.slice(0, 8)}…` : '—'}
+                            <td className="whitespace-nowrap px-2.5 py-1.5">
+                              {c.proofHash ? (
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400" title={c.proofHash}>
+                                  {c.proofHash.slice(0, 8)}
+                                </span>
+                              ) : '—'}
                             </td>
                           </tr>
                         ))}

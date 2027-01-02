@@ -45,7 +45,16 @@ function normalizeDigits(s: string): string {
 const PLAN_INTENT =
   /\b(?:make|create|build|give|draft|prepare|design|need|want)\b[^.]{0,40}\b(?:plan|schedule|roadmap|timetable)\b|\bstudy\s+(?:plan|schedule)\b|^\s*(?:\d+\s*[- ]?\s*(?:week|month|day)s?\s+)?(?:plan|schedule|roadmap)\b|\bplan\s+(?:my|a|the)\b|(?:اعمل|اصنع|ضع|أريد|اريد)?\s*(?:خطة|جدول|برنامج)\s*(?:دراسة|مذاكرة)/i;
 
+// Explicit CPM task-duration/dependency clauses belong to the unified
+// spine (CPM_SCHEDULE + Gantt), not capacity planning: yield so
+// "Task Q takes 6 days after P" / "مهمة ... تستغرق ... بعد" is never
+// hijacked into a study/horizon plan.
+const CPM_TASK_CLAUSE =
+  /\btask\s+\S+\s+takes\s+[\d٠-٩]/i;
+const CPM_TASK_CLAUSE_AR = /مهمة[^.!؟?\n]*تستغرق/;
+
 export function isPlanRequest(input: string): boolean {
+  if (CPM_TASK_CLAUSE.test(input) || CPM_TASK_CLAUSE_AR.test(input)) return false;
   return PLAN_INTENT.test(input);
 }
 

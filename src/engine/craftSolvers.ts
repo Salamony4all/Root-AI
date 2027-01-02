@@ -825,8 +825,8 @@ export function solveCpmSchedule(input: CpmInput): CpmResult {
       ratDecimal(divRational(mulRational(v, rational(plotW)), scaleDen));
     const height = top + topo.length * rowH + 26;
     const parts: string[] = [
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${labelW + plotW + 20}" height="${height}" viewBox="0 0 ${labelW + plotW + 20} ${height}" font-family="sans-serif" font-size="11">`,
-      `<rect x="0" y="0" width="${labelW + plotW + 20}" height="${height}" fill="#ffffff"/>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${labelW + plotW + 96}" height="${height}" viewBox="0 0 ${labelW + plotW + 96} ${height}" font-family="sans-serif" font-size="11">`,
+      `<rect x="0" y="0" width="${labelW + plotW + 96}" height="${height}" fill="#ffffff"/>`,
       `<text x="8" y="20" font-size="13" font-weight="bold">CPM schedule — makespan ${escapeXml(rationalToString(makespan))} ${escapeXml(unit)}</text>`,
     ];
     topo.forEach((id, row) => {

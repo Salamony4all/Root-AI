@@ -1729,8 +1729,16 @@ function spinePreprocess(raw: string): string {
   // "و1 ساعة خياطة"), but never when a numeral already precedes it
   // ("2 ساعة" from a dual must not become "2 1 ساعة").
   s = s.replace(/(^|\s|و)(ساعة|يوم|متر|كيلو|كجم|لتر|قطعة|لوح)(?=\s)/g,
-    (m, pre: string, unit: string, offset: number, whole: string) =>
-      /\d\s*$/.test(whole.slice(0, offset)) ? m : `${pre}1 ${unit}`);
+    (m, pre: string, unit: string, offset: number, whole: string) => {
+      // Never inject "1" after كل (item noun follows: "كل لوح شمسي"),
+      // after قص before a sheet/piece noun ("قص لوح 120x80"), or after
+      // an explicit numeral. قص as a resource name ("ساعتين قص وساعة
+      // خياطة") must still let the following bare ساعة become 1.
+      const before = whole.slice(0, offset);
+      if (/\d\s*$/.test(before) || /كل\s*$/.test(before)) return m;
+      if (/قص\s*$/.test(before) && (unit === 'لوح' || unit === 'قطعة')) return m;
+      return `${pre}1 ${unit}`;
+    });
   // Arabic fraction words in quantity position -> exact rational string.
   for (const [word, r] of Object.entries(ARABIC_FRACTIONS)) {
     if (word.length >= 3) {
@@ -1883,7 +1891,10 @@ function extractCpmIR(raw: string, language: IRLanguage): IRCpmScheduleNode | nu
     .split(/\s*,\s*(?:and\s+)?|\s+and\s+|\s*و(?=\S)|\s+و\s+/)
     .map((x) => x.trim().replace(/^(?:task|المهمة)\s+/i, '').replace(/[.!؟?]+$/, '').trim())
     .filter((x) => x && !/^(?:then|بعد)$/i.test(x));
-  for (const sent of spineSentences(s)) {
+  for (const sentRaw of spineSentences(s)) {
+    // Drop a leading schedule preamble: "Schedule project: Task P ..."
+    const sent = sentRaw.replace(
+      /^(?:schedule(?:\s+project)?|plan(?:\s+project)?|project schedule|جدولة(?:\s+المشروع)?|المشروع)\s*:\s*/i, '');
     const dl = sent.match(new RegExp(
       String.raw`(?:deadline(?:\s+is)?|due in|الموعد النهائي(?:\s+هو)?|المهلة)\s*:?\s*${NUM}\s*(days?|hours?|weeks?|يوم|أيام|ايام|ساعة|ساعات)?`, 'i'));
     if (dl) {
@@ -1968,6 +1979,21 @@ function extractNestIR(raw: string, language: IRLanguage): IRNest2dNode | null {
   for (const m of s.matchAll(partReAr)) {
     parts.push({
       id: canonResourceName(m[2]), qty: Math.max(1, Math.round(Number(m[1]))),
+      width: m[3].replace(/\s+/g, ''), height: m[4].replace(/\s+/g, ''), allowRotate,
+    });
+  }
+  // Compact phrasing without بمقاس/of: "قص لوح 120x80: 4 قطع 50x35",
+  // "4 pieces 50x35". Sheet nouns are excluded so the stock itself is
+  // never double-counted as a part.
+  const partReCompact = new RegExp(
+    String.raw`${NUM}\s+([^\s:،,]+)\s+${NUM}\s*x\s*${NUM}`, 'gi');
+  for (const m of s.matchAll(partReCompact)) {
+    const name = canonResourceName(m[2]);
+    if (['لوح', 'اللوح', 'sheet', 'sheets', 'stock', 'panel', 'board'].includes(name)) continue;
+    if (parts.some((pt) => pt.id === name && pt.width === m[3].replace(/\s+/g, '')
+      && pt.height === m[4].replace(/\s+/g, ''))) continue;
+    parts.push({
+      id: name, qty: Math.max(1, Math.round(Number(m[1]))),
       width: m[3].replace(/\s+/g, ''), height: m[4].replace(/\s+/g, ''), allowRotate,
     });
   }

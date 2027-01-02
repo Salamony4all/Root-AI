@@ -18,6 +18,7 @@ import { executeCraftSolidCommand, createCraftSolidState } from './craftSolid3d'
 import { createInitialDiscourseState, processDialogueTurn } from './dialogue';
 import { DEFAULT_HORN_RULES } from './generalReasoner';
 import { ProofCache } from './proof';
+import { solveCpmSchedule } from './craftSolvers';
 
 const run = async (text: string) => {
   const ir = normalizeToMizanIR(text, DEFAULT_LEXICON);
@@ -229,4 +230,68 @@ test('Drop 5: dialogue surfaces spine Gantt SVG as workspace CraftArtifact', asy
   assert.ok(ws?.artifacts.some((a) => a.id === art.id), 'registered in spineWs');
   assert.ok((ws?.perceivedAtoms?.length ?? 0) >= 2, 'atoms persisted');
   assert.ok(ws!.perceivedAtoms!.every((a) => a.verified === false));
+});
+
+test('sealed audit 56f336d: bare-unit guard, compact nest, CPM yield, Gantt padding', async () => {
+  // 1) كل لوح شمسي must NOT become "كل 1 لوح شمسي" (item dropped).
+  const lp = await run(
+    'مصنع ينتج لوح شمسي وبطارية ليثيوم. كل لوح شمسي يربح ١٢٠ ويحتاج ٣ ساعات تجميع وساعة اختبار. '
+    + 'كل بطارية ليثيوم يربح ٨٠ ويحتاج ساعة تجميع وساعتين اختبار. '
+    + 'المتاح ١٤ ساعة تجميع و١٠ ساعات اختبار. عظّم الربح.');
+  assert.equal(lp.ir.kind, 'LP_OPTIMIZE');
+  if (lp.ir.kind === 'LP_OPTIMIZE') {
+    assert.deepEqual(lp.ir.items.map((i) => i.name), ['لوح شمسي', 'بطارية ليثيوم']);
+    assert.deepEqual(lp.ir.missingQuantities, []);
+  }
+  assert.match(lp.res.answer, /لوح شمسي = 18\/5/);
+  assert.match(lp.res.answer, /بطارية ليثيوم = 16\/5/);
+  assert.match(lp.res.answer, /= 688/);
+  assert.equal(lp.res.exactMathVerified, true);
+  assert.equal(lp.res.verified, false);
+
+  // 2) Compact Arabic nest: قص لوح must not become "قص 1 لوح".
+  const nest = await run('قص لوح 120x80: 4 قطع 50x35');
+  assert.equal(nest.ir.kind, 'NEST_2D');
+  if (nest.ir.kind === 'NEST_2D') {
+    assert.deepEqual(nest.ir.missingQuantities, []);
+    assert.equal(nest.ir.sheet?.width, '120');
+    assert.equal(nest.ir.parts.length, 1);
+    assert.equal(nest.ir.parts[0].qty, 4);
+  }
+  assert.equal(nest.res.status, 'DEDUCED');
+  assert.ok(nest.res.svgArtifact?.includes('<svg'), 'cut-plan SVG');
+  assert.equal(nest.res.exactMathVerified, true);
+
+  // 3) temporalPlanner must yield CPM task clauses to the spine.
+  const res = await processDialogueTurn({
+    userInput: 'Schedule project: Task P takes 4 days. Task Q takes 6 days after P. '
+      + 'Task R takes 5 days after Q. Deadline is 12 days.',
+    state: createInitialDiscourseState(),
+    facts: [], rules: DEFAULT_HORN_RULES, corpus: DEFAULT_LEXICON,
+    proofCache: new ProofCache(),
+    onCommitVerifiedRun: () => ({ committedFact: undefined, duplicate: false, updatedFacts: [] }),
+  });
+  assert.doesNotMatch(res.assistantMessage.text, /Plan calculation/);
+  assert.match(res.assistantMessage.text, /15/);
+  assert.match(res.assistantMessage.text, /TAARUD|تَعَارُض|OVERDUE|overdue/i);
+  const art = res.assistantMessage.craftArtifact;
+  assert.ok(art, 'Gantt craftArtifact attached');
+  assert.equal(art.mimeType, 'image/svg+xml');
+
+  // 4) Gantt right margin >= 80px past labelW + plotW (150 + 560).
+  const cpm = solveCpmSchedule({
+    tasks: [
+      { id: 'P', duration: 4 },
+      { id: 'Q', duration: 6, deps: ['P'] },
+      { id: 'R', duration: 5, deps: ['Q'] },
+    ],
+    deadline: 12,
+  });
+  assert.equal(cpm.status, 'OK');
+  if (cpm.status === 'OK') {
+    const vb = cpm.ganttSvg.match(/viewBox="0 0 (\d+) (\d+)"/);
+    assert.ok(vb, 'viewBox present');
+    assert.ok(Number(vb[1]) - (150 + 560) >= 80,
+      `right margin ${Number(vb[1]) - 710}px`);
+  }
 });
