@@ -10,7 +10,8 @@ import {
   createCraftVisionState, executeCraftVisionCommand, ssim, type VisionImage,
 } from './craftVision';
 import {
-  alignVision, deltaE2000, diffVision, homographyFromPoints, measureVision,
+  alignVision, cellDescriptorDistance, deltaE2000, describeCorners, detectCorners,
+  diffVision, homographyFromPoints, measureVision,
   rectifyVision, rgbToLab, warpPerspective, type Pt,
 } from './craftVisionProjective';
 import { crc32 } from './craftSynthesizers';
@@ -214,4 +215,63 @@ test('smoke: solid3d.blueprint artifact inline; registry/planner/MCP wiring EN+A
   assert.match(planCmd('what changed in the after image'), /vision\.diff/);
   assert.match(planCmd('تصحيح المنظور للصورة'), /vision\.rectify/);
   assert.match(planCmd('قياس الطول الحقيقي للجدار'), /vision\.measure/);
+});
+
+test('smoke: low-contrast dark-on-dark document auto-rectifies (multi-candidate quad scoring)', () => {
+  // Background 40, document 55, border band 48, strong dark text 20: the
+  // weak border (step 8) is drowned by internal text edges (step 35), so a
+  // Sobel-only hull shrinks to the text block. Multi-candidate scoring
+  // (Otsu/percentile/adaptive mask hulls vs Sobel hull, perimeter edge
+  // support + contrast consistency) must recover the true quad.
+  const w = 100, h = 70;
+  const rgba = new Array(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let v = 55;
+    if (x < 4 || y < 4 || x >= w - 4 || y >= h - 4) v = 48;
+    if (y % 12 >= 6 && y % 12 < 9 && x > 12 && x < 88 && Math.floor(x / 8) % 2 === 0) v = 20;
+    rgba.splice((y * w + x) * 4, 4, v, v, v, 255);
+  }
+  const doc: VisionImage = { width: w, height: h, rgba };
+  const gtQuad: Pt[] = [[30, 20], [140, 35], [130, 110], [20, 95]];
+  const { H } = homographyFromPoints([[0, 0], [99, 0], [99, 69], [0, 69]], gtQuad);
+  const scene = warpPerspective(doc, H, 170, 135, [40, 40, 40, 255]);
+  const auto = rectifyVision(scene, null, { width: 100, height: 70 });
+  assert.equal(auto.verified, false);
+  assert.match(auto.method, /auto \(.+ convex hull \(score /);
+  auto.quad.forEach((p, i) => {
+    assert.ok(Math.hypot(p[0] - gtQuad[i][0], p[1] - gtQuad[i][1]) <= 6,
+      `corner ${i} recovered ${p} vs ground truth ${gtQuad[i]}`);
+  });
+  assert.ok(ssim(doc, auto.image) > 0.85, `low-contrast rectified SSIM ${ssim(doc, auto.image)}`);
+});
+
+test('smoke: local Gaussian-window SSIM identity=1, local defect penalized but bounded', () => {
+  const reference = textured(200, 150);
+  const identity = diffVision(reference, reference);
+  assert.equal(identity.ssim, 1, 'SSIM of identical images is exactly 1');
+  // A solid black block over ~5% of the frame: local SSIM drops in that
+  // neighbourhood only — below 0.99 (defect is seen) but well above 0
+  // (the untouched majority still scores ~1 window by window).
+  const defect: VisionImage = { width: 200, height: 150, rgba: [...reference.rgba] };
+  for (let y = 60; y < 90; y++) for (let x = 80; x < 120; x++)
+    defect.rgba.splice((y * 200 + x) * 4, 4, 0, 0, 0, 255);
+  const diff = diffVision(reference, defect);
+  assert.ok(diff.ssim < 0.99 && diff.ssim > 0, `defect SSIM ${diff.ssim}`);
+  assert.ok(diff.ssim > 0.8, `local defect stays local: SSIM ${diff.ssim}`);
+});
+
+test('smoke: M-LDB-style cell descriptor present, self-distance 0, distinct corners separate', () => {
+  const reference = textured(200, 150);
+  const corners = describeCorners(reference, detectCorners(reference));
+  assert.ok(corners.length >= 12, `corners ${corners.length}`);
+  for (const c of corners) {
+    assert.equal(c.cellDescriptor?.length, 48, '4x4 cells x [lum, gx, gy]');
+    assert.equal(cellDescriptorDistance(c, c), 0);
+  }
+  // Some pair of distinct corners must be far apart in cell space (the
+  // descriptor is not degenerate/constant).
+  let maxDist = 0;
+  for (const a of corners) for (const b of corners)
+    maxDist = Math.max(maxDist, cellDescriptorDistance(a, b));
+  assert.ok(maxDist > 0.5, `max pairwise cell distance ${maxDist}`);
 });

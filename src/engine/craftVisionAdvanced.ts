@@ -5,9 +5,18 @@
  *
  * Pure deterministic CPU math, no neural weights / VLM / GPU / Math.random:
  *  - Symbol matching: Otsu connected components, full Hu invariants I1..I7,
- *    PCA orientation, canonical edge-map Chamfer distance + binary NCC,
- *    non-maximum suppression. Scale/rotation invariant by construction.
- *  - Photo-3D compositing: intrinsic shading-gradient light estimation,
+ *    PCA orientation disambiguated over the full (-180,180] range by
+ *    third-order principal-axis skewness for asymmetric symbols (symmetric
+ *    symbols stay modulo 180° and are flagged angleAmbiguous), canonical
+ *    edge-map Chamfer distance + binary NCC, non-maximum suppression.
+ *    Oversized/elongated components (touching symbols sharing ink) are
+ *    additionally split by a distance-transform priority-flood watershed
+ *    and the sub-components scored as extra candidates.
+ *    Scale/rotation invariant by construction.
+ *  - Photo-3D compositing: intrinsic shading-gradient multi-light
+ *    estimation (up to 3 lights from a gradient-orientation histogram),
+ *    projected-silhouette shadows (alpha matte shifted opposite each
+ *    light, blurred, weight-summed),
  *    scene3d/solid3d CPU PBR render with geometry-raycast alpha matte,
  *    soft ground contact shadow, alpha-over + optional Poisson
  *    gradient-domain edge harmonization (Gauss–Seidel, residual reported).
@@ -78,6 +87,52 @@ interface Component {
   pts: Array<[number, number]>; area: number;
   x: number; y: number; w: number; h: number;
   cx: number; cy: number; hu: number[]; angleDeg: number;
+  /** Signed third-order skewness along the PCA principal axis:
+   *  mean(u^3)/mean(u^2)^(3/2), u = projection on the axis direction.
+   *  ~0 for axis-symmetric shapes; its sign flips under a 180° rotation,
+   *  which resolves the PCA modulo-180° ambiguity for asymmetric shapes. */
+  skew: number;
+}
+function componentFromPts(pts: Array<[number, number]>): Component {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, sx = 0, sy = 0;
+  for (const [x, y] of pts) {
+    minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y); maxY = Math.max(maxY, y); sx += x; sy += y;
+  }
+  const area = pts.length, cx = sx / area, cy = sy / area;
+  let mu20 = 0, mu02 = 0, mu11 = 0, mu30 = 0, mu03 = 0, mu21 = 0, mu12 = 0;
+  for (const [x, y] of pts) {
+    const dx = x - cx, dy = y - cy;
+    mu20 += dx * dx; mu02 += dy * dy; mu11 += dx * dy;
+    mu30 += dx ** 3; mu03 += dy ** 3; mu21 += dx * dx * dy; mu12 += dx * dy * dy;
+  }
+  const eta = (mu: number, p: number, q: number) => mu / area ** (1 + (p + q) / 2);
+  const e20 = eta(mu20, 2, 0), e02 = eta(mu02, 0, 2), e11 = eta(mu11, 1, 1);
+  const e30 = eta(mu30, 3, 0), e03 = eta(mu03, 0, 3), e21 = eta(mu21, 2, 1), e12 = eta(mu12, 1, 2);
+  const hu = [
+    e20 + e02,
+    (e20 - e02) ** 2 + 4 * e11 ** 2,
+    (e30 - 3 * e12) ** 2 + (3 * e21 - e03) ** 2,
+    (e30 + e12) ** 2 + (e21 + e03) ** 2,
+    (e30 - 3 * e12) * (e30 + e12) * ((e30 + e12) ** 2 - 3 * (e21 + e03) ** 2)
+      + (3 * e21 - e03) * (e21 + e03) * (3 * (e30 + e12) ** 2 - (e21 + e03) ** 2),
+    (e20 - e02) * ((e30 + e12) ** 2 - (e21 + e03) ** 2) + 4 * e11 * (e30 + e12) * (e21 + e03),
+    (3 * e21 - e03) * (e30 + e12) * ((e30 + e12) ** 2 - 3 * (e21 + e03) ** 2)
+      - (e30 - 3 * e12) * (e21 + e03) * (3 * (e30 + e12) ** 2 - (e21 + e03) ** 2),
+  ];
+  const angleDeg = (0.5 * Math.atan2(2 * mu11, mu20 - mu02)) * 180 / Math.PI;
+  const th = angleDeg * Math.PI / 180, ax = Math.cos(th), ay = Math.sin(th);
+  let u2 = 0, u3 = 0;
+  for (const [x, y] of pts) {
+    const u = (x - cx) * ax + (y - cy) * ay;
+    u2 += u * u; u3 += u ** 3;
+  }
+  u2 /= area; u3 /= area;
+  const skew = u2 > 1e-9 ? u3 / u2 ** 1.5 : 0;
+  return {
+    pts, area, x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1,
+    cx, cy, hu, angleDeg, skew,
+  };
 }
 function components(mask: Uint8Array, w: number, h: number, minArea: number): Component[] {
   const seen = new Uint8Array(w * h); const out: Component[] = [];
@@ -95,36 +150,112 @@ function components(mask: Uint8Array, w: number, h: number, minArea: number): Co
       }
     }
     if (pts.length < minArea) continue;
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, sx = 0, sy = 0;
-    for (const [x, y] of pts) {
-      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
-      minY = Math.min(minY, y); maxY = Math.max(maxY, y); sx += x; sy += y;
-    }
-    const area = pts.length, cx = sx / area, cy = sy / area;
-    let mu20 = 0, mu02 = 0, mu11 = 0, mu30 = 0, mu03 = 0, mu21 = 0, mu12 = 0;
-    for (const [x, y] of pts) {
-      const dx = x - cx, dy = y - cy;
-      mu20 += dx * dx; mu02 += dy * dy; mu11 += dx * dy;
-      mu30 += dx ** 3; mu03 += dy ** 3; mu21 += dx * dx * dy; mu12 += dx * dy * dy;
-    }
-    const eta = (mu: number, p: number, q: number) => mu / area ** (1 + (p + q) / 2);
-    const e20 = eta(mu20, 2, 0), e02 = eta(mu02, 0, 2), e11 = eta(mu11, 1, 1);
-    const e30 = eta(mu30, 3, 0), e03 = eta(mu03, 0, 3), e21 = eta(mu21, 2, 1), e12 = eta(mu12, 1, 2);
-    const hu = [
-      e20 + e02,
-      (e20 - e02) ** 2 + 4 * e11 ** 2,
-      (e30 - 3 * e12) ** 2 + (3 * e21 - e03) ** 2,
-      (e30 + e12) ** 2 + (e21 + e03) ** 2,
-      (e30 - 3 * e12) * (e30 + e12) * ((e30 + e12) ** 2 - 3 * (e21 + e03) ** 2)
-        + (3 * e21 - e03) * (e21 + e03) * (3 * (e30 + e12) ** 2 - (e21 + e03) ** 2),
-      (e20 - e02) * ((e30 + e12) ** 2 - (e21 + e03) ** 2) + 4 * e11 * (e30 + e12) * (e21 + e03),
-      (3 * e21 - e03) * (e30 + e12) * ((e30 + e12) ** 2 - 3 * (e21 + e03) ** 2)
-        - (e30 - 3 * e12) * (e21 + e03) * (3 * (e30 + e12) ** 2 - (e21 + e03) ** 2),
-    ];
-    const angleDeg = (0.5 * Math.atan2(2 * mu11, mu20 - mu02)) * 180 / Math.PI;
-    out.push({ pts, area, x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1, cx, cy, hu, angleDeg });
+    out.push(componentFromPts(pts));
   }
   return out.sort((a, b) => b.area - a.area);
+}
+
+/** Chamfer distance-to-background inside a binary mask (general math,
+ *  two-pass 1/√2 weights), restricted to the mask's own pixels. */
+function maskDistance(mask: Uint8Array, w: number, h: number): Float64Array {
+  const INF = 1e6; const d = new Float64Array(w * h);
+  for (let i = 0; i < d.length; i++) d[i] = mask[i] ? INF : 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    if (x > 0) d[i] = Math.min(d[i], d[i - 1] + 1);
+    if (y > 0) d[i] = Math.min(d[i], d[i - w] + 1);
+    if (x > 0 && y > 0) d[i] = Math.min(d[i], d[i - w - 1] + Math.SQRT2);
+    if (x < w - 1 && y > 0) d[i] = Math.min(d[i], d[i - w + 1] + Math.SQRT2);
+  }
+  for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
+    const i = y * w + x;
+    if (x < w - 1) d[i] = Math.min(d[i], d[i + 1] + 1);
+    if (y < h - 1) d[i] = Math.min(d[i], d[i + w] + 1);
+    if (x < w - 1 && y < h - 1) d[i] = Math.min(d[i], d[i + w + 1] + Math.SQRT2);
+    if (x > 0 && y < h - 1) d[i] = Math.min(d[i], d[i + w - 1] + Math.SQRT2);
+  }
+  return d;
+}
+/** Watershed split of one (possibly merged/touching) component: peaks are
+ *  distance-transform local maxima picked greedily by descending distance
+ *  with a minimum separation, requiring >= 72% of the component's peak
+ *  distance so thin shaft/arm/bridge plateaus do not seed spurious basins.
+ *  A priority flood on -distance (highest distance first) restricted to
+ *  the component then assigns every pixel to a peak. Deterministic:
+ *  ties break by pixel index / insertion order. Returns [] when fewer
+ *  than two peaks survive (nothing to split). */
+function watershedSplit(comp: Component, minSeparation: number): Component[] {
+  const { x: ox, y: oy, w, h } = comp;
+  const mask = new Uint8Array(w * h);
+  for (const [x, y] of comp.pts) mask[(y - oy) * w + (x - ox)] = 1;
+  const dist = maskDistance(mask, w, h);
+  let maxDist = 0;
+  for (const [x, y] of comp.pts) maxDist = Math.max(maxDist, dist[(y - oy) * w + (x - ox)]);
+  if (maxDist < 2) return [];
+  const byDist = comp.pts
+    .map(([x, y]) => ({ x, y, d: dist[(y - oy) * w + (x - ox)] }))
+    .sort((a, b) => b.d - a.d || a.y - b.y || a.x - b.x);
+  const peaks: Array<{ x: number; y: number }> = [];
+  for (const p of byDist) {
+    if (p.d < 0.72 * maxDist) break;
+    if (peaks.every((q) => Math.hypot(p.x - q.x, p.y - q.y) >= minSeparation)) {
+      peaks.push({ x: p.x, y: p.y });
+      if (peaks.length >= 8) break;
+    }
+  }
+  if (peaks.length < 2) return [];
+  // Priority flood: binary max-heap keyed by distance, seq tie-break.
+  const label = new Int32Array(w * h).fill(-1);
+  const heap: Array<{ i: number; d: number; seq: number }> = [];
+  let seq = 0;
+  const push = (i: number) => {
+    heap.push({ i, d: dist[i], seq: seq++ });
+    let c = heap.length - 1;
+    while (c > 0) {
+      const parent = (c - 1) >> 1;
+      const a = heap[c], b = heap[parent];
+      if (a.d > b.d || (a.d === b.d && a.seq < b.seq)) { heap[c] = b; heap[parent] = a; c = parent; }
+      else break;
+    }
+  };
+  const pop = (): number => {
+    const top = heap[0], last = heap.pop() as { i: number; d: number; seq: number };
+    if (heap.length) {
+      heap[0] = last;
+      let c = 0;
+      for (;;) {
+        const l = 2 * c + 1, r = l + 1; let best = c;
+        for (const k of [l, r]) {
+          if (k >= heap.length) continue;
+          const a = heap[k], b = heap[best];
+          if (a.d > b.d || (a.d === b.d && a.seq < b.seq)) best = k;
+        }
+        if (best === c) break;
+        const t = heap[c]; heap[c] = heap[best]; heap[best] = t; c = best;
+      }
+    }
+    return top.i;
+  };
+  peaks.forEach((p, k) => {
+    const i = (p.y - oy) * w + (p.x - ox);
+    label[i] = k; push(i);
+  });
+  while (heap.length) {
+    const i = pop(); const x = i % w, y = Math.floor(i / w);
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+      const j = ny * w + nx;
+      if (mask[j] && label[j] < 0) { label[j] = label[i]; push(j); }
+    }
+  }
+  const groups: Array<Array<[number, number]>> = peaks.map(() => []);
+  for (const [x, y] of comp.pts) {
+    const k = label[(y - oy) * w + (x - ox)];
+    if (k >= 0) groups[k].push([x, y]);
+  }
+  return groups.filter((g) => g.length >= 4).map(componentFromPts);
 }
 function huDistance(a: number[], b: number[]): number {
   let d = 0;
@@ -223,13 +354,21 @@ export function parametricSymbolTemplate(symbol: string): VisionImage {
 
 export interface SymbolDetection {
   x: number; y: number; w: number; h: number;
-  centroid: [number, number]; angleDeg: number; scale: number;
+  centroid: [number, number];
+  /** Rotation vs the template. Full (-180,180] when principal-axis
+   *  skewness of both template and candidate is significant; otherwise
+   *  modulo 180° in (-90,90] with angleAmbiguous true. */
+  angleDeg: number; angleAmbiguous: boolean; scale: number;
   score: number; huDistance: number; chamfer: number; ncc: number;
+  /** True when this detection came from a watershed sub-component of a
+   *  larger merged/touching component rather than a whole component. */
+  watershedSplit?: boolean;
 }
 export interface MatchSymbolResult {
   verified: false; count: number; threshold: number;
   templateArea: number; templateHu: number[];
-  candidatesConsidered: number; detections: SymbolDetection[]; svg: string;
+  candidatesConsidered: number; watershedCandidates?: number;
+  detections: SymbolDetection[]; svg: string;
   confidenceNote: string;
 }
 export function matchSymbol(
@@ -256,10 +395,42 @@ export function matchSymbol(
   if (!Number.isFinite(maxScaleRatio) || maxScaleRatio < 1) halt('match_symbol maxScaleRatio must be >= 1');
   const { mask } = foregroundMask(img);
   const comps = components(mask, img.width, img.height, minArea);
+  // Touching symbols merge into one component: for components much larger
+  // than the template (or elongated and oversized), watershed sub-
+  // components become extra candidates; the original is kept too and NMS
+  // arbitrates. Peak separation ~ sqrt(templateArea)/2.
+  const candidates: Array<{ comp: Component; split: boolean }> =
+    comps.map((comp) => ({ comp, split: false }));
+  let watershedCandidates = 0;
+  const compMaxDist = (c: Component): number => {
+    const m = new Uint8Array(c.w * c.h);
+    for (const [x, y] of c.pts) m[(y - c.y) * c.w + (x - c.x)] = 1;
+    const d = maskDistance(m, c.w, c.h);
+    let mx = 0;
+    for (const [x, y] of c.pts) mx = Math.max(mx, d[(y - c.y) * c.w + (x - c.x)]);
+    return mx;
+  };
+  const tMaxDist = compMaxDist(tComp);
+  for (const comp of comps) {
+    const elongated = Math.max(comp.w, comp.h) / Math.max(1, Math.min(comp.w, comp.h)) > 2.2;
+    if (comp.area <= 1.5 * tComp.area && !(elongated && comp.area > 1.25 * tComp.area)) continue;
+    const subs = watershedSplit(comp, Math.max(4, Math.sqrt(tComp.area) / 2));
+    for (const sub of subs) {
+      if (sub.area < Math.max(minArea, 0.35 * tComp.area)) continue;
+      // A genuine symbol's inscribed radius scales with the symbol; a
+      // watershed fragment sliced from a fat distractor blob is far
+      // thicker than the template at its area-implied scale.
+      const radiusRatio = compMaxDist(sub)
+        / Math.max(0.5, tMaxDist * Math.sqrt(sub.area / tComp.area));
+      if (radiusRatio < 0.35 || radiusRatio > 2) continue;
+      candidates.push({ comp: sub, split: true });
+      watershedCandidates++;
+    }
+  }
   const tCanon = canonicalEdges(tComp, 0);
   const scored: SymbolDetection[] = [];
   let considered = 0;
-  for (const comp of comps) {
+  for (const { comp, split } of candidates) {
     const scale = Math.sqrt(comp.area / tComp.area);
     if (scale < 1 / maxScaleRatio || scale > maxScaleRatio) continue;
     considered++;
@@ -276,17 +447,33 @@ export function matchSymbol(
     const huScore = Math.exp(-huDist / 2);
     const score = 0.45 * chamferScore + 0.35 * nccScore + 0.2 * huScore;
     if (score < threshold) continue;
+    // Watershed fragments can score on chamfer alone; a real split
+    // symbol must also correlate with the template edge map.
+    if (split && best.ncc < 0.5) continue;
+    // PCA axis is modulo 180°. If both shapes are axis-asymmetric, the
+    // skewness sign along the represented axis tells whether the true
+    // rotation is the modulo-180° value or that value flipped by 180°:
+    // same sign -> axis direction agrees with the template's, opposite
+    // sign -> the represented axis points against the shape's direction.
     let angle = comp.angleDeg - tComp.angleDeg;
     while (angle > 90) angle -= 180;
     while (angle <= -90) angle += 180;
+    const SKEW_MIN = 0.08;
+    const angleAmbiguous = Math.abs(tComp.skew) < SKEW_MIN || Math.abs(comp.skew) < SKEW_MIN;
+    if (!angleAmbiguous && Math.sign(comp.skew) !== Math.sign(tComp.skew)) angle += 180;
+    while (angle > 180) angle -= 360;
+    while (angle <= -180) angle += 360;
     scored.push({
       x: comp.x, y: comp.y, w: comp.w, h: comp.h,
       centroid: [round(comp.cx, 2), round(comp.cy, 2)],
-      angleDeg: round(angle, 2), scale: round(scale, 3),
+      angleDeg: round(angle, 2), angleAmbiguous, scale: round(scale, 3),
       score: round(score), huDistance: round(huDist), chamfer: round(best.chamfer, 3), ncc: round(best.ncc),
+      ...(split ? { watershedSplit: true } : {}),
     });
   }
-  // Non-maximum suppression by bbox IoU.
+  // Non-maximum suppression by bbox IoU, plus containment: a watershed
+  // sub-detection inside a higher-scoring whole-component detection (or
+  // vice versa) is the same symbol, not a second one.
   scored.sort((a, b) => b.score - a.score);
   const detections: SymbolDetection[] = [];
   for (const d of scored) {
@@ -294,7 +481,8 @@ export function matchSymbol(
       const ix = Math.max(0, Math.min(d.x + d.w, k.x + k.w) - Math.max(d.x, k.x));
       const iy = Math.max(0, Math.min(d.y + d.h, k.y + k.h) - Math.max(d.y, k.y));
       const inter = ix * iy;
-      return inter / (d.w * d.h + k.w * k.h - inter) > 0.5;
+      return inter / (d.w * d.h + k.w * k.h - inter) > 0.5
+        || inter / Math.min(d.w * d.h, k.w * k.h) > 0.75;
     });
     if (!suppressed) detections.push(d);
   }
@@ -306,10 +494,13 @@ export function matchSymbol(
   return {
     verified: false, count: detections.length, threshold,
     templateArea: tComp.area, templateHu: tComp.hu.map((v) => round(v, 8)),
-    candidatesConsidered: considered, detections, svg,
+    candidatesConsidered: considered, watershedCandidates, detections, svg,
     confidenceNote: 'score = 0.45·exp(-chamfer/2.5) + 0.35·NCC + 0.2·exp(-huDist/2); '
-      + 'component-based: symbols touching other ink merge into one component and may be missed; '
-      + 'PCA angle is modulo 180° for symmetric symbols. verified: false.',
+      + 'touching symbols are watershed-split from distance-transform peaks when the merged '
+      + 'component is oversized vs the template (unequal-scale touching symbols whose peak '
+      + 'distance is <72% of the largest may still merge); angle is full (-180,180] via '
+      + 'principal-axis skewness for asymmetric symbols, modulo 180° (angleAmbiguous) otherwise. '
+      + 'verified: false.',
   };
 }
 
@@ -331,23 +522,72 @@ function boxBlurField(values: Float64Array, w: number, h: number, radius: number
 export interface LightEstimate {
   /** Image-space direction toward the light: x right, y down, z out of photo. */
   estimatedLightDir: [number, number, number];
+  /** Up to 3 lights from the shading gradient-orientation histogram:
+   *  dir is the unit image-space direction toward the light (x right,
+   *  y down), weights normalized to sum 1, strongest first. */
+  lights: Array<{ dir: [number, number]; weight: number }>;
   gradientMagnitude: number;
   ambientTint: string; ambientTintRgb: [number, number, number];
   meanLuminance: number;
 }
 /** Inverse lighting from intrinsic shading: blurred luminance gradient
- *  points toward the brighter side = toward the dominant light. */
+ *  points toward the brighter side = toward the dominant light. A
+ *  magnitude-weighted circular histogram of gradient orientations
+ *  (36 bins, circular [1,2,1] smoothing, peaks >=40° apart and >=15% of
+ *  the top bin) yields up to 3 distinct lights. */
 export function estimateLight(bgIn: VisionImage): LightEstimate {
   const bg = assertImg(bgIn, 'composite_3d background');
   const { width: w, height: h } = bg;
   const shading = boxBlurField(luminanceField(bg), w, h, Math.max(1, Math.floor(Math.min(w, h) / 32)));
   let gx = 0, gy = 0, mag = 0, count = 0;
+  const BINS = 36;
+  const hist = new Float64Array(BINS);
   for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
     const i = y * w + x;
     const dx = shading[i + 1] - shading[i - 1];
     const dy = shading[i + w] - shading[i - w];
     const m = Math.hypot(dx, dy);
     gx += dx; gy += dy; mag += m; count++;
+    if (m > 1e-9) {
+      const bin = ((Math.round(Math.atan2(dy, dx) / (2 * Math.PI) * BINS) % BINS) + BINS) % BINS;
+      hist[bin] += m;
+    }
+  }
+  const smooth = new Float64Array(BINS);
+  for (let b = 0; b < BINS; b++)
+    smooth[b] = (hist[(b + BINS - 1) % BINS] + 2 * hist[b] + hist[(b + 1) % BINS]) / 4;
+  const order = [...smooth.keys()].sort((a, b) => smooth[b] - smooth[a] || a - b);
+  const picked: number[] = [];
+  for (const b of order) {
+    if (picked.length >= 3 || smooth[b] <= 0) break;
+    if (picked.length && smooth[b] < 0.15 * smooth[picked[0]]) break;
+    // Min separation 40° = 4 bins of 10°.
+    if (picked.every((p) => {
+      const d = Math.abs(b - p); return Math.min(d, BINS - d) >= 4;
+    })) picked.push(b);
+  }
+  let lights: Array<{ dir: [number, number]; weight: number }>;
+  if (!picked.length) {
+    lights = [{ dir: [0, -1], weight: 1 }];
+  } else {
+    // Refine each peak direction by the magnitude-weighted circular mean
+    // of its bin and immediate neighbours; weight = that local mass.
+    const raw = picked.map((b) => {
+      let sx = 0, sy = 0, mass = 0;
+      for (const k of [-1, 0, 1]) {
+        const bin = (b + k + BINS) % BINS;
+        const a = bin / BINS * 2 * Math.PI;
+        sx += smooth[bin] * Math.cos(a); sy += smooth[bin] * Math.sin(a);
+        mass += smooth[bin];
+      }
+      const l = Math.hypot(sx, sy) || 1;
+      return { dir: [sx / l, sy / l] as [number, number], mass };
+    });
+    const total = raw.reduce((s, r) => s + r.mass, 0) || 1;
+    lights = raw.map((r) => ({
+      dir: [round(r.dir[0]), round(r.dir[1])] as [number, number],
+      weight: round(r.mass / total),
+    }));
   }
   gx /= Math.max(1, count); gy /= Math.max(1, count);
   const gl = Math.hypot(gx, gy);
@@ -369,7 +609,7 @@ export function estimateLight(bgIn: VisionImage): LightEstimate {
   const tintRgb = tint.map((v) => clamp255(v / Math.max(1, tc))) as [number, number, number];
   const hex = `#${tintRgb.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
   return {
-    estimatedLightDir, gradientMagnitude: round(mag / Math.max(1, count), 3),
+    estimatedLightDir, lights, gradientMagnitude: round(mag / Math.max(1, count), 3),
     ambientTint: hex, ambientTintRgb: tintRgb,
     meanLuminance: round(lumSum / lum.length, 2),
   };
@@ -381,7 +621,9 @@ export interface Composite3dOptions {
 }
 export interface Composite3dResult {
   verified: false; image: VisionImage;
-  estimatedLightDir: [number, number, number]; ambientTint: string;
+  estimatedLightDir: [number, number, number];
+  lights: Array<{ dir: [number, number]; weight: number }>;
+  ambientTint: string;
   gradientMagnitude: number;
   bbox: [number, number, number, number];
   objectPixels: number; shadowDarkening: number;
@@ -491,24 +733,48 @@ export function composite3d(
   const originX = Math.round(at[0] - (minX + maxX) / 2);
   const originY = Math.round(at[1] - maxY);
   const out = [...bg.rgba];
-  // Soft contact shadow: blurred ellipse under the bbox, offset away from
-  // the light, darkening measured against the original photo.
-  const shadowCx = at[0] - lx * (maxX - minX) * 0.18;
-  const shadowCy = at[1] + 2;
-  const shadowRx = Math.max(6, (maxX - minX) * 0.55);
-  const shadowRy = Math.max(3, shadowRx * 0.22);
-  let shadowBefore = 0, shadowAfter = 0, shadowCount = 0;
-  for (let y = Math.max(0, Math.floor(shadowCy - shadowRy * 2)); y < Math.min(bg.height, shadowCy + shadowRy * 2); y++)
-    for (let x = Math.max(0, Math.floor(shadowCx - shadowRx * 2)); x < Math.min(bg.width, shadowCx + shadowRx * 2); x++) {
-      const d = ((x - shadowCx) / shadowRx) ** 2 + ((y - shadowCy) / shadowRy) ** 2;
-      if (d >= 4) continue;
-      const a = 0.45 * Math.exp(-d * 1.4);
-      const i = y * bg.width + x;
-      shadowBefore += lumAt(bg, i);
-      for (let c = 0; c < 3; c++) out[i * 4 + c] = clamp255(out[i * 4 + c] * (1 - a));
-      shadowAfter += luminanceOf(out, i);
-      shadowCount++;
+  // Projected-silhouette shadow: the object alpha matte projected onto
+  // the ground plane (vertically squashed toward the contact line
+  // at[1]), shifted opposite each estimated light direction (offset
+  // proportional to the light's weight, plus a small ground drop),
+  // box-blurred (radius 3), summed weighted across lights, darkening
+  // the photo before alpha-over. Darkening is measured in the shadow
+  // region against the original.
+  const shadowField = new Float64Array(bg.width * bg.height);
+  const baseShift = Math.max(8, (maxX - minX) * 0.25);
+  const groundDrop = Math.max(2, Math.round(objH * 0.04));
+  const SQUASH = 0.35;
+  const shadowLights = light.lights.length
+    ? light.lights
+    : [{ dir: [lx, ly] as [number, number], weight: 1 }];
+  for (const l of shadowLights) {
+    const dl = Math.hypot(l.dir[0], l.dir[1]) || 1;
+    const offX = Math.round(-l.dir[0] / dl * baseShift * l.weight);
+    const offY = Math.round(-l.dir[1] / dl * baseShift * l.weight * SQUASH) + groundDrop;
+    const perLight = new Float64Array(bg.width * bg.height);
+    for (let y = 0; y < objH; y++) for (let x = 0; x < objW; x++) {
+      const a = alpha[y * objW + x];
+      if (a <= 0) continue;
+      const bx = originX + x + offX;
+      const by = Math.round(at[1] - (at[1] - (originY + y)) * SQUASH) + offY;
+      if (bx < 0 || by < 0 || bx >= bg.width || by >= bg.height) continue;
+      const i = by * bg.width + bx;
+      perLight[i] = Math.max(perLight[i], a);
     }
+    for (let i = 0; i < shadowField.length; i++)
+      if (perLight[i]) shadowField[i] += l.weight * perLight[i];
+  }
+  const blurredShadow = boxBlurField(shadowField, bg.width, bg.height, 3);
+  let shadowBefore = 0, shadowAfter = 0, shadowCount = 0;
+  for (let i = 0; i < blurredShadow.length; i++) {
+    const s = clamp01(blurredShadow[i]);
+    if (s <= 0.05) continue;
+    const a = 0.5 * s;
+    shadowBefore += lumAt(bg, i);
+    for (let c = 0; c < 3; c++) out[i * 4 + c] = clamp255(out[i * 4 + c] * (1 - a));
+    shadowAfter += luminanceOf(out, i);
+    shadowCount++;
+  }
   // Alpha-over the object.
   for (let y = 0; y < objH; y++) for (let x = 0; x < objW; x++) {
     const a = alpha[y * objW + x];
@@ -531,7 +797,8 @@ export function composite3d(
   return {
     verified: false,
     image: { width: bg.width, height: bg.height, rgba: out },
-    estimatedLightDir: light.estimatedLightDir, ambientTint: light.ambientTint,
+    estimatedLightDir: light.estimatedLightDir, lights: light.lights,
+    ambientTint: light.ambientTint,
     gradientMagnitude: light.gradientMagnitude, bbox, objectPixels,
     shadowDarkening: shadowCount ? round((shadowBefore - shadowAfter) / shadowCount, 2) : 0,
     poisson: Boolean(opts.poisson),
@@ -629,17 +896,53 @@ export function healMetrics(imgIn: VisionImage): HealMetrics {
     objective: round(objective),
   };
 }
-function ssimOf(a: VisionImage, b: VisionImage): number {
-  const la = luminanceField(a), lb = luminanceField(b), n = la.length;
-  let ma = 0, mb = 0;
-  for (let i = 0; i < n; i++) { ma += la[i]; mb += lb[i]; }
-  ma /= n; mb /= n;
-  let va = 0, vb = 0, cov = 0;
-  for (let i = 0; i < n; i++) { va += (la[i] - ma) ** 2; vb += (lb[i] - mb) ** 2; cov += (la[i] - ma) * (lb[i] - mb); }
-  va /= n; vb /= n; cov /= n;
+/** Local SSIM on luminance: 11x11 Gaussian window (sigma 1.5, separable,
+ *  edge-replicated), mean of the per-pixel SSIM map. Local, not the
+ *  single global window — a small damaged region is not averaged away.
+ *  (Kept here rather than imported from craftVision: that module imports
+ *  this one, so importing back would be a cycle.) */
+export function localSsim(a: VisionImage, b: VisionImage): number {
+  if (a.width !== b.width || a.height !== b.height)
+    halt('localSsim: dimension mismatch');
+  const { width: w, height: h } = a;
+  const la = luminanceField(a), lb = luminanceField(b);
+  const R = 5, sigma = 1.5;
+  const kernel = new Float64Array(2 * R + 1);
+  let kSum = 0;
+  for (let k = -R; k <= R; k++) { kernel[k + R] = Math.exp(-(k * k) / (2 * sigma * sigma)); kSum += kernel[k + R]; }
+  for (let k = 0; k < kernel.length; k++) kernel[k] /= kSum;
+  const blur = (src: Float64Array): Float64Array => {
+    const tmp = new Float64Array(src.length), out = new Float64Array(src.length);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let s = 0;
+      for (let k = -R; k <= R; k++)
+        s += kernel[k + R] * src[y * w + Math.max(0, Math.min(w - 1, x + k))];
+      tmp[y * w + x] = s;
+    }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let s = 0;
+      for (let k = -R; k <= R; k++)
+        s += kernel[k + R] * tmp[Math.max(0, Math.min(h - 1, y + k)) * w + x];
+      out[y * w + x] = s;
+    }
+    return out;
+  };
+  const sq = (f: Float64Array) => f.map((v) => v * v);
+  const muA = blur(la), muB = blur(lb);
+  const muA2 = blur(sq(la)), muB2 = blur(sq(lb));
+  const muAB = blur(la.map((v, i) => v * lb[i]));
   const c1 = (0.01 * 255) ** 2, c2 = (0.03 * 255) ** 2;
-  return round(((2 * ma * mb + c1) * (2 * cov + c2)) / ((ma * ma + mb * mb + c1) * (va + vb + c2)));
+  let sum = 0;
+  for (let i = 0; i < la.length; i++) {
+    const va = Math.max(0, muA2[i] - muA[i] ** 2);
+    const vb = Math.max(0, muB2[i] - muB[i] ** 2);
+    const cov = muAB[i] - muA[i] * muB[i];
+    sum += ((2 * muA[i] * muB[i] + c1) * (2 * cov + c2))
+      / ((muA[i] ** 2 + muB[i] ** 2 + c1) * (va + vb + c2));
+  }
+  return round(sum / la.length);
 }
+const ssimOf = localSsim;
 function repairStep(img: VisionImage, m: HealMetrics): { image: VisionImage; action: string } {
   const lum = luminanceField(img);
   const sorted = [...lum].sort((a, b) => a - b);

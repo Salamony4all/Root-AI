@@ -171,19 +171,63 @@ export function psnr(a: VisionImage, b: VisionImage): number {
   mse /= n * 4;
   return mse === 0 ? Infinity : 10 * Math.log10((255 * 255) / mse);
 }
-/** Global SSIM on luminance (single-window; named limitation). */
+/** Local SSIM (Wang et al.): 11x11 Gaussian window sigma=1.5, separable
+ *  convolution, mean of SSIM map. General math distilled from public
+ *  references (scikit-image BSD / pytorch-msssim MIT style); no code copied. */
 export function ssim(a: VisionImage, b: VisionImage): number {
   if (a.width !== b.width || a.height !== b.height) halt('ssim: dimension mismatch');
-  const n = a.width * a.height;
+  const { width: w, height: h } = a; const n = w * h;
+  if (a.rgba.length === b.rgba.length && a.rgba.every((v, i) => v === b.rgba[i])) return 1;
   const la = new Float64Array(n), lb = new Float64Array(n);
-  let ma = 0, mb = 0;
-  for (let i = 0; i < n; i++) { la[i] = luminance(...px(a, i).slice(0, 3) as [number, number, number]); lb[i] = luminance(...px(b, i).slice(0, 3) as [number, number, number]); ma += la[i]; mb += lb[i]; }
-  ma /= n; mb /= n;
-  let va = 0, vb = 0, cov = 0;
-  for (let i = 0; i < n; i++) { va += (la[i] - ma) ** 2; vb += (lb[i] - mb) ** 2; cov += (la[i] - ma) * (lb[i] - mb); }
-  va /= n; vb /= n; cov /= n;
+  for (let i = 0; i < n; i++) {
+    la[i] = luminance(...px(a, i).slice(0, 3) as [number, number, number]);
+    lb[i] = luminance(...px(b, i).slice(0, 3) as [number, number, number]);
+  }
+  // Downsample large images by box factor F=max(1,round(min(w,h)/256)).
+  const F = Math.max(1, Math.round(Math.min(w, h) / 256));
+  const down = (src: Float64Array) => {
+    if (F === 1) return { data: src, w, h };
+    const dw = Math.floor(w / F), dh = Math.floor(h / F), out = new Float64Array(dw * dh);
+    for (let y = 0; y < dh; y++) for (let x = 0; x < dw; x++) {
+      let s = 0;
+      for (let dy = 0; dy < F; dy++) for (let dx = 0; dx < F; dx++) s += src[(y * F + dy) * w + x * F + dx];
+      out[y * dw + x] = s / (F * F);
+    }
+    return { data: out, w: dw, h: dh };
+  };
+  const A = down(la), B = down(lb), W = A.w, H = A.h;
+  const R = 5, sigma = 1.5, kernel: number[] = [];
+  let ksum = 0;
+  for (let i = -R; i <= R; i++) { const v = Math.exp(-(i * i) / (2 * sigma * sigma)); kernel.push(v); ksum += v; }
+  for (let i = 0; i < kernel.length; i++) kernel[i] /= ksum;
+  const conv = (src: Float64Array): Float64Array => {
+    const tmp = new Float64Array(W * H), out = new Float64Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let s = 0;
+      for (let k = -R; k <= R; k++) s += kernel[k + R] * src[y * W + Math.max(0, Math.min(W - 1, x + k))];
+      tmp[y * W + x] = s;
+    }
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let s = 0;
+      for (let k = -R; k <= R; k++) s += kernel[k + R] * tmp[Math.max(0, Math.min(H - 1, y + k)) * W + x];
+      out[y * W + x] = s;
+    }
+    return out;
+  };
+  const sq = (src: Float64Array) => src.map((v) => v * v);
+  const mul = (x: Float64Array, y: Float64Array) => x.map((v, i) => v * y[i]);
+  const muA = conv(A.data), muB = conv(B.data);
+  const varA = conv(sq(A.data)), varB = conv(sq(B.data)), cov = conv(mul(A.data, B.data));
   const c1 = (0.01 * 255) ** 2, c2 = (0.03 * 255) ** 2;
-  return ((2 * ma * mb + c1) * (2 * cov + c2)) / ((ma * ma + mb * mb + c1) * (va + vb + c2));
+  let total = 0;
+  for (let i = 0; i < W * H; i++) {
+    const va = Math.max(0, varA[i] - muA[i] * muA[i]);
+    const vb = Math.max(0, varB[i] - muB[i] * muB[i]);
+    const cv = cov[i] - muA[i] * muB[i];
+    total += ((2 * muA[i] * muB[i] + c1) * (2 * cv + c2)) /
+      ((muA[i] * muA[i] + muB[i] * muB[i] + c1) * (va + vb + c2));
+  }
+  return total / (W * H);
 }
 
 // ---------------------------------------------------------- decomposition

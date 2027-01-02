@@ -10,7 +10,7 @@ import {
   createCraftVisionState, executeCraftVisionCommand, type VisionImage,
 } from './craftVision';
 import {
-  autoFixVision, composite3d, estimateLight, matchSymbol,
+  autoFixVision, composite3d, estimateLight, localSsim, matchSymbol,
   parametricSymbolTemplate, planLayoutFix,
 } from './craftVisionAdvanced';
 import { crc32 } from './craftSynthesizers';
@@ -52,6 +52,30 @@ function drawArrow(img: VisionImage, cx: number, cy: number, scale: number, deg:
       if (inside) ink(img, x, y);
     }
 }
+/** Filled plus/cross, arm half-length 22, bar half-thickness 5. */
+function drawCross(img: VisionImage, cx: number, cy: number): void {
+  for (let y = cy - 22; y <= cy + 22; y++)
+    for (let x = cx - 22; x <= cx + 22; x++)
+      if (Math.abs(x - cx) <= 5 || Math.abs(y - cy) <= 5) ink(img, x, y);
+}
+/** Filled axis-symmetric rectangle polygon rotated about (cx,cy). */
+function drawRect(img: VisionImage, cx: number, cy: number, deg: number): void {
+  const poly: Array<[number, number]> = [[-24, -8], [24, -8], [24, 8], [-24, 8]];
+  const th = deg * Math.PI / 180, cos = Math.cos(th), sin = Math.sin(th);
+  const pts = poly.map(([x, y]) => [
+    cx + x * cos - y * sin, cy + x * sin + y * cos,
+  ] as [number, number]);
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  for (let y = Math.floor(Math.min(...ys)); y <= Math.max(...ys); y++)
+    for (let x = Math.floor(Math.min(...xs)); x <= Math.max(...xs); x++) {
+      let inside = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const [xi, yi] = pts[i], [xj, yj] = pts[j];
+        if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+      }
+      if (inside) ink(img, x, y);
+    }
+}
 function pngChunksValid(bytes: Uint8Array): string[] {
   const types: string[] = [];
   let pos = 8;
@@ -84,11 +108,15 @@ test('smoke: match_symbol finds rotated/scaled copies, no false negatives; flat 
   const r = matchSymbol(scan, template, { threshold: 0.55 });
   assert.equal(r.verified, false);
   assert.equal(r.count, 3, `expected 3 arrows, got ${JSON.stringify(r.detections)}`);
-  for (const [tx, ty] of truth) {
+  const truthAngles = [0, 35, -55];
+  truth.forEach(([tx, ty], i) => {
     const hit = r.detections.find((d) => Math.hypot(d.centroid[0] - tx, d.centroid[1] - ty) < 6);
     assert.ok(hit, `detection near (${tx},${ty})`);
     assert.ok(hit.score >= 0.55 && hit.huDistance >= 0 && hit.ncc > 0);
-  }
+    assert.equal(hit.angleAmbiguous, false, 'arrow is axis-asymmetric');
+    assert.ok(Math.abs(hit.angleDeg - truthAngles[i]) < 8,
+      `angle ${hit.angleDeg} near ${truthAngles[i]}`);
+  });
   assert.match(r.svg, /<rect/);
   // Determinism: identical re-run.
   assert.deepEqual(matchSymbol(scan, template, { threshold: 0.55 }).detections, r.detections);
@@ -110,6 +138,8 @@ test('smoke: composite_3d estimates light, contact shadow darkens, CRC PNG, Pois
   const light = estimateLight(bg);
   assert.ok(light.estimatedLightDir[0] < -0.3, `light from left: ${light.estimatedLightDir}`);
   assert.ok(light.gradientMagnitude > 0);
+  assert.equal(light.lights.length, 1, `single gradient -> 1 light: ${JSON.stringify(light.lights)}`);
+  assert.ok(light.lights[0].dir[0] < -0.9 && Math.abs(light.lights[0].weight - 1) < 0.01);
 
   const r = composite3d(bg, { solidSpec: 'box(20,12,8)' },
     { at: [100, 128], scale: 0.45, poisson: true, samples: 2 });
@@ -117,6 +147,8 @@ test('smoke: composite_3d estimates light, contact shadow darkens, CRC PNG, Pois
   assert.equal(r.source, 'solid3d');
   assert.ok(r.objectPixels > 200, `object pixels ${r.objectPixels}`);
   assert.ok(r.shadowDarkening > 1, `shadow darkening ${r.shadowDarkening}`);
+  assert.ok(r.lights.length >= 1 && r.lights[0].dir[0] < -0.9,
+    `composite reports lights: ${JSON.stringify(r.lights)}`);
   assert.ok(r.poissonResidual !== null && Number.isFinite(r.poissonResidual));
   assert.ok(r.bbox[2] > 10 && r.bbox[3] > 10);
   // Pixels beneath the object measurably darker than the photo there.
@@ -124,7 +156,11 @@ test('smoke: composite_3d estimates light, contact shadow darkens, CRC PNG, Pois
     const i = (y * img.width + x) * 4;
     return 0.2126 * img.rgba[i] + 0.7152 * img.rgba[i + 1] + 0.0722 * img.rgba[i + 2];
   };
-  assert.ok(lum(r.image, 100, 132) < lum(bg, 100, 132) - 2, 'contact shadow darkens ground');
+  // Projected-silhouette shadow falls opposite the light (from the
+  // left), i.e. right of/below the contact point, not centered.
+  assert.ok(lum(r.image, 120, 132) < lum(bg, 120, 132) - 2,
+    `silhouette shadow darkens ground right of contact: ${lum(bg, 120, 132)} -> ${lum(r.image, 120, 132)}`);
+  assert.ok(lum(r.image, 100, 130) < lum(bg, 100, 130) - 2, 'shadow reaches contact line');
 
   // Through the command layer: journal commit + CRC32-valid PNG + undo.
   let state = executeCraftVisionCommand('vision.create', { image: bg }, createCraftVisionState()).state;
@@ -223,4 +259,111 @@ test('smoke: registry/planner/MCP wiring EN+AR; runtime solid->photo composite +
   const fix = await run('/craft vision.auto_fix maxIters=4');
   assert.notEqual(fix.status, 'HALTED', fix.summaryText);
   assert.match(fix.summaryText, /auto_fix: contrast/);
+});
+
+test('smoke: watershed splits touching arrows and touching crosses sharing an ink bridge', () => {
+  const template = blank(64, 40);
+  drawArrow(template, 32, 20, 1, 0);
+  const scan = blank(200, 130);
+  drawArrow(scan, 60, 60, 1, 0);
+  drawArrow(scan, 112, 60, 1, 0);
+  // Ink bridge joining tip of the first arrow to tail of the second:
+  // one merged connected component before the watershed split.
+  for (let y = 58; y <= 62; y++) for (let x = 82; x <= 91; x++) ink(scan, x, y);
+  const r = matchSymbol(scan, template, { threshold: 0.55 });
+  assert.equal(r.verified, false);
+  assert.ok((r.watershedCandidates ?? 0) >= 2,
+    `watershed sub-candidates generated: ${r.watershedCandidates}`);
+  assert.equal(r.count, 2, `both touching arrows found: ${JSON.stringify(r.detections)}`);
+  for (const tx of [60, 112]) {
+    const hit = r.detections.find((d) => Math.hypot(d.centroid[0] - tx, d.centroid[1] - 60) < 8);
+    assert.ok(hit, `touching arrow near x=${tx}: ${JSON.stringify(r.detections)}`);
+    assert.equal(hit.watershedSplit, true);
+    assert.ok(Math.abs(hit.angleDeg) < 10, `angle ${hit.angleDeg} near 0`);
+  }
+  // Determinism.
+  assert.deepEqual(matchSymbol(scan, template, { threshold: 0.55 }).detections, r.detections);
+
+  // Touching crosses (symmetric: angle stays ambiguous).
+  const crossTemplate = blank(56, 56);
+  drawCross(crossTemplate, 28, 28);
+  const crossScan = blank(200, 130);
+  drawCross(crossScan, 60, 60);
+  drawCross(crossScan, 112, 60);
+  for (let y = 58; y <= 62; y++) for (let x = 80; x <= 93; x++) ink(crossScan, x, y);
+  const rc = matchSymbol(crossScan, crossTemplate, { threshold: 0.55 });
+  assert.equal(rc.count, 2, `both touching crosses found: ${JSON.stringify(rc.detections)}`);
+  for (const tx of [60, 112]) {
+    const hit = rc.detections.find((d) => Math.hypot(d.centroid[0] - tx, d.centroid[1] - 60) < 8);
+    assert.ok(hit, `touching cross near x=${tx}`);
+    assert.equal(hit.angleAmbiguous, true, 'cross is axis-symmetric');
+  }
+});
+
+test('smoke: skewness resolves angle modulo 180 (arrow at 200deg -> -160, not 20)', () => {
+  const template = blank(64, 40);
+  drawArrow(template, 32, 20, 1, 0);
+  const scan = blank(220, 160);
+  drawArrow(scan, 60, 55, 1, 200);
+  drawArrow(scan, 155, 105, 1, 170);
+  const r = matchSymbol(scan, template, { threshold: 0.55 });
+  assert.equal(r.count, 2, JSON.stringify(r.detections));
+  const a200 = r.detections.find((d) => Math.hypot(d.centroid[0] - 60, d.centroid[1] - 55) < 8);
+  const a170 = r.detections.find((d) => Math.hypot(d.centroid[0] - 155, d.centroid[1] - 105) < 8);
+  assert.ok(a200 && a170, JSON.stringify(r.detections));
+  assert.equal(a200.angleAmbiguous, false);
+  assert.ok(Math.abs(a200.angleDeg - (-160)) < 8,
+    `200deg arrow reported ${a200.angleDeg}, expected near -160 (not 20)`);
+  assert.ok(Math.abs(a170.angleDeg - 170) < 8,
+    `170deg arrow reported ${a170.angleDeg}, expected near 170 (not -10)`);
+
+  // Axis-symmetric rectangle at 200deg: direction unknowable, flagged.
+  const rectTemplate = blank(64, 40);
+  drawRect(rectTemplate, 32, 20, 0);
+  const rectScan = blank(160, 130);
+  drawRect(rectScan, 80, 65, 200);
+  const rr = matchSymbol(rectScan, rectTemplate, { threshold: 0.55 });
+  assert.equal(rr.count, 1, JSON.stringify(rr.detections));
+  assert.equal(rr.detections[0].angleAmbiguous, true);
+  assert.ok(Math.abs(rr.detections[0].angleDeg - 20) < 8,
+    `symmetric rect angle modulo 180: ${rr.detections[0].angleDeg} near 20`);
+});
+
+test('smoke: two-light estimate from two shading gradient directions; local SSIM', () => {
+  // Continuous max of two planes: one region brightens toward the left
+  // (gradient dir [-1,0]), the other toward the bottom ([0,1]).
+  const bg = blank(200, 150, 0);
+  for (let y = 0; y < 150; y++) for (let x = 0; x < 200; x++) {
+    const v = Math.round(Math.max(200 - 0.8 * x, 40 + 0.8 * y));
+    bg.rgba.splice((y * 200 + x) * 4, 4, v, v, v, 255);
+  }
+  const light = estimateLight(bg);
+  assert.equal(light.lights.length, 2,
+    `two gradient directions -> 2 lights: ${JSON.stringify(light.lights)}`);
+  const near = (dir: [number, number]) =>
+    light.lights.find((l) => l.dir[0] * dir[0] + l.dir[1] * dir[1] > 0.9);
+  assert.ok(near([-1, 0]), `light toward left: ${JSON.stringify(light.lights)}`);
+  assert.ok(near([0, 1]), `light toward bottom: ${JSON.stringify(light.lights)}`);
+  const wSum = light.lights.reduce((s, l) => s + l.weight, 0);
+  assert.ok(Math.abs(wSum - 1) < 0.02, `weights normalized: ${wSum}`);
+  assert.ok(light.lights.every((l) => l.weight > 0.2),
+    `both lights carry real weight: ${JSON.stringify(light.lights)}`);
+
+  // Composite on the two-light photo: lights reported, silhouette
+  // shadow (summed over both lights) still darkens.
+  const r = composite3d(bg, { solidSpec: 'box(20,12,8)' },
+    { at: [100, 128], scale: 0.45, samples: 2 });
+  assert.equal(r.lights.length, 2, JSON.stringify(r.lights));
+  assert.ok(r.shadowDarkening > 0, `two-light shadow darkening ${r.shadowDarkening}`);
+
+  // Local Gaussian SSIM: identity = 1, a local patch change drops it
+  // below 1 but stays high (damage is local, not global).
+  const a = blank(80, 60, 200);
+  for (let y = 10; y < 50; y++) for (let x = 10; x < 70; x++) ink(a, x, y, 90);
+  assert.ok(Math.abs(localSsim(a, a) - 1) < 1e-6, `identity SSIM ${localSsim(a, a)}`);
+  const b: VisionImage = { width: a.width, height: a.height, rgba: [...a.rgba] };
+  for (let y = 25; y < 35; y++) for (let x = 35; x < 45; x++) ink(b, x, y, 240);
+  const s = localSsim(a, b);
+  assert.ok(s < 0.99 && s > 0.5, `local patch SSIM ${s}`);
+  assert.throws(() => localSsim(a, blank(10, 10)), /dimension mismatch/);
 });

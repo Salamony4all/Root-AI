@@ -2,11 +2,14 @@
  * Mīzān Projective Vision Foundation (`vision.rectify/measure/align/diff`).
  *
  * Pure deterministic CPU math: Hartley-normalized DLT homography (Gaussian
- * elimination with partial pivoting), bilinear inverse warping, convex-hull /
- * Sobel border-quad detection, single-view metrology with exact BigInt
- * rational scale conversion, Harris + FAST corners, rotation-oriented BRIEF
- * descriptors, seeded RANSAC homography, CIELAB ΔE (CIE76 + CIEDE2000),
- * SSIM/PSNR and connected-component change boxes.
+ * elimination with partial pivoting), bilinear inverse warping, multi-candidate
+ * border-quad detection (Sobel / Otsu / percentile / adaptive local-contrast
+ * mask hulls scored by perimeter edge support), single-view metrology with
+ * exact BigInt rational scale conversion, Harris + FAST corners,
+ * rotation-oriented BRIEF + M-LDB-style 4x4 cell descriptors (general idea
+ * only, no third-party code), seeded RANSAC homography, CIELAB ΔE
+ * (CIE76 + CIEDE2000), local Gaussian-window SSIM/PSNR and
+ * connected-component change boxes.
  *
  * No neural weights, no VLM/LLM, no GPU/WebGL, no Math.random (seeded
  * mulberry32 only). Heuristic vision is never formally proven: every report
@@ -232,8 +235,30 @@ function hullCorners(hull: Pt[]): Pt[] {
 }
 
 /**
- * Automatic border quad: Otsu minority-mask convex hull, falling back to
- * Sobel strong-edge hull when the mask fills the frame. Deterministic.
+ * Automatic border quad via multi-candidate scoring. A single Sobel/Otsu
+ * hull fails on low-contrast / dark-on-dark documents: strong internal
+ * text edges shrink the Sobel hull to the text block, and a global Otsu
+ * split can pick the wrong polarity. So generate candidate quads from
+ * several independent masks and score each by evidence along its own
+ * perimeter:
+ *   (a) Sobel strong-edge convex hull (original detector),
+ *   (b) Otsu mask hull, both polarities,
+ *   (c) percentile-threshold mask hulls (10/25/75/90th pct luminance,
+ *       both polarities),
+ *   (d) adaptive local-contrast mask hull (pixel vs box-blur background,
+ *       |diff| > max(3, local std)) — fires on a weak border even when
+ *       global contrast is tiny, as long as it differs from its surround.
+ * Score = perimeter edge support (normal-projected Sobel gradient sampled
+ * along the quad edges, max over a ±2px perpendicular band; mean blended
+ * with the 25th percentile for border continuity, normalized against the
+ * image's 90th-percentile gradient) blended with inside/outside luminance
+ * contrast consistency (a real border separates inside from outside with
+ * one sign all the way around; an inset text-block hull does not), times
+ * an area-plausibility factor (full credit 8%..88% of frame, tapering to
+ * zero at 2% and 98.5% — frame-filling hulls are penalized, not trusted)
+ * and a mild preference for the larger of two otherwise-equal quads.
+ * Candidates outside 2%..98.5% frame area are rejected outright; if no
+ * candidate clears the minimum score the detector HALTs as before.
  */
 export function detectBorderQuad(img: VisionImage): { quad: Pt[]; method: string; coverage: number } {
   const { width: w, height: h } = img; const n = w * h;
@@ -251,36 +276,196 @@ export function detectBorderQuad(img: VisionImage): { quad: Pt[]; method: string
   }
   let dark = 0;
   for (let i = 0; i < n; i++) if (lum[i] <= threshold) dark++;
-  const fgIsDark = dark <= n / 2;
-  const maskPts: Pt[] = [];
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = y * w + x;
-    if ((lum[i] <= threshold) === fgIsDark) maskPts.push([x, y]);
-  }
-  const coverage = maskPts.length / n;
-  // Sobel strong-edge hull first: a document border + internal structure
-  // edges hull to the true corners even when Otsu minority is only the
-  // light cells of a checkerboard. Otsu mask hull is the fallback.
-  const sobel = sobelBorderQuad(img, lum);
-  if (sobel) return { quad: sobel, method: 'sobel-edge convex hull', coverage: round(coverage) };
-  if (coverage > 0.02 && coverage < 0.95 && maskPts.length >= 16) {
-    const stride = Math.max(1, Math.floor(maskPts.length / 20000));
-    const sampled = maskPts.filter((_, i) => i % stride === 0);
-    return { quad: hullCorners(convexHull(sampled)), method: 'otsu-mask convex hull', coverage: round(coverage) };
-  }
-  return halt('auto quad detection: no border found (pass quad= explicitly)');
-}
-function sobelBorderQuad(img: VisionImage, lum: Float64Array): Pt[] | null {
-  const { width: w, height: h } = img; const n = w * h;
+  const coverage = Math.min(dark, n - dark) / n; // Otsu minority coverage, as before
+
+  // Sobel gradient magnitude once, shared by candidate (a) and scoring.
   const grad = new Float64Array(n);
+  const gradX = new Float64Array(n), gradY = new Float64Array(n);
   let gMax = 0;
   for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
     const i = y * w + x;
-    const gx = -lum[i - w - 1] - 2 * lum[i - 1] - lum[i + w - 1] + lum[i - w + 1] + 2 * lum[i + 1] + lum[i + w + 1];
-    const gy = -lum[i - w - 1] - 2 * lum[i - w] - lum[i - w + 1] + lum[i + w - 1] + 2 * lum[i + w] + lum[i + w + 1];
-    grad[i] = Math.hypot(gx, gy);
+    gradX[i] = -lum[i - w - 1] - 2 * lum[i - 1] - lum[i + w - 1] + lum[i - w + 1] + 2 * lum[i + 1] + lum[i + w + 1];
+    gradY[i] = -lum[i - w - 1] - 2 * lum[i - w] - lum[i - w + 1] + lum[i + w - 1] + 2 * lum[i + w] + lum[i + w + 1];
+    grad[i] = Math.hypot(gradX[i], gradY[i]);
     if (grad[i] > gMax) gMax = grad[i];
   }
+  const gradSorted = Float64Array.from(grad).sort();
+  const gradRef = Math.max(1e-9, gradSorted[Math.min(n - 1, Math.floor(0.9 * n))]);
+
+  interface Candidate { quad: Pt[]; method: string }
+  const candidates: Candidate[] = [];
+  const seenQuad = new Set<string>();
+  const addCandidate = (quad: Pt[] | null, method: string) => {
+    if (!quad) return;
+    const key = quad.map((p) => `${Math.round(p[0])},${Math.round(p[1])}`).join(';');
+    if (seenQuad.has(key)) return;
+    seenQuad.add(key);
+    candidates.push({ quad, method });
+  };
+
+  // (a) existing Sobel strong-edge hull.
+  addCandidate(sobelBorderQuad(img, grad, gMax), 'sobel-edge convex hull');
+
+  // Mask -> boundary-point convex hull -> extreme corners (null if degenerate).
+  const maskHullQuad = (mask: Uint8Array): Pt[] | null => {
+    let count = 0;
+    for (let i = 0; i < n; i++) count += mask[i];
+    if (count < 16 || count > 0.995 * n) return null;
+    const boundary: Pt[] = [];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (!mask[i]) continue;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1 ||
+          !mask[i - 1] || !mask[i + 1] || !mask[i - w] || !mask[i + w])
+        boundary.push([x, y]);
+    }
+    if (boundary.length < 4) return null;
+    const stride = Math.max(1, Math.floor(boundary.length / 40000));
+    try {
+      return hullCorners(convexHull(boundary.filter((_, i) => i % stride === 0)));
+    } catch { return null; }
+  };
+  const thresholdMask = (t: number, above: boolean): Uint8Array => {
+    const mask = new Uint8Array(n);
+    for (let i = 0; i < n; i++) mask[i] = (lum[i] > t) === above ? 1 : 0;
+    return mask;
+  };
+
+  // (b) Otsu mask hull, both polarities (scoring picks the document side).
+  addCandidate(maskHullQuad(thresholdMask(threshold, true)), 'otsu-mask convex hull');
+  addCandidate(maskHullQuad(thresholdMask(threshold, false)), 'otsu-mask convex hull');
+
+  // (c) Percentile thresholds, both polarities. Catches documents whose
+  // luminance sits in a tail Otsu merges with the background.
+  const lumSorted = Float64Array.from(lum).sort();
+  for (const pct of [10, 25, 75, 90]) {
+    const t = lumSorted[Math.min(n - 1, Math.floor(pct / 100 * n))];
+    addCandidate(maskHullQuad(thresholdMask(t, true)), `percentile-${pct} mask convex hull`);
+    addCandidate(maskHullQuad(thresholdMask(t, false)), `percentile-${pct} mask convex hull`);
+  }
+
+  // (d) Adaptive local-contrast mask: deviation from a box-blur background
+  // estimate, gated by local standard deviation so textured areas do not
+  // fire everywhere, with a small absolute floor for near-flat surrounds.
+  {
+    const radius = Math.max(4, Math.min(16, Math.round(Math.min(w, h) / 12)));
+    const bg = boxBlurF(lum, w, h, radius);
+    const bgSq = boxBlurF(lum.map((v) => v * v), w, h, radius);
+    const mask = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const localStd = Math.sqrt(Math.max(0, bgSq[i] - bg[i] * bg[i]));
+      if (Math.abs(lum[i] - bg[i]) > Math.max(3, localStd)) mask[i] = 1;
+    }
+    addCandidate(maskHullQuad(mask), 'adaptive local-contrast mask convex hull');
+  }
+
+  // Score every candidate on perimeter evidence; keep the best.
+  let winner: Candidate | null = null;
+  let winnerScore = 0;
+  for (const cand of candidates) {
+    const score = scoreQuadCandidate(cand.quad, lum, gradX, gradY, gradRef, w, h);
+    if (score !== null && score > winnerScore) { winner = cand; winnerScore = score; }
+  }
+  if (!winner || winnerScore < 0.08)
+    return halt('auto quad detection: no border found (pass quad= explicitly)');
+  return {
+    quad: winner.quad,
+    method: `${winner.method} (score ${round(winnerScore, 3)}, ${candidates.length} candidates)`,
+    coverage: round(coverage),
+  };
+}
+
+function quadAreaAbs(quad: Pt[]): number {
+  return Math.abs(quad.reduce((sum, p, i) => {
+    const q = quad[(i + 1) % 4];
+    return sum + p[0] * q[1] - q[0] * p[1];
+  }, 0)) / 2;
+}
+
+/** Perimeter-evidence score in ~[0,1]; null when area is implausible. */
+function scoreQuadCandidate(
+  quad: Pt[], lum: Float64Array, gradX: Float64Array, gradY: Float64Array,
+  gradRef: number, w: number, h: number,
+): number | null {
+  const areaFrac = quadAreaAbs(quad) / (w * h);
+  if (!(areaFrac > 0.02 && areaFrac < 0.985)) return null;
+  const centroid: Pt = [
+    quad.reduce((s, p) => s + p[0], 0) / 4,
+    quad.reduce((s, p) => s + p[1], 0) / 4,
+  ];
+  const at = (channel: Float64Array, x: number, y: number): number | null => {
+    const xi = Math.round(x), yi = Math.round(y);
+    return xi < 0 || yi < 0 || xi >= w || yi >= h ? null : channel[yi * w + xi];
+  };
+  const support: number[] = [];
+  let signedSum = 0, absSum = 0, contrastCount = 0;
+  for (let e = 0; e < 4; e++) {
+    const a = quad[e], b = quad[(e + 1) % 4];
+    const ex = b[0] - a[0], ey = b[1] - a[1];
+    const len = Math.hypot(ex, ey);
+    if (!(len > 0)) return null;
+    // Outward unit normal (away from centroid).
+    let nx = -ey / len, ny = ex / len;
+    const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+    if ((mx + nx - centroid[0]) ** 2 + (my + ny - centroid[1]) ** 2 <
+        (mx - centroid[0]) ** 2 + (my - centroid[1]) ** 2) { nx = -nx; ny = -ny; }
+    const steps = Math.max(2, Math.round(len));
+    for (let s = 0; s <= steps; s++) {
+      const px = a[0] + ex * s / steps, py = a[1] + ey * s / steps;
+      // Edge support: strongest normal-projected gradient |grad . n|
+      // within a ±2px perpendicular band (hull corners can sit 1-2px off
+      // the true border). Projection matters: a text-block hull's
+      // perimeter crosses strong internal edges at arbitrary angles.
+      let gBest: number | null = null;
+      for (let k = -2; k <= 2; k++) {
+        const gx = at(gradX, px + nx * k, py + ny * k);
+        const gy = at(gradY, px + nx * k, py + ny * k);
+        if (gx !== null && gy !== null) {
+          const g = Math.abs(gx * nx + gy * ny);
+          if (gBest === null || g > gBest) gBest = g;
+        }
+      }
+      if (gBest !== null) support.push(gBest);
+      // Inside/outside contrast 3px either side of the border line.
+      const inside = at(lum, px - nx * 3, py - ny * 3);
+      const outside = at(lum, px + nx * 3, py + ny * 3);
+      if (inside !== null && outside !== null) {
+        signedSum += inside - outside;
+        absSum += Math.abs(inside - outside);
+        contrastCount++;
+      }
+    }
+  }
+  if (!support.length) return null;
+  const meanGrad = support.reduce((s, v) => s + v, 0) / support.length;
+  // Border continuity: a real border supports its whole perimeter, while
+  // an inset hull over internal texture is strong only where it happens
+  // to cross an internal edge. The 25th percentile of perimeter support
+  // separates the two where the mean cannot (internal edges are stronger
+  // than a low-contrast border, but intermittent).
+  const sortedSupport = [...support].sort((a, b) => a - b);
+  const q25Grad = sortedSupport[Math.floor(0.25 * sortedSupport.length)];
+  const normGrad = (g: number) => g / (g + 0.25 * gradRef);
+  const edgeNorm = 0.25 * normGrad(meanGrad) + 0.75 * normGrad(q25Grad);
+  let contrastNorm = 0;
+  if (contrastCount) {
+    const meanSigned = signedSum / contrastCount;
+    const meanAbs = absSum / contrastCount;
+    const consistency = Math.abs(meanSigned) / (meanAbs + 1e-9);
+    contrastNorm = (Math.abs(meanSigned) / (Math.abs(meanSigned) + 6)) * consistency;
+  }
+  // Area plausibility: plateau 8%..88% of frame, tapering to 0 at the
+  // 2% / 98.5% rejection bounds (frame-filling hulls score ~0).
+  const areaScore = areaFrac < 0.08
+    ? (areaFrac - 0.02) / 0.06
+    : areaFrac > 0.88
+      ? Math.max(0, (0.985 - areaFrac) / 0.105)
+      : 1;
+  return (0.55 * edgeNorm + 0.45 * contrastNorm) * areaScore * (0.7 + 0.3 * Math.sqrt(areaFrac));
+}
+
+function sobelBorderQuad(img: VisionImage, grad: Float64Array, gMax: number): Pt[] | null {
+  const { width: w, height: h } = img; const n = w * h;
   if (!(gMax > 0)) return null;
   const edgePts: Pt[] = [];
   for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++)
@@ -290,10 +475,7 @@ function sobelBorderQuad(img: VisionImage, lum: Float64Array): Pt[] | null {
   try {
     const quad = hullCorners(convexHull(edgePts.filter((_, i) => i % stride === 0)));
     // Reject frame-filling hulls (textured full-frame image, no document border).
-    const area = Math.abs(quad.reduce((sum, p, i) => {
-      const q = quad[(i + 1) % 4];
-      return sum + p[0] * q[1] - q[0] * p[1];
-    }, 0)) / 2;
+    const area = quadAreaAbs(quad);
     return area < 0.985 * n && area > 0.02 * n ? quad : null;
   } catch { return null; }
 }
@@ -475,7 +657,18 @@ export function measureVision(
 }
 
 // ------------------------------------------------------- corners + descriptors
-export interface Corner { x: number; y: number; response: number; orientation: number; descriptor: Uint32Array }
+export interface Corner {
+  x: number; y: number; response: number; orientation: number; descriptor: Uint32Array;
+  /**
+   * M-LDB-style cell descriptor (general idea distilled from the AKAZE
+   * literature, no third-party code): oriented 4x4 grid over the 48x48
+   * patch, per cell [mean luminance (patch-centered, contrast-normalized),
+   * mean gx, mean gy in the rotated patch frame] — 48 floats. Optional so
+   * hand-built Corner objects stay valid; matchCorners falls back to
+   * BRIEF Hamming alone when either side lacks it.
+   */
+  cellDescriptor?: Float32Array;
+}
 
 function grayscale(img: VisionImage): Float64Array {
   const g = new Float64Array(img.width * img.height);
@@ -567,10 +760,27 @@ export function detectCorners(img: VisionImage, maxCorners = 400): Array<{ x: nu
   return kept;
 }
 
-/** Orientation (intensity centroid) + steered BRIEF-256, seeded pair table. */
+/**
+ * Orientation (intensity centroid) + steered BRIEF-256 (seeded pair table)
+ * + M-LDB-style 4x4 cell descriptor. BRIEF point comparisons are brittle
+ * on repetitive L-junctions (every identical corner ties); cell means of
+ * luminance and of the gradient field average over 12x12 blocks, so the true
+ * correspondence — same cell layout up to resampling — separates from
+ * same-shape corners whose surrounding cell layout differs.
+ */
 export function describeCorners(img: VisionImage, corners: Array<{ x: number; y: number; response: number }>): Corner[] {
   const g = grayscale(img);
   const smooth = boxBlurF(g, img.width, img.height, 1);
+  // Gradient field of the smoothed image, for cell mean gx/gy.
+  const gradX = new Float64Array(img.width * img.height);
+  const gradY = new Float64Array(img.width * img.height);
+  for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
+    const i = y * img.width + x;
+    const xl = Math.max(0, x - 1), xr = Math.min(img.width - 1, x + 1);
+    const yu = Math.max(0, y - 1), yd = Math.min(img.height - 1, y + 1);
+    gradX[i] = (smooth[y * img.width + xr] - smooth[y * img.width + xl]) / (xr - xl || 1);
+    gradY[i] = (smooth[yd * img.width + x] - smooth[yu * img.width + x]) / (yd - yu || 1);
+  }
   // Opponent-color channels: same-shape corners of different colors must
   // not share a descriptor (luminance BRIEF alone cannot tell them apart).
   const rgRaw = new Float64Array(img.width * img.height);
@@ -606,8 +816,53 @@ export function describeCorners(img: VisionImage, corners: Array<{ x: number; y:
       const channel = bit < 128 ? smooth : bit < 192 ? rgChan : byChan;
       if (sample(channel, ax, ay) < sample(channel, bx, by)) descriptor[bit >> 5] |= 1 << (bit & 31);
     });
-    return { ...c, orientation, descriptor };
+    // M-LDB-style cells: 4x4 grid over the oriented 48x48 patch (12px cells;
+    // wider than the BRIEF patch so surrounding layout disambiguates
+    // repetitive corners — samples clamp at the frame border).
+    // Patch axes u=(cos,sin), v=(-sin,cos); gradient rotated into that frame
+    // so the descriptor is orientation-normalized like the steered BRIEF.
+    const cellLum = new Float64Array(16), cellGx = new Float64Array(16), cellGy = new Float64Array(16);
+    const cellCount = new Float64Array(16);
+    for (let dy = -24; dy < 24; dy++) for (let dx = -24; dx < 24; dx++) {
+      const px = c.x + dx * cos - dy * sin, py = c.y + dx * sin + dy * cos;
+      const cell = Math.min(3, Math.floor((dy + 24) / 12)) * 4 + Math.min(3, Math.floor((dx + 24) / 12));
+      const gx = sample(gradX, px, py), gy = sample(gradY, px, py);
+      cellLum[cell] += sample(smooth, px, py);
+      cellGx[cell] += gx * cos + gy * sin;   // gradient along u
+      cellGy[cell] += -gx * sin + gy * cos;  // gradient along v
+      cellCount[cell]++;
+    }
+    for (let cell = 0; cell < 16; cell++) {
+      cellLum[cell] /= cellCount[cell];
+      cellGx[cell] /= cellCount[cell];
+      cellGy[cell] /= cellCount[cell];
+    }
+    const lumMean = cellLum.reduce((s, v) => s + v, 0) / 16;
+    const lumStd = Math.sqrt(cellLum.reduce((s, v) => s + (v - lumMean) ** 2, 0) / 16);
+    // Contrast normalization: same layout at different contrast should match;
+    // the +8 floor stops near-flat patches amplifying noise to full scale.
+    const norm = lumStd + 8;
+    const cellDescriptor = new Float32Array(48);
+    for (let cell = 0; cell < 16; cell++) {
+      cellDescriptor[cell * 3] = (cellLum[cell] - lumMean) / norm;
+      cellDescriptor[cell * 3 + 1] = cellGx[cell] / norm * 2;
+      cellDescriptor[cell * 3 + 2] = cellGy[cell] / norm * 2;
+    }
+    return { ...c, orientation, descriptor, cellDescriptor };
   });
+}
+
+/**
+ * RMS distance between two cell descriptors (~0.1-0.2 for a true
+ * correspondence up to resampling, ~1+ for a different cell layout).
+ * Returns 0 when either side has no cell descriptor (legacy Corners).
+ */
+export function cellDescriptorDistance(a: Corner, b: Corner): number {
+  const ca = a.cellDescriptor, cb = b.cellDescriptor;
+  if (!ca || !cb || ca.length !== cb.length) return 0;
+  let se = 0;
+  for (let i = 0; i < ca.length; i++) se += (ca[i] - cb[i]) ** 2;
+  return Math.sqrt(se / ca.length);
 }
 
 const hamming = (a: Uint32Array, b: Uint32Array): number => {
@@ -624,17 +879,22 @@ export function matchCorners(ref: Corner[], tgt: Corner[]): CornerMatch[] {
   // Top-3 candidate hypotheses per reference corner. Repetitive corners
   // (identical L-junctions) are descriptor-ambiguous; seeded RANSAC
   // homography is the geometric verifier that selects the consensus set.
+  // Distance = BRIEF Hamming + 64 * cell-descriptor RMS distance: the cell
+  // term adds ~5-10 for a true correspondence and ~50+ for a same-shape
+  // corner with a different surrounding layout, breaking BRIEF ties in
+  // favour of the geometrically consistent candidate before RANSAC.
+  // Gates are scaled up from the Hamming-only values accordingly.
   const matches: CornerMatch[] = [];
   for (const r of ref) {
     const scored = tgt
-      .map((t) => ({ t, d: hamming(r.descriptor, t.descriptor) }))
+      .map((t) => ({ t, d: hamming(r.descriptor, t.descriptor) + 64 * cellDescriptorDistance(r, t) }))
       .sort((a, b) => a.d - b.d);
     const best = scored[0]?.d ?? Infinity;
     const second = scored[1]?.d ?? Infinity;
-    if (best > 72 || (best > 24 && best > 0.85 * second && scored.length > 1 && second - best > 12)) continue;
+    if (best > 96 || (best > 32 && best > 0.85 * second && scored.length > 1 && second - best > 16)) continue;
     for (const { t, d } of scored.slice(0, 3)) {
-      if (d > 48) break;
-      matches.push({ reference: [r.x, r.y], target: [t.x, t.y], distance: d });
+      if (d > 72) break;
+      matches.push({ reference: [r.x, r.y], target: [t.x, t.y], distance: round(d, 3) });
     }
   }
   return matches.sort((a, b) => a.distance - b.distance);
@@ -804,23 +1064,86 @@ function psnrLocal(a: VisionImage, b: VisionImage): number {
   mse /= Math.max(1, count * 4);
   return mse === 0 ? Infinity : 10 * Math.log10((255 * 255) / mse);
 }
+/**
+ * Local SSIM: mean of the per-pixel SSIM map under an 11x11 Gaussian
+ * window (sigma 1.5, separable convolution), the standard formulation —
+ * a small local defect drops only its neighbourhood's windows instead of
+ * being averaged away (or, conversely, one global mean/variance shift
+ * dominating the whole score). Valid mask alpha>=128 (warp no-data is
+ * excluded via weight-renormalized convolutions, so windows overlapping
+ * the no-data border use their valid part only). Images whose smaller
+ * side exceeds 256px are box-downsampled first by
+ * round(min(w,h)/256), keeping the window scale roughly constant.
+ * Identity is exactly 1.
+ */
 function ssimLocal(a: VisionImage, b: VisionImage): number {
-  const n = a.width * a.height;
-  const la = new Float64Array(n), lb = new Float64Array(n);
-  let ma = 0, mb = 0, count = 0;
-  for (let i = 0; i < n; i++) {
-    if (b.rgba[i * 4 + 3] < 128) continue;
-    la[i] = luminanceAt(a, i); lb[i] = luminanceAt(b, i); ma += la[i]; mb += lb[i]; count++;
+  const { width: w0, height: h0 } = a;
+  const factor = Math.min(w0, h0) > 256 ? Math.max(1, Math.round(Math.min(w0, h0) / 256)) : 1;
+  const w = Math.floor(w0 / factor), h = Math.floor(h0 / factor);
+  if (w < 1 || h < 1) return 1;
+  const n = w * h;
+  const la = new Float64Array(n), lb = new Float64Array(n), valid = new Float64Array(n);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let sa = 0, sb = 0, sv = 0, count = 0;
+    for (let dy = 0; dy < factor; dy++) for (let dx = 0; dx < factor; dx++) {
+      const i = (y * factor + dy) * w0 + x * factor + dx;
+      count++;
+      if (b.rgba[i * 4 + 3] < 128) continue;
+      sa += luminanceAt(a, i); sb += luminanceAt(b, i); sv++;
+    }
+    const o = y * w + x;
+    // Valid when at least half the source block has data.
+    valid[o] = sv * 2 >= count && sv > 0 ? 1 : 0;
+    la[o] = sv ? sa / sv : 0;
+    lb[o] = sv ? sb / sv : 0;
   }
-  ma /= Math.max(1, count); mb /= Math.max(1, count);
-  let va = 0, vb = 0, cov = 0;
-  for (let i = 0; i < n; i++) {
-    if (b.rgba[i * 4 + 3] < 128) continue;
-    va += (la[i] - ma) ** 2; vb += (lb[i] - mb) ** 2; cov += (la[i] - ma) * (lb[i] - mb);
-  }
-  va /= Math.max(1, count); vb /= Math.max(1, count); cov /= Math.max(1, count);
+  if (!valid.some((v) => v > 0)) return 1; // no overlapping data; as before
+  // 11-tap Gaussian kernel, sigma 1.5.
+  const kernel = new Float64Array(11);
+  let kSum = 0;
+  for (let i = 0; i < 11; i++) { kernel[i] = Math.exp(-((i - 5) ** 2) / (2 * 1.5 ** 2)); kSum += kernel[i]; }
+  for (let i = 0; i < 11; i++) kernel[i] /= kSum;
+  const convolve = (src: Float64Array): Float64Array => {
+    const tmp = new Float64Array(n), out = new Float64Array(n);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let s = 0;
+      for (let k = -5; k <= 5; k++) {
+        const xx = Math.max(0, Math.min(w - 1, x + k)); // replicate border
+        s += kernel[k + 5] * src[y * w + xx];
+      }
+      tmp[y * w + x] = s;
+    }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let s = 0;
+      for (let k = -5; k <= 5; k++) {
+        const yy = Math.max(0, Math.min(h - 1, y + k));
+        s += kernel[k + 5] * tmp[yy * w + x];
+      }
+      out[y * w + x] = s;
+    }
+    return out;
+  };
+  const masked = (f: (i: number) => number): Float64Array => {
+    const src = new Float64Array(n);
+    for (let i = 0; i < n; i++) src[i] = valid[i] ? f(i) : 0;
+    return convolve(src);
+  };
+  const weight = convolve(valid);
+  const muA = masked((i) => la[i]), muB = masked((i) => lb[i]);
+  const muA2 = masked((i) => la[i] * la[i]), muB2 = masked((i) => lb[i] * lb[i]);
+  const muAB = masked((i) => la[i] * lb[i]);
   const c1 = (0.01 * 255) ** 2, c2 = (0.03 * 255) ** 2;
-  return ((2 * ma * mb + c1) * (2 * cov + c2)) / ((ma * ma + mb * mb + c1) * (va + vb + c2));
+  let total = 0, count = 0;
+  for (let i = 0; i < n; i++) {
+    if (!valid[i] || weight[i] < 1e-9) continue;
+    const ma = muA[i] / weight[i], mb = muB[i] / weight[i];
+    const va = Math.max(0, muA2[i] / weight[i] - ma * ma);
+    const vb = Math.max(0, muB2[i] / weight[i] - mb * mb);
+    const cov = muAB[i] / weight[i] - ma * mb;
+    total += ((2 * ma * mb + c1) * (2 * cov + c2)) / ((ma * ma + mb * mb + c1) * (va + vb + c2));
+    count++;
+  }
+  return count ? total / count : 1;
 }
 
 export interface ChangedRegion {
