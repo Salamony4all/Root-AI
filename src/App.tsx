@@ -10,15 +10,10 @@ import { validateAndImportBulkRootPack } from './engine/lexiconIndex';
 import { BULK_ROM_MIN_ROOTS, loadFullSoilCorpus, loadV6RomCorpus, selectTurnCorpus } from './engine/rollout';
 import { openWebSoilFetcher } from './engine/groundedGrowth';
 import { parseAlgebraicTextRequest } from './engine/algebraicTextGenerator';
-import { PipelineRunResult, ProofCache, runVerificationPipeline } from './engine/proof';
+import { PipelineRunResult, ProofCache } from './engine/proof';
 import { VerifiedFact, VerifiedFactStore, WebSotProvenance } from './engine/factStore';
-import {
-  computeInferenceClosure,
-  DEFAULT_HORN_RULES,
-  HornRule,
-  InferenceClosureResult,
-} from './engine/generalReasoner';
-import { checkRuleActivation, sealRuleList } from './engine/ruleCompiler';
+import { DEFAULT_HORN_RULES, HornRule } from './engine/generalReasoner';
+import { sealRuleList } from './engine/ruleCompiler';
 import {
   SynthesizedCodeArtifact,
   toAuditableArtifact,
@@ -27,12 +22,11 @@ import {
   createInitialDiscourseState,
   DialogueMessage,
   DiscourseState,
-  getActiveUnifiedLaws,
   InstalledMarkdownSkill,
-  ParagraphSentenceSummary,
   processDialogueTurn,
 } from './engine/dialogue';
-import { applyDomainPacks, DomainPackId } from './engine/domainPacks';
+import { DomainPackId } from './engine/domainPacks';
+import { exportMizanStateBundle } from './engine/mizanCore';
 import { createEmptyMultiClauseMemory, MultiClauseMemory } from './engine/multiClause';
 import { createEmptyQuantTemporalStore, QuantTemporalStore } from './engine/quantTemporal';
 import { RootGraphNeuralTransformer } from './engine/rootGraphTransformer';
@@ -44,9 +38,9 @@ import {
   MizanDurableSnapshot,
   persistDurableSnapshotAll,
 } from './engine/memoryPersistence';
-import { DrawerSection, MinimalHeader } from './components/MinimalHeader';
+import { MinimalHeader } from './components/MinimalHeader';
 import { MinimalChatView } from './components/MinimalChatView';
-import type { LivePendingTurnState } from './components/ProgressiveThinkingThrobber';
+import type { LivePendingTurnState } from './components/ThinkingThrobber';
 import { bytesToBase64 } from './engine/craftInspector';
 import { fetchCraftPdfInflate } from './engine/craftRuntime';
 import { createEmptySituationState } from './engine/situationEngine';
@@ -57,27 +51,23 @@ import {
   saveAutoResearchPreference,
   savePersistedSkillMemory,
 } from './engine/skillPersistence';
-import { buildAdaptedRepoPacket } from './engine/verifierLoop';
-import type { EmittedFile } from './engine/systemCompiler';
 
-const LazyTestsKbDrawer = lazy(() =>
-  import('./components/TestsKbDrawer').then((mod) => ({ default: mod.TestsKbDrawer }))
+const LazyWorkspaceDrawer = lazy(() =>
+  import('./components/WorkspaceDrawer').then((mod) => ({ default: mod.WorkspaceDrawer }))
 );
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerSection, setDrawerSection] = useState<DrawerSection>('tests');
   const [pendingTurn, setPendingTurn] = useState<LivePendingTurnState | null>(null);
 
-  const [activePacks, setActivePacks] = useState<DomainPackId[]>(['general']);
+  const [activePacks] = useState<DomainPackId[]>(['general']);
   const [corpus, setCorpus] = useState<LexiconCorpus>(() =>
     buildDictionaryEnrichedCorpus(DEFAULT_LEXICON),
   );
   const [ontology, setOntology] = useState<ArabicOntologyPack>(DEFAULT_ARABIC_ONTOLOGY);
   const [facts, setFacts] = useState<VerifiedFact[]>([]);
   const [rules, setRules] = useState<HornRule[]>(DEFAULT_HORN_RULES);
-  const [closure, setClosure] = useState<InferenceClosureResult | null>(null);
   const [quantStore, setQuantStore] = useState<QuantTemporalStore>(createEmptyQuantTemporalStore);
   const [multiClauseMemory, setMultiClauseMemory] = useState<MultiClauseMemory>(
     createEmptyMultiClauseMemory
@@ -173,7 +163,6 @@ export default function App() {
   const autoResearchEnabledRef = useRef<boolean>(autoResearchEnabled);
   const codeArtifactsRef = useRef<SynthesizedCodeArtifact[]>([]);
   const neuralModelRef = useRef<RootGraphNeuralTransformer>(new RootGraphNeuralTransformer());
-  const closureCounterRef = useRef<number>(0);
   const hydratedRef = useRef<boolean>(false);
   const dirtyForPersistRef = useRef<boolean>(false);
   const lastSavedDigestRef = useRef<string>('');
@@ -515,16 +504,6 @@ export default function App() {
     };
   }, [ontology]);
 
-  // Recompute Horn-clause fixed-point closure deterministically whenever facts, rules, or corpus change
-  useEffect(() => {
-    const reqId = ++closureCounterRef.current;
-    void computeInferenceClosure(facts, rules, corpus).then((nextClosure) => {
-      if (reqId === closureCounterRef.current) {
-        setClosure(nextClosure);
-      }
-    });
-  }, [facts, rules, corpus]);
-
   const commitRunToFactStore = useCallback(
     (result: PipelineRunResult, webSotSource?: WebSotProvenance) => {
       const outcome = factStoreRef.current.commit(result, webSotSource);
@@ -539,34 +518,6 @@ export default function App() {
   const registerCodeArtifact = useCallback((artifact: SynthesizedCodeArtifact) => {
     const filtered = codeArtifactsRef.current.filter((a) => a.target !== artifact.target);
     codeArtifactsRef.current = [...filtered, artifact];
-  }, []);
-
-  const handleApplyDomainPacks = useCallback(async (packIds: DomainPackId[]) => {
-    const res = await applyDomainPacks(
-      packIds,
-      DEFAULT_LEXICON,
-      DEFAULT_ARABIC_ONTOLOGY,
-      rulesRef.current
-    );
-    if (!res.valid) {
-      return { valid: false, errors: res.errors };
-    }
-    const compiledRules = await compileOntologyToHornRules(res.ontology, res.rules);
-    setActivePacks(res.activePacks);
-    corpusRef.current = res.corpus;
-    setCorpus(res.corpus);
-    rulesRef.current = compiledRules;
-    setRules(compiledRules);
-    ontologyRef.current = res.ontology;
-    setOntology(res.ontology);
-
-    const nextQuant: QuantTemporalStore = {
-      ...quantStoreRef.current,
-      quantRules: [...res.quantRules],
-    };
-    quantStoreRef.current = nextQuant;
-    setQuantStore(nextQuant);
-    return { valid: true, errors: [] };
   }, []);
 
   const loadRom = useCallback((base: LexiconCorpus) => {
@@ -733,65 +684,6 @@ export default function App() {
     [commitRunToFactStore, registerCodeArtifact]
   );
 
-  const handleRunParagraphInDrawer = useCallback(
-    async (
-      paragraph: string
-    ): Promise<{
-      merkleRoot: string;
-      sentences: ParagraphSentenceSummary[];
-      status: DialogueMessage['status'];
-    }> => {
-      const outcome = await handleSendChatTurn(paragraph);
-      const sentences: ParagraphSentenceSummary[] = outcome.paragraphResults ?? [
-        {
-          index: 1,
-          input: paragraph.trim(),
-          status: outcome.assistantMessage.status,
-          restoredArabic:
-            outcome.assistantMessage.arabicText ?? outcome.assistantMessage.arabicIR,
-          answer: outcome.assistantMessage.text,
-          proofHash: outcome.assistantMessage.proofHash ?? '',
-        },
-      ];
-      return {
-        merkleRoot: outcome.assistantMessage.proofHash ?? '',
-        sentences,
-        status: outcome.assistantMessage.status,
-      };
-    },
-    [handleSendChatTurn]
-  );
-
-  const handleToggleRule = useCallback((ruleId: string) => {
-    const target = rulesRef.current.find((r) => r.id === ruleId);
-    if (!target) return;
-    void checkRuleActivation(target, rulesRef.current, corpusRef.current).then((res) => {
-      if (res.status === 'ACCEPTED' && res.rule) {
-        setRules((prev) =>
-          prev.map((r) => (r.id === ruleId ? { ...r, enabled: res.rule!.enabled } : r))
-        );
-      }
-    });
-  }, []);
-
-  const handleSeedVerifiedFacts = useCallback(async () => {
-    const sampleClauses = [
-      'ضَرَبَتْ مُوسَى سَلْمَى',
-      'ضَرَبَ الطَّالِبُ عِيسَى',
-      'كَتَبَ الطَّالِبُ الدَّرْسَ',
-      'مُوسَى طَالِبٌ',
-      'الطَّالِبُ إِنْسَانٌ',
-      'مُوسَى فِي مَسْقَطَ',
-      'مَسْقَطُ فِي عُمَانَ',
-    ];
-    for (const clause of sampleClauses) {
-      const verifiedRun = await runVerificationPipeline(clause, corpusRef.current, cacheRef.current);
-      factStoreRef.current.commit(verifiedRun);
-    }
-    dirtyForPersistRef.current = true;
-    setFacts(factStoreRef.current.getAll());
-  }, []);
-
   const handleClearMemory = useCallback(() => {
     dirtyForPersistRef.current = false;
     lastSavedDigestRef.current = '';
@@ -830,30 +722,6 @@ export default function App() {
       return updated;
     });
     void clearDurableSnapshotAll();
-  }, []);
-
-  const handleClearLearnedSkills = useCallback(() => {
-    dirtyForPersistRef.current = true;
-    clearPersistedSkillMemory();
-    setDiscourseState((prev) => {
-      const baseSit = prev.situationState ?? createEmptySituationState();
-      const updated: DiscourseState = {
-        ...prev,
-        failedResearchGapKeys: [],
-        situationState: {
-          ...baseSit,
-          learnedSkills: [],
-          verifiedLambdaHistory: [],
-          irRules: [],
-          irFormulaLaws: [],
-          irAttrFacts: [],
-          learnedEquivalences: [],
-          learnedLexicon: [],
-        },
-      };
-      discourseStateRef.current = updated;
-      return updated;
-    });
   }, []);
 
   const handleResetDialogue = useCallback(() => {
@@ -902,42 +770,6 @@ export default function App() {
       return updated;
     });
   }, []);
-
-  const handleOpenDrawer = useCallback((section: DrawerSection = 'tests') => {
-    setDrawerSection(section);
-    setDrawerOpen(true);
-  }, []);
-
-  const handleAdaptExistingRepo = useCallback(
-    async (existingFiles: EmittedFile[], rulesSpec: string, label: string) => {
-      const now = Date.now();
-      const started = performance.now();
-      const packet = buildAdaptedRepoPacket(existingFiles, rulesSpec, label);
-      const turnNum = chatMessagesRef.current.length + 1;
-      const userMsg: DialogueMessage = {
-        id: `U-${turnNum}-${now}`,
-        role: 'user',
-        text: `${label}\n${rulesSpec}`,
-        speechAct: 'QUERY',
-        status: 'OK',
-        timestamp: now,
-      };
-      const assistantMsg: DialogueMessage = {
-        id: `A-${turnNum}-${now}`,
-        role: 'assistant',
-        text: packet.prose,
-        speechAct: 'QUERY',
-        status: 'OK',
-        verifierPacket: packet,
-        durationMs: Math.max(1, Math.round(performance.now() - started)),
-        timestamp: Date.now(),
-      };
-      dirtyForPersistRef.current = true;
-      chatMessagesRef.current = [...chatMessagesRef.current, userMsg, assistantMsg];
-      setChatMessages((prev) => [...prev, userMsg, assistantMsg]);
-    },
-    []
-  );
 
   const handleUploadSkillFilesInChat = useCallback(
     async (files: FileList | null) => {
@@ -1000,18 +832,45 @@ export default function App() {
   );
 
   const learnedSkills = discourseState.situationState?.learnedSkills ?? [];
-  const synthesizedIRRules = discourseState.situationState?.irRules ?? [];
-  const synthesizedFormulaLaws = discourseState.situationState?.irFormulaLaws ?? [];
-  const verifiedProgramCount =
-    discourseState.situationState?.verifiedLambdaHistory?.length ?? 0;
-  const activeSkillCount =
-    (discourseState.installedSkills ?? []).filter((s) => s.enabled).length +
-    learnedSkills.length +
-    synthesizedIRRules.filter((r) => (r.id ?? '').startsWith('IRR-IND-')).length +
-    synthesizedFormulaLaws.length;
 
-  const unifiedLaws = getActiveUnifiedLaws(discourseState.situationState, rules);
-  const ruleDependencyGraph = discourseState.situationState?.ruleDependencyGraph ?? {};
+  const handleExportState = useCallback(async () => {
+    const bundle = await exportMizanStateBundle({
+      activePacks,
+      corpus: corpusRef.current,
+      ontology: ontologyRef.current,
+      facts: factStoreRef.current.getAll(),
+      rules: rulesRef.current,
+      quantStore: quantStoreRef.current,
+      multiClauseMemory: multiClauseMemoryRef.current,
+      proofChain,
+    });
+    const json = JSON.stringify(bundle, null, 2);
+    void navigator.clipboard?.writeText(json).catch(() => {});
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `mizan-state-${bundle.bundleSha256.slice(0, 8)}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, [activePacks, proofChain]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      if (e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        handleResetDialogue();
+      } else if (e.key === '.') {
+        e.preventDefault();
+        setDrawerOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleResetDialogue]);
 
   return (
     <div
@@ -1021,9 +880,10 @@ export default function App() {
       <MinimalHeader
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
-        onOpenDrawer={handleOpenDrawer}
-        onResetChat={handleResetDialogue}
-        messageCount={chatMessages.length}
+        workspaceOpen={drawerOpen}
+        onToggleWorkspace={() => setDrawerOpen((prev) => !prev)}
+        onNewChat={handleResetDialogue}
+        hasMessages={chatMessages.length > 0}
       />
 
       <main>
@@ -1031,60 +891,31 @@ export default function App() {
           messages={chatMessages}
           discourseState={discourseState}
           pendingTurn={pendingTurn}
-          autoResearchEnabled={autoResearchEnabled}
-          onToggleAutoResearch={() => setAutoResearchEnabled((prev) => !prev)}
           onSendTurn={async (t) => {
             await handleSendChatTurn(t);
           }}
-          onUploadSkillFiles={handleUploadSkillFilesInChat}
-          onAdaptExistingRepo={handleAdaptExistingRepo}
+          onUploadFiles={handleUploadSkillFilesInChat}
         />
       </main>
 
       {drawerOpen && (
         <Suspense fallback={null}>
-          <LazyTestsKbDrawer
+          <LazyWorkspaceDrawer
             open={drawerOpen}
-            initialSection={drawerSection}
             onClose={() => setDrawerOpen(false)}
-            activePacks={activePacks}
-            onApplyDomainPacks={handleApplyDomainPacks}
+            messageCount={chatMessages.length}
             corpus={corpus}
-            onUpdateCorpus={setCorpus}
             ontology={ontology}
-            onUpdateOntology={setOntology}
-            installedSkills={discourseState.installedSkills ?? []}
-            learnedSkills={learnedSkills}
-            synthesizedIRRules={synthesizedIRRules}
-            synthesizedFormulaLaws={synthesizedFormulaLaws}
-            verifiedProgramCount={verifiedProgramCount}
-            onRunSleepCompression={async () => {
-              await handleSendChatTurn('/sleep');
-            }}
-            onClearLearnedSkills={handleClearLearnedSkills}
-            onUpdateInstalledSkills={handleUpdateInstalledSkills}
             facts={facts}
             rules={rules}
-            unifiedLaws={unifiedLaws}
-            ruleDependencyGraph={ruleDependencyGraph}
-            onReviseRule={(ruleId, action) =>
-              void handleSendChatTurn(`/rule ${action.toLowerCase()} ${ruleId}`)
-            }
-            closure={closure}
-            quantStore={quantStore}
-            multiClauseMemory={multiClauseMemory}
-            proofChain={proofChain}
-            onToggleRule={handleToggleRule}
-            onSeedFacts={handleSeedVerifiedFacts}
+            installedSkills={discourseState.installedSkills ?? []}
+            learnedSkills={learnedSkills}
+            webSearchEnabled={autoResearchEnabled}
+            onToggleWebSearch={() => setAutoResearchEnabled((prev) => !prev)}
+            onClearChat={handleResetDialogue}
             onClearMemory={handleClearMemory}
-            onResetChat={handleResetDialogue}
-            onRunParagraph={handleRunParagraphInDrawer}
-            situationState={discourseState.situationState}
-            openGapCount={discourseState.pendingResearchGap?.gaps.length ?? 0}
-            failedGapCount={discourseState.failedResearchGapKeys?.length ?? 0}
-            onRunBalanceCommand={async (cmd) => {
-              await handleSendChatTurn(cmd);
-            }}
+            onUpdateInstalledSkills={handleUpdateInstalledSkills}
+            onExportState={handleExportState}
           />
         </Suspense>
       )}

@@ -41,7 +41,8 @@ export type PerceptionTool =
   | 'vision.diff' | 'vision.audit'
   | 'pdf.extract_tables' | 'pdf.extract_vectors' | 'solid3d.inspect'
   | 'solve.lp' | 'solve.cpm' | 'solve.nest2d'
-  | 'sim.stability' | 'sim.truss2d';
+  | 'sim.stability' | 'sim.truss2d'
+  | 'solve.finance' | 'sim.beam' | 'solve.assign';
 
 export interface PerceptionRecord {
   tool: PerceptionTool | string;
@@ -144,7 +145,11 @@ const ROOT_OF: Record<string, string> = {
   waste_area: 'م-س-ح', tipping_margin: 'ث-ب-ت', critical_tilt: 'م-ي-ل',
   safety_factor: 'ح-ك-م', stable: 'ث-ب-ت', max_stress: 'ج-ه-د',
   max_deflection: 'ح-ن-ي', structural_safe: 'ح-ك-م', on_time: 'ز-م-ن',
-  mass: 'ك-ت-ل',
+  mass: 'ك-ت-ل', tax: 'ض-ر-ب', discount: 'خ-ص-م', npv: 'ق-ي-م',
+  subtotal: 'ج-م-ع', discrepancy_count: 'ع-د-د', ledger_consistent: 'ح-ك-م',
+  max_moment: 'ع-ز-م', reaction: 'ر-د-د', equilibrium_residual: 'ت-و-ز',
+  equilibrium_ok: 'ح-ك-م', assignment_count: 'ع-د-د', satisfiable: 'ح-ك-م',
+  witness_constraint_count: 'ع-د-د',
 };
 const rootOf = (attr: string): string => ROOT_OF[attr] ?? soilRootOf(attr);
 
@@ -711,6 +716,130 @@ function compileRecord(sink: AtomSink, rec: PerceptionRecord): BoqRow[] {
           `${tool}: structural_safe=${r.structuralSafe} (yieldChecked=${r.yieldChecked}, equilibrium ok=${isRec(r.equilibrium) ? r.equilibrium.ok : '?'})`,
           'sim_physics');
       }
+    }
+  } else if (tool === 'solve.finance') {
+    const ent = rec.entity ?? 'invoice';
+    const unit = typeof r.currency === 'string' && r.currency !== 'UNSPECIFIED'
+      ? r.currency.toLowerCase() : '';
+    if (r.status === 'OK' || r.status === 'TAARUD') {
+      const total = ratNum(r.totalRounded);
+      if (total !== null) {
+        sink.add({
+          entity: ent, attr: 'total', value: total, unit,
+          source, layer: 'solver_exact',
+          claim: `${tool}: exact ledger total = ${r.totalRounded} ${r.currency} (totalCents=${r.totalCents}, exact unrounded ${r.totalExact}), exactMathVerified=${r.exactMathVerified}`,
+        });
+      }
+      const taxCents = num(r.taxCents);
+      if (taxCents !== null) {
+        sink.add({
+          entity: ent, attr: 'tax', value: taxCents / 100, unit,
+          source, layer: 'solver_exact',
+          claim: `${tool}: exact tax = ${r.taxCents} cents (exact ${r.taxExact})`,
+        });
+      }
+      const discCents = num(r.totalDiscountCents);
+      if (discCents !== null && discCents !== 0) {
+        sink.add({
+          entity: ent, attr: 'discount', value: discCents / 100, unit,
+          source, layer: 'solver_exact',
+          claim: `${tool}: exact total discount = ${r.totalDiscountCents} cents`,
+        });
+      }
+      const npvRec = isRec(r.npv) ? r.npv : null;
+      const npvVal = npvRec ? ratNum(npvRec.npvRounded) : null;
+      if (npvRec && npvVal !== null) {
+        sink.add({
+          entity: ent, attr: 'npv', value: npvVal, unit,
+          source, layer: 'solver_exact',
+          claim: `${tool}: exact NPV = ${npvRec.npvExact} (rounded ${npvRec.npvRounded}) at rate ${npvRec.rate}`,
+        });
+      }
+      const discCount = arr(r.discrepancies).length;
+      sink.add({
+        entity: ent, attr: 'discrepancy_count', value: discCount,
+        unit: 'count', exactDiscrete: true, source, layer: 'solver_exact',
+        claim: `${tool}: ${discCount} exact claimed-vs-computed discrepancy(ies)${discCount ? ` — TAARUD, first delta ${isRec(arr(r.discrepancies)[0]) ? (arr(r.discrepancies)[0] as Rec).delta : '?'}` : ' — ledger MUHKAM'}`,
+      });
+      sink.property(ent, 'ledger_consistent', r.status === 'OK', source,
+        `${tool}: verdict=${r.verdict}, discrepancies=${discCount} (exact BigInt cents)`,
+        'solver_exact');
+    }
+  } else if (tool === 'sim.beam') {
+    const ent = rec.entity ?? 'beam';
+    if (r.status === 'OK') {
+      const moment = isRec(r.moment) ? ratNum(r.moment.maxAbsNm) : null;
+      if (moment !== null) {
+        sink.add({
+          entity: ent, attr: 'max_moment', value: moment, unit: 'n*m',
+          source, layer: 'sim_physics',
+          claim: `${tool}: exact max |bending moment| = ${(r.moment as Rec).maxAbsNm} N·m at x=${(r.moment as Rec).maxAbsAtM} m (${r.support}, span ${r.lengthM} m)`,
+        });
+      }
+      const reactions = isRec(r.reactions) ? r.reactions : {};
+      const reactionVal = ratNum(reactions.leftN ?? reactions.fixedN);
+      if (reactionVal !== null) {
+        sink.add({
+          entity: ent, attr: 'reaction', value: reactionVal, unit: 'n',
+          source, layer: 'sim_physics',
+          claim: `${tool}: exact ${reactions.leftN !== undefined ? 'left' : 'fixed'} reaction = ${reactions.leftN ?? reactions.fixedN} N, total load ${r.totalLoadN} N`,
+        });
+      }
+      const stress = isRec(r.stress) ? ratNum(r.stress.maxAbsMPa) : null;
+      if (stress !== null) {
+        sink.add({
+          entity: ent, attr: 'max_stress', value: stress, unit: 'mpa',
+          source, layer: 'sim_physics',
+          claim: `${tool}: exact max bending stress = ${(r.stress as Rec).maxAbsMPa} MPa (utilization ${(r.stress as Rec).utilization ?? 'n/a'})`,
+        });
+      }
+      const defl = isRec(r.deflection) ? ratNum(r.deflection.maxAbsDownwardMm) : null;
+      if (defl !== null) {
+        sink.add({
+          entity: ent, attr: 'max_deflection', value: defl, unit: 'mm',
+          source, layer: 'sim_physics',
+          claim: `${tool}: exact max downward deflection = ${(r.deflection as Rec).maxAbsDownwardMm} mm at x=${(r.deflection as Rec).maxAbsAtM} m`,
+        });
+      }
+      const eq = isRec(r.equilibrium) ? r.equilibrium : null;
+      if (eq) {
+        sink.add({
+          entity: ent, attr: 'equilibrium_residual',
+          value: ratNum(eq.residual) ?? 0, unit: 'n', exactDiscrete: true,
+          source, layer: 'sim_physics',
+          claim: `${tool}: exact equilibrium residual = ${eq.residual} (sumFy=${eq.sumFyN}, sumMoment=${eq.sumMomentNm})`,
+        });
+        sink.property(ent, 'equilibrium_ok', eq.ok === true, source,
+          `${tool}: equilibrium ok=${eq.ok}, exactMathVerified=${r.exactMathVerified}`,
+          'sim_physics');
+      }
+      if (isRec(r.stress) && typeof r.stress.withinYield === 'boolean') {
+        sink.property(ent, 'structural_safe', r.stress.withinYield, source,
+          `${tool}: withinYield=${r.stress.withinYield}, utilization=${r.stress.utilization}`,
+          'sim_physics');
+      }
+    }
+  } else if (tool === 'solve.assign') {
+    const ent = rec.entity ?? 'assignment';
+    if (r.status === 'FEASIBLE' && isRec(r.assignment)) {
+      const entries = Object.entries(r.assignment);
+      sink.add({
+        entity: ent, attr: 'assignment_count', value: entries.length,
+        unit: 'count', exactDiscrete: true, source, layer: 'solver_exact',
+        claim: `${tool}: feasible assignment ${entries.map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ')} (certificate re-checked, exactMathVerified=${r.exactMathVerified})`,
+      });
+      sink.property(ent, 'satisfiable', true, source,
+        `${tool}: FEASIBLE with checked certificate`, 'solver_exact');
+    } else if (r.status === 'UNSAT') {
+      const witness = isRec(r.witness) ? r.witness : null;
+      const count = witness ? arr(witness.constraintIds).length : 0;
+      sink.add({
+        entity: ent, attr: 'witness_constraint_count', value: count,
+        unit: 'count', exactDiscrete: true, source, layer: 'solver_exact',
+        claim: `${tool}: UNSAT, inclusion-minimal witness [${witness ? arr(witness.constraintIds).join(', ') : ''}] (each removal re-solved satisfiable)`,
+      });
+      sink.property(ent, 'satisfiable', false, source,
+        `${tool}: UNSAT with minimal witness`, 'solver_exact');
     }
   }
   return boq;

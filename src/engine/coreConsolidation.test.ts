@@ -186,7 +186,7 @@ test('perceived read-through: ATTR_QUERY + IS_A answered unverified, no certific
   assert.match(clash.answer, /TAARUD/);
 });
 
-test('single-spine intake still exact; tool freeze 80', async () => {
+test('single-spine intake still exact; tool freeze 83', async () => {
   const ir = normalizeToMizanIR(
     'Each alpha earns $3 profit and uses 2 kg flour and 1 hour oven time. '
     + 'Each beta earns $2 profit and uses 1 kg flour and 2 hours oven time. '
@@ -201,8 +201,8 @@ test('single-spine intake still exact; tool freeze 80', async () => {
   assert.match(res.answer, /Objective = 50\/3/);
   assert.equal(res.exactMathVerified, true);
   assert.equal(res.verified, false);
-  assert.equal(CRAFT_TOOL_REGISTRY.length, 80);
-  assert.equal(listMcpTools(CRAFT_TOOL_REGISTRY).length, 80);
+  assert.equal(CRAFT_TOOL_REGISTRY.length, 83);
+  assert.equal(listMcpTools(CRAFT_TOOL_REGISTRY).length, 83);
 });
 
 test('parser fixes: of-resource, Arabic bare singular, attr-of fact', async () => {
@@ -266,6 +266,6 @@ test('parser fixes: of-resource, Arabic bare singular, attr-of fact', async () =
   const clash = analyzeTabayyun([...belief, vision(12000)]);
   assert.ok(clash.counts.taarud >= 1, clash.reportEn);
 
-  assert.equal(CRAFT_TOOL_REGISTRY.length, 80);
-  assert.equal(listMcpTools(CRAFT_TOOL_REGISTRY).length, 80);
+  assert.equal(CRAFT_TOOL_REGISTRY.length, 83);
+  assert.equal(listMcpTools(CRAFT_TOOL_REGISTRY).length, 83);
 });

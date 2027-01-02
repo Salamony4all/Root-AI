@@ -14,6 +14,7 @@ import { normalizeToMizanIR } from './irNormalizer';
 import { executeUnifiedSpineIR } from './unifiedSpine';
 import { solveLpExact, solveNest2d } from './craftSolvers';
 import { simulateStability, simulateTruss2d } from './craftSim';
+import { solveFinanceExact, simulateBeam, solveAssignmentExact } from './craftBranches';
 import {
   auditCrossModal, compilePerceptionToSoilAtoms, craftLinkGraph,
   createCraftLinkState, sha256HexSync,
@@ -979,6 +980,146 @@ export async function runUnifiedCapabilitiesBenchmark():
     },
   );
 
+  // 11. Finance: 1-cent TAARUD + Furqan through messy prose spine,
+  //     exact NPV rational rate.
+  await runCase(
+    'unified-finance-one-cent-taarud-npv',
+    'Finance 1-cent TAARUD + exact NPV',
+    'irNormalizer FINANCE_LEDGER -> unifiedSpine -> craftBranches.solveFinanceExact BigInt cent ledger',
+    async () => {
+      const { ir, res } = await spine(
+        'Invoice: 3 widgets at $10.00 each, plus 5% tax, btw discount 10%. '
+        + 'The total says $28.36.');
+      const npv = solveFinanceExact({
+        currency: 'USD', cashflows: [-1000, 600, 600], npvPercent: 10,
+      });
+      const passed = ir.kind === 'FINANCE_LEDGER'
+        && res.answer.includes('TAARUD')
+        && res.answer.includes('delta 1/100')
+        && res.answer.includes('exactly one cent')
+        && res.exactMathVerified === true && res.verified === false
+        && atomsUnverified(res.perceivedAtoms)
+        && (res.perceivedAtoms ?? []).some(
+          (a) => a.predicate === 'ledger_consistent' && a.polarity === 'NEGATIVE')
+        && npv.npv?.npvExact === '5000/121'
+        && npv.npv?.npvRounded === '1033/25'
+        && npv.certificate.centLedgerBalanced
+        && npv.exactMathVerified && npv.verified === false;
+      return {
+        passed,
+        output: `${res.answer} NPV exact=${npv.npv?.npvExact} rounded=${npv.npv?.npvRounded}`,
+        proofHash: sha256HexSync(JSON.stringify({
+          spine: res.proofHash, npv: npv.proofSha256,
+        })),
+        exactMathVerified: res.exactMathVerified === true && npv.exactMathVerified,
+        traceSteps: [
+          ...res.proofSteps,
+          `NPV cashflows [-1000,600,600] at 10%: exact ${npv.npv?.npvExact}`,
+          'one-cent discrepancy is TAARUD, never rounded away',
+        ],
+      };
+    },
+  );
+
+  // 12. Beam: exact reactions/moment/deflection, residual 0, SVG.
+  await runCase(
+    'unified-beam-exact-residual-svg',
+    'Beam exact equilibrium + shear/bending SVG',
+    'irNormalizer BEAM_SIM -> unifiedSpine -> craftBranches.simulateBeam exact rational polynomial integration',
+    async () => {
+      const { ir, res } = await spine(
+        'A simply supported beam, span 6 m, point load 10 kN at midspan, '
+        + 'section 200 mm x 300 mm, E = 200 GPa. '
+        + 'What is the deflection and stress?');
+      const direct = simulateBeam({
+        support: 'cantilever', length: '3 m', udl: '5 kN/m',
+        section: { width: 100, height: 200, unit: 'mm' },
+        youngsModulus: '200 GPa',
+      });
+      const passed = ir.kind === 'BEAM_SIM'
+        && res.answer.includes('R_left = 5000 N')
+        && res.answer.includes('Max |moment| = 15000')
+        && res.answer.includes('Max deflection = 1/2 mm')
+        && res.answer.includes('residual = 0')
+        && (res.svgArtifact ?? '').includes('<svg')
+        && (res.svgArtifact ?? '').includes('width="900"')
+        && res.exactMathVerified === true && res.verified === false
+        && atomsUnverified(res.perceivedAtoms)
+        && direct.reactions.fixedN === '15000'
+        && direct.reactions.fixedEndMomentNm === '-22500'
+        && direct.equilibrium.residual === '0'
+        && direct.certificate.deflectionBoundaryExact === true
+        && direct.exactMathVerified && direct.verified === false;
+      return {
+        passed,
+        output: `${res.answer} Cantilever UDL: R=${direct.reactions.fixedN} N, `
+          + `M_fixed=${direct.reactions.fixedEndMomentNm} N·m, residual=${direct.equilibrium.residual}`,
+        proofHash: sha256HexSync(JSON.stringify({
+          spine: res.proofHash, cantilever: direct.proofSha256,
+        })),
+        exactMathVerified: res.exactMathVerified === true && direct.exactMathVerified,
+        traceSteps: [
+          ...res.proofSteps,
+          `beam SVG bytes: ${(res.svgArtifact ?? '').length} (900 wide, generous right padding)`,
+          `cantilever tip deflection exact ${direct.deflection?.maxAbsDownwardMm} mm`,
+        ],
+      };
+    },
+  );
+
+  // 13. Assign: feasible certificate via prose spine + minimal UNSAT
+  //     witness (each removal re-solved) + messy quantity prose atoms.
+  await runCase(
+    'unified-assign-certificate-minimal-unsat-messy-prose',
+    'Assign certificate + minimal UNSAT + messy prose',
+    'irNormalizer ASSIGN_CSP/QUANTITY_CLAIMS -> unifiedSpine -> craftBranches.solveAssignmentExact MRV+forward checking',
+    async () => {
+      const { ir, res } = await spine(
+        'Assign A, B, C to slots 1, 2, 3. All different. '
+        + 'A is not 1. B before C.');
+      const unsat = solveAssignmentExact({
+        variables: { A: [1, 2], B: [1, 2], C: [1, 2] },
+        constraints: [
+          { id: 'ad', type: 'allDifferent', vars: ['A', 'B', 'C'] },
+          { id: 'redundant', type: 'notEqual', vars: ['A', 'B'] },
+        ],
+      });
+      const messy = await spine(
+        'The tank height is between 2 and 3 m, btw its mass is 1,200 g. '
+        + 'Also pressure rose 5%.');
+      const passed = ir.kind === 'ASSIGN_CSP'
+        && res.answer.includes('Feasible assignment')
+        && res.exactMathVerified === true && res.verified === false
+        && atomsUnverified(res.perceivedAtoms)
+        && unsat.status === 'UNSAT'
+        && unsat.witness?.minimal === true
+        && unsat.witness?.constraintIds.join(',') === 'ad'
+        && unsat.witness?.removalProofs.length === 1
+        && unsat.exactMathVerified && unsat.verified === false
+        && messy.ir.kind === 'QUANTITY_CLAIMS'
+        && messy.res.answer.includes('[2, 3] m')
+        && messy.res.answer.includes('6/5 kg')
+        && atomsUnverified(messy.res.perceivedAtoms)
+        && (messy.res.perceivedAtoms ?? []).some(
+          (a) => a.predicate === 'height' && a.attr?.uncertainty === 0.5);
+      return {
+        passed,
+        output: `${res.answer} UNSAT witness=[${unsat.witness?.constraintIds.join(',')}] `
+          + `minimal=${unsat.witness?.minimal}. ${messy.res.answer}`,
+        proofHash: sha256HexSync(JSON.stringify({
+          spine: res.proofHash, unsat: unsat.proofSha256,
+          messy: messy.res.proofHash,
+        })),
+        exactMathVerified: res.exactMathVerified === true && unsat.exactMathVerified,
+        traceSteps: [
+          ...res.proofSteps,
+          `UNSAT search nodes=${unsat.search.nodes}, witness excludes redundant constraint`,
+          ...messy.res.proofSteps,
+        ],
+      };
+    },
+  );
+
   const totalDurationMs = Math.max(0.1, performance.now() - suiteStart);
   const passedCases = cases.filter((c) => c.passed).length;
   const hallucinations = cases.filter(
@@ -986,7 +1127,7 @@ export async function runUnifiedCapabilitiesBenchmark():
   ).length;
   const bundleSha256 = await sha256Hex(
     canonicalStringify({
-      suite: 'mizan_unified_capabilities_benchmark_v1',
+      suite: 'mizan_unified_capabilities_benchmark_v2',
       totalCases: cases.length,
       passedCases,
       hallucinations,

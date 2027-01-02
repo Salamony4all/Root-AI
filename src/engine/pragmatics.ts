@@ -1794,50 +1794,11 @@ export function synthesizeNarrativePragmaticSummary(items: Array<{
 // ============================================================================
 // 6. BIDI DIRECTION & MIXED-SCRIPT RENDERING GUARDS
 // ============================================================================
-
-/**
- * Wraps embedded Latin tokens (e.g. Roman numerals `I`, `VII`, `X`, or `FST` / `AMBIGUOUS_TIE`)
- * in Unicode LTR Isolates (`\u2066...\u2069`) so RTL Arabic lines never reverse clause order
- * or flip trailing punctuation.
- */
-export function isolateLatinInRtl(text: string): string {
-  // Sentence-final punctuation stays outside the LTR isolate so RTL line
-  // endings align (VIEW_BUILDER_NOTES BiDi bottleneck).
-  return text.replace(/[A-Za-z][A-Za-z0-9_./:-]*/g, (match) => {
-    const trail = match.match(/[.,;:!?]+$/)?.[0] ?? '';
-    const core = trail ? match.slice(0, -trail.length) : match;
-    return core ? `\u2066${core}\u2069${trail}` : match;
-  });
-}
-
-/**
- * Returns true when a diagnostic/error banner is framed in English even if it quotes
- * long Arabic tokens inside (e.g. `UNKNOWN (No verified fact...)`, `Lexical OOV halt: ...`,
- * `Arabic Core HALT: ...`, `CONTRADICTION HALT: ...`). Prevents English banners from
- * rendering backwards inside `dir="rtl"` containers.
- */
-export function isEnglishDiagnosticText(text: string): boolean {
-  const trimmed = text.trim();
-  const stripped = trimmed.replace(/^(?:\d+\.\s*)?(?:\[(?:VERIFIED|HALTED|DEDUCED)\]\s*)?/, '');
-  return /^(?:(?:STRICT\s+)?UNKNOWN\b|REFUTED\b|Arabic Core HALT:|Unvoweled OOV halt:|Lexical OOV halt:|CONTRADICTION(?:_|\s+)HALT:|AMBIGUOUS_TIE HALT:|Self-Teaching Rule HALT:|Paragraph Execution\b|Insufficient evidence\b|No matching\b|I cannot\b|Cannot\b|Error:|Warning:)/i.test(
-    stripped
-  );
-}
-
-/**
- * Returns true when a text block is predominantly Arabic (and NOT an English diagnostic
- * banner) so it should be rendered inside a `dir="rtl" lang="ar"` container.
- */
-export function isPrimarilyArabic(text: string): boolean {
-  if (isEnglishDiagnosticText(text)) return false;
-  const arMatches = text.match(/[\u0600-\u06FF]/g);
-  if (!arMatches || arMatches.length === 0) return false;
-  const latinMatches = text.match(/[A-Za-z]/g);
-  const latinCount = latinMatches ? latinMatches.length : 0;
-  return arMatches.length >= latinCount;
-}
-
-export function resolveTextDirection(text: string): 'rtl' | 'ltr' {
-  return isPrimarilyArabic(text) ? 'rtl' : 'ltr';
-}
-
+// Implementation lives in crossLingual.ts; re-exported here so existing
+// pragmatics imports keep working without duplication.
+export {
+  isolateLatinInRtl,
+  isEnglishDiagnosticText,
+  isPrimarilyArabic,
+  resolveTextDirection,
+} from './crossLingual';

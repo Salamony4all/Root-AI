@@ -527,6 +527,33 @@ export function mizanIrToSoilAtoms(
     const a = attrFactToSoil(ir, tier, source);
     return a ? [a] : [];
   }
+  if (ir.kind === 'QUANTITY_CLAIMS') {
+    const ratNum = (v: string): number => {
+      const [n, d] = v.split('/');
+      return Number(n) / Number(d ?? 1);
+    };
+    return ir.claims.map((c) => {
+      const isRange = c.low !== undefined && c.high !== undefined;
+      const mid = isRange
+        ? (ratNum(c.low!) + ratNum(c.high!)) / 2 : ratNum(c.value ?? '0');
+      const half = isRange
+        ? Math.abs(ratNum(c.high!) - ratNum(c.low!)) / 2 : 0;
+      return atom({
+        root: soilRootOf(c.attr), wazn: 'ATTR_VALUE', predicate: c.attr,
+        args: [normalizeSoilKey(c.entity)], polarity: 'POSITIVE',
+        provenance: {
+          tier, source,
+          claim: isRange
+            ? `${c.attr} of ${c.entity.replace(/_/g, ' ')} is between ${c.low} and ${c.high} ${c.unit} (range preserved, exact)`
+            : `${c.attr} of ${c.entity.replace(/_/g, ' ')} is ${c.value} ${c.unit} (exact, unit-normalized)`,
+        },
+        attr: {
+          name: c.attr, value: mid, unit: c.unit,
+          ...(half > 0 ? { uncertainty: half } : {}),
+        },
+      });
+    });
+  }
   return [];
 }
 

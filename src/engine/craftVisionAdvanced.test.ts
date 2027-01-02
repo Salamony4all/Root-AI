@@ -227,7 +227,7 @@ test('smoke: registry/planner/MCP wiring EN+AR; runtime solid->photo composite +
   const names = CRAFT_TOOL_REGISTRY.map((t) => t.name);
   for (const n of ['vision.match_symbol', 'vision.composite_3d', 'vision.auto_fix'])
     assert.ok(names.includes(n), `registry has ${n}`);
-  assert.equal(names.length, 80);
+  assert.equal(names.length, 83);
   const mcp = listMcpTools(CRAFT_TOOL_REGISTRY, { compact: true }).map((t) => t.name);
   for (const n of ['vision_match_symbol', 'vision_composite_3d', 'vision_auto_fix'])
     assert.ok(mcp.includes(n), `compact MCP has ${n}`);

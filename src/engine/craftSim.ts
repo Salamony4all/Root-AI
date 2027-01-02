@@ -732,3 +732,7 @@ export function simulateTruss2d(input: TrussInput): TrussResult {
     return haltResult(e instanceof Error ? e.message : String(e));
   }
 }
+
+// Part B beam branch lives in craftBranches.ts.
+export { simulateBeam, simulateBeamExact } from './craftBranches';
+export type { BeamInput, BeamResult, BeamSupport } from './craftBranches';

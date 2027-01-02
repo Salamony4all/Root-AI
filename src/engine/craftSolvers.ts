@@ -1355,3 +1355,7 @@ export function solveNest2d(input: NestInput): NestResult {
     return nestHalt(haltMessage(e));
   }
 }
+
+// Part B branches (finance/assign) live in craftBranches.ts.
+export { solveFinanceExact, solveFinance, solveAssignmentExact, solveAssign } from './craftBranches';
+export type { FinanceInput, FinanceResult, AssignInput, AssignResult } from './craftBranches';

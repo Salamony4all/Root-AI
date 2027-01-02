@@ -70,6 +70,9 @@ import {
 } from './craftBrainLoop';
 import { solveLpExact, solveCpmSchedule, solveNest2d } from './craftSolvers';
 import { simulateStability, simulateTruss2d } from './craftSim';
+import { solveFinanceExact, simulateBeam, solveAssignmentExact } from './craftBranches';
+import { normalizeToMizanIR } from './irNormalizer';
+import { DEFAULT_LEXICON } from './lexicon';
 import type { SoilAtom } from './soilIr';
 import type { Journal } from './craftJournal';
 import {
@@ -507,6 +510,9 @@ export const CRAFT_TOOL_REGISTRY: ReadonlyArray<CraftToolDef> = [
     ['solve.nest2d','LEGS','Exact Rational Optimization','Nest Parts on Sheets (MaxRects)','Deterministic MaxRects BSSF/BLSF/BAF nesting with kerf/rotation + exact BigInt zero-overlap/containment certificate, utilization, cut-plan SVG.','/craft solve.nest2d spec="sheet 2440x1220 kerf=3; panel 800x400 qty=6 rotate; door 600x2100 qty=2"'],
     ['sim.stability','EYES','Structural & Physics Sim','Stability / Tipping Analysis','Signed-tetrahedron CG + support-polygon tipping margin, critical tilt, lateral-load safety factor; non-watertight mesh HALTs, verified:false.','/craft sim.stability'],
     ['sim.truss2d','EYES','Structural & Physics Sim','Truss Structural Analysis (FEA)','Direct stiffness K u = F -> displacements, reactions, member forces/stress/utilization + equilibrium certificate; mechanism HALTs, verified:false.','/craft sim.truss2d spec="{\"nodes\":[...],\"members\":[...]}"'],
+    ['solve.finance','LEGS','Exact Rational Finance','Exact Invoice Ledger + NPV','BigInt rational invoice/tax/discount cent ledger + NPV at exact rational rate; claimed-vs-computed discrepancy (even 1 cent) -> TAARUD + Furqan, SHA certificate, verified:false.','/craft solve.finance spec="3 widget @ 10; discount=10%; tax=5%; claimedTotal=28.36; currency=USD"'],
+    ['sim.beam','EYES','Structural & Physics Sim','Beam Shear/Bending Analysis','Simply-supported/cantilever point+UDL exact reactions/shear/moment/stress/deflection (dimensional SI), equilibrium residual exactly 0, shear+bending SVG, verified:false.','/craft sim.beam spec="simply supported beam, span 6 m, point load 10 kN at midspan, section 200 mm x 300 mm, E = 200 GPa"'],
+    ['solve.assign','LEGS','Exact Finite-Domain CSP','Assignment / CSP Solver','MRV backtracking + forward checking over finite domains -> feasible assignment with re-checked certificate, or inclusion-minimal UNSAT witness, verified:false.','/craft solve.assign spec="Assign A, B, C to slots 1, 2, 3. All different. A is not 1. B before C."'],
     ['craft.undo','LEGS','ArtCraft journal','Undo Craft Edit','Command journal undo across code/motion/visual/cad with invariant re-check.','/craft craft.undo'],
     ['craft.redo','LEGS','ArtCraft journal','Redo Craft Edit','Command journal redo.','/craft craft.redo'],
     ['craft.history','EYES','ArtCraft journal','Craft Journal History','Inspect journal steps, diffs, rollback records.','/craft craft.history'],
@@ -786,7 +792,7 @@ export function parseCraftCommandIntent(
       const fn = body.replace(/^(?:craft\.)?inspect\s*/i, '').trim();
       return { kind: 'INSPECT', fileName: fn || undefined };
     }
-    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines|undistort|calibrate_3d|align_fft|stereo_depth|inverse_fit)|pdf\.(?:extract_tables|extract_vectors|extract|inspect)|solid3d\.(?:pipe|inspect|export|render|blueprint)|cad\.extrude|audit\.cross_modal|solve\.(?:lp|cpm|nest2d)|sim\.(?:stability|truss2d)|craft\.(?:undo|redo|history|link))(?:\s+([\s\S]+))?$/i);
+    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines|undistort|calibrate_3d|align_fft|stereo_depth|inverse_fit)|pdf\.(?:extract_tables|extract_vectors|extract|inspect)|solid3d\.(?:pipe|inspect|export|render|blueprint)|cad\.extrude|audit\.cross_modal|solve\.(?:lp|cpm|nest2d|finance|assign)|sim\.(?:stability|truss2d|beam)|craft\.(?:undo|redo|history|link))(?:\s+([\s\S]+))?$/i);
     if (artMatch) {
       const command = artMatch[1].toLowerCase();
       const rest = (artMatch[2] ?? '').trim();
@@ -1358,6 +1364,88 @@ const parseNestSpec = (spec: string): SolverArgs | null => {
   return sheet && parts.length ? { sheet, parts } : null;
 };
 
+const parseFinanceSpec = (spec: string): SolverArgs | null => {
+  // Mini-spec (key=value segments) wins over prose intake; prose
+  // (EN/AR invoice/NPV) goes through the spine intake grammar.
+  if (/;[^;]*=/.test(spec) || /^[A-Za-z]+\s*=/.test(spec.trim())) {
+    const mini = parseFinanceMiniSpec(spec);
+    if (mini) return mini;
+  }
+  const ir = spec.trim() ? normalizeToMizanIR(spec, DEFAULT_LEXICON) : null;
+  if (ir?.kind === 'FINANCE_LEDGER' && ir.missingQuantities.length === 0
+    && (ir.lines.length > 0 || ir.cashflows.length > 0)) {
+    return {
+      currency: ir.currency, lines: ir.lines.map((l) => ({ ...l })),
+      discountPercent: ir.discountPercent, taxPercent: ir.taxPercent,
+      claimedSubtotal: ir.claimedSubtotal, claimedDiscount: ir.claimedDiscount,
+      claimedTax: ir.claimedTax, claimedTotal: ir.claimedTotal,
+      cashflows: ir.cashflows.map((c) => ({ ...c })), npvPercent: ir.npvPercent,
+    };
+  }
+  return parseFinanceMiniSpec(spec);
+};
+const parseFinanceMiniSpec = (spec: string): SolverArgs | null => {
+  // "3 widget @ 10; discount=10%; tax=5%; claimedTotal=28.36;
+  // currency=USD" / "cashflows=-1000,600,600; npvPercent=10"
+  const out: SolverArgs = { lines: [] as SolverArgs[] };
+  let saw = false;
+  for (const seg of spec.split(';').map((x) => x.trim()).filter(Boolean)) {
+    const line = seg.match(/^([\d./]+)\s+([A-Za-z\u0621-\u064A][\w \u0621-\u064A-]*?)\s*@\s*([\d./]+)$/);
+    if (line) {
+      (out.lines as SolverArgs[]).push({
+        label: line[2].trim(), qty: line[1], unitPrice: line[3],
+      });
+      saw = true; continue;
+    }
+    const kv = seg.match(/^([A-Za-z]+)\s*=\s*(.+)$/);
+    if (!kv) return null;
+    const key = kv[1].toLowerCase();
+    const val = kv[2].trim();
+    if (key === 'discount' || key === 'tax' || key === 'vat') {
+      const pct = val.match(/^([\d./]+)%$/);
+      if (!pct) return null;
+      out[key === 'discount' ? 'discountPercent' : 'taxPercent'] = pct[1];
+    } else if (key === 'cashflows') {
+      out.cashflows = val.split(',').map((x) => x.trim()).filter(Boolean);
+    } else if (['currency', 'claimedtotal', 'claimedsubtotal', 'claimedtax',
+      'claimeddiscount', 'npvpercent', 'npvrate', 'discountpercent',
+      'taxpercent', 'rounding'].includes(key)) {
+      const canon: Record<string, string> = {
+        claimedtotal: 'claimedTotal', claimedsubtotal: 'claimedSubtotal',
+        claimedtax: 'claimedTax', claimeddiscount: 'claimedDiscount',
+        npvpercent: 'npvPercent', npvrate: 'npvRate',
+        discountpercent: 'discountPercent', taxpercent: 'taxPercent',
+      };
+      out[canon[key] ?? key] = val;
+    } else return null;
+    saw = true;
+  }
+  return saw ? out : null;
+};
+const parseBeamSpec = (spec: string): SolverArgs | null => {
+  const ir = spec.trim() ? normalizeToMizanIR(spec, DEFAULT_LEXICON) : null;
+  if (ir?.kind !== 'BEAM_SIM' || ir.missingQuantities.length > 0) return null;
+  return {
+    support: ir.support, length: ir.length,
+    pointLoads: ir.pointLoads.map((p) => ({ ...p })),
+    udls: ir.udls.map((u) => ({ ...u })),
+    section: ir.section ? { ...ir.section } : undefined,
+    youngsModulus: ir.youngsModulus, yieldStress: ir.yieldStress,
+  };
+};
+const parseAssignSpec = (spec: string): SolverArgs | null => {
+  const ir = spec.trim() ? normalizeToMizanIR(spec, DEFAULT_LEXICON) : null;
+  if (ir?.kind !== 'ASSIGN_CSP' || ir.missingQuantities.length > 0) return null;
+  return {
+    variables: ir.variables.map((v) => ({ id: v.id, domain: [...v.domain] })),
+    constraints: ir.constraints.map((c) => ({
+      id: c.id, type: c.type, vars: [...c.vars], value: c.value,
+      values: c.values ? [...c.values] : undefined,
+      tuples: c.tuples ? c.tuples.map((t) => [...t]) : undefined,
+    })),
+  };
+};
+
 export async function executeCraftCommand(
   intent: ParsedCraftIntent,
   workspaceInput: CraftWorkspaceState,
@@ -1548,11 +1636,20 @@ export async function executeCraftCommand(
           : cmd === 'solve.nest2d' && args.sheet ? args
           : cmd === 'sim.truss2d' && Array.isArray(args.nodes) ? args
           : cmd === 'sim.stability' && (args.mesh || Array.isArray(args.bodies)) ? args
+          : cmd === 'solve.finance' && (Array.isArray(args.lines) || Array.isArray(args.items)
+            || Array.isArray(args.cashflows) || Array.isArray(args.cashFlows)) ? args
+          : cmd === 'sim.beam' && (args.length !== undefined || args.span !== undefined
+            || args.lengthM !== undefined || args.lengthMm !== undefined) ? args
+          : cmd === 'solve.assign' && (args.variables !== undefined || args.vars !== undefined
+            || args.domains !== undefined) ? args
           : null;
         const input: SolverArgs | null = structured ?? solverInput(args)
           ?? (cmd === 'solve.lp' ? parseLpSpec(specText)
             : cmd === 'solve.cpm' ? parseCpmSpec(specText)
             : cmd === 'solve.nest2d' ? parseNestSpec(specText)
+            : cmd === 'solve.finance' ? parseFinanceSpec(specText)
+            : cmd === 'sim.beam' ? parseBeamSpec(specText)
+            : cmd === 'solve.assign' ? parseAssignSpec(specText)
             : null);
         const jsonArt = (name: string, data: unknown) => ({
           fileName: name, mimeType: 'application/json',
@@ -1642,6 +1739,57 @@ export async function executeCraftCommand(
               ? [jsonArt('sim-stability.json', r), svgArt('sim-stability.svg', r.stabilitySvg)]
               : [jsonArt('sim-stability.json', r)];
             if (ok) perception = { tool: cmd, source: cmd, entity: 'solid', result: r };
+          }
+        } else if (cmd === 'solve.finance') {
+          if (!input) {
+            ok = false;
+            summary = 'solve.finance HALT: provide structured {lines:[{label,qty,unitPrice}],discountPercent,taxPercent,claimedTotal} / {cashflows,npvPercent}, a JSON spec, mini-spec "3 widget @ 10; discount=10%; tax=5%", or EN/AR invoice prose (nothing fabricated)';
+            report = { ok: false, status: 'HALT', verified: false };
+          } else {
+            const r = solveFinanceExact(input as never);
+            report = r;
+            ok = r.status !== 'HALT';
+            summary = r.status === 'TAARUD'
+              ? `solve.finance TAARUD: exact total = ${r.totalRounded} ${r.currency} (${r.totalCents} cents) vs claimed — delta ${r.discrepancies[0]?.delta}${r.discrepancies[0]?.isOneCent ? ' (exactly one cent)' : ''}. Furqan: ${r.furqan?.questionEn} (verified: false)`
+              : r.status === 'OK'
+                ? `solve.finance MUHKAM: exact total = ${r.totalRounded} ${r.currency} (${r.totalCents} cents; tax ${r.taxCents}c, discount ${r.totalDiscountCents}c)${r.npv ? `, exact NPV = ${r.npv.npvExact} (rounded ${r.npv.npvRounded})` : ''}, cent ledger balanced exactly (verified: false)`
+                : `solve.finance HALT: ${r.haltReason}`;
+            arts = [jsonArt('solve-finance.json', r)];
+            if (ok) perception = { tool: cmd, source: cmd, result: r };
+          }
+        } else if (cmd === 'sim.beam') {
+          if (!input) {
+            ok = false;
+            summary = 'sim.beam HALT: provide structured {support,length,pointLoads,udl,section,youngsModulus}, a JSON spec, or EN/AR beam prose with span/support/loads named (nothing fabricated)';
+            report = { ok: false, status: 'HALT', verified: false };
+          } else {
+            const r = simulateBeam(input as never);
+            report = r;
+            ok = r.status === 'OK';
+            summary = ok
+              ? `sim.beam (${r.support}, span ${r.lengthM} m): ${r.reactions.leftN !== undefined ? `R_left=${r.reactions.leftN} N, R_right=${r.reactions.rightN} N` : `R_fixed=${r.reactions.fixedN} N, M_fixed=${r.reactions.fixedEndMomentNm} N·m`}, max |moment|=${r.moment.maxAbsNm} N·m @ ${r.moment.maxAbsAtM} m, max |shear|=${r.shear.maxAbsN} N${r.stress ? `, max stress=${r.stress.maxAbsMPa} MPa` : ''}${r.deflection ? `, max deflection=${r.deflection.maxAbsDownwardMm} mm` : ''}, equilibrium residual=${r.equilibrium.residual} exact (verified: false)`
+              : `sim.beam HALT: ${r.haltReason}`;
+            arts = ok
+              ? [jsonArt('sim-beam.json', r), svgArt('sim-beam-shear-bending.svg', r.beamSvg)]
+              : [jsonArt('sim-beam.json', r)];
+            if (ok) perception = { tool: cmd, source: cmd, result: r };
+          }
+        } else if (cmd === 'solve.assign') {
+          if (!input) {
+            ok = false;
+            summary = 'solve.assign HALT: provide structured {variables:{A:[1,2]},constraints:[{type:"allDifferent",vars:[...]}]}, a JSON spec, or EN/AR assignment prose with domains named (nothing fabricated)';
+            report = { ok: false, status: 'HALT', verified: false };
+          } else {
+            const r = solveAssignmentExact(input as never);
+            report = r;
+            ok = r.status !== 'HALT';
+            summary = r.status === 'FEASIBLE'
+              ? `solve.assign FEASIBLE: ${Object.entries(r.assignment ?? {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ')} (certificate re-checked, ${r.search.nodes} nodes, verified: false)`
+              : r.status === 'UNSAT'
+                ? `solve.assign UNSAT: inclusion-minimal witness [${r.witness?.constraintIds.join(', ')}] — each removal re-solved satisfiable (verified: false)`
+                : `solve.assign HALT: ${r.haltReason}`;
+            arts = [jsonArt('solve-assign.json', r)];
+            if (ok) perception = { tool: cmd, source: cmd, result: r };
           }
         } else {
           if (!input) {
@@ -3669,7 +3817,7 @@ function boolArg(val: unknown): boolean {
 }
 
 /**
- * Real deterministic executor binding ALL 80 Craft MCP tools (`[a-z0-9_]+`) directly
+ * Real deterministic executor binding ALL 83 Craft MCP tools (`[a-z0-9_]+`) directly
  * to `executeCraftCommand(...)` and the live `CraftWorkspaceState` (zero mocks).
  */
 export async function executeMcpToolCall(
@@ -4012,7 +4160,7 @@ export async function executeMcpToolCall(
       const artCmd = mcpName.replace(/^(scene3d|solid3d|vision|code|motion|visual|cad|craft|pdf|audit|solve|sim)_/, '$1.');
       if (/^(code|motion|visual|cad)\.(generate|create|edit|verify|export|extrude)$/.test(artCmd) || /^scene3d\.(create|edit|render|export|inspect)$/.test(artCmd) || /^vision\.(create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines|undistort|calibrate_3d|align_fft|stereo_depth|inverse_fit)$/.test(artCmd) || /^pdf\.(extract|extract_tables|extract_vectors|inspect)$/.test(artCmd) || /^solid3d\.(pipe|inspect|export|render|blueprint)$/.test(artCmd) ||
           /^craft\.(undo|redo|history|link)$/.test(artCmd) || /^audit\.cross_modal$/.test(artCmd) ||
-          /^solve\.(lp|cpm|nest2d)$/.test(artCmd) || /^sim\.(stability|truss2d)$/.test(artCmd)) {
+          /^solve\.(lp|cpm|nest2d|finance|assign)$/.test(artCmd) || /^sim\.(stability|truss2d|beam)$/.test(artCmd)) {
         return runIntent({ kind: 'ARTCRAFT', command: artCmd, args });
       }
       return makeErr(`Unknown Craft MCP tool "${mcpName}".`, { unknown: true });

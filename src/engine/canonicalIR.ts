@@ -299,11 +299,98 @@ export interface IRMultiSourceTabayyunNode {
   readonly language: IRLanguage;
 }
 
+export interface IRFinanceLedgerNode {
+  readonly kind: 'FINANCE_LEDGER';
+  readonly rootAnchor: 'ح-س-ب';
+  readonly currency?: string;
+  readonly lines: readonly {
+    readonly label: string; readonly qty: string; readonly unitPrice: string;
+    readonly discountPercent?: string; readonly taxPercent?: string;
+  }[];
+  readonly discountPercent?: string;
+  readonly taxPercent?: string;
+  readonly claimedSubtotal?: string;
+  readonly claimedDiscount?: string;
+  readonly claimedTax?: string;
+  readonly claimedTotal?: string;
+  readonly cashflows: readonly { readonly period: number; readonly amount: string }[];
+  readonly npvPercent?: string;
+  readonly missingQuantities: readonly string[];
+  readonly rawText: string;
+  readonly language: IRLanguage;
+}
+
+export interface IRBeamSimNode {
+  readonly kind: 'BEAM_SIM';
+  readonly rootAnchor: 'ج-ه-د';
+  readonly support?: 'simply-supported' | 'cantilever';
+  readonly length?: string;
+  readonly pointLoads: readonly {
+    readonly force: string; readonly position?: string;
+  }[];
+  readonly udls: readonly {
+    readonly intensity: string; readonly from?: string; readonly to?: string;
+  }[];
+  readonly section?: {
+    readonly width?: string; readonly height?: string;
+  };
+  readonly youngsModulus?: string;
+  readonly yieldStress?: string;
+  readonly missingQuantities: readonly string[];
+  readonly rawText: string;
+  readonly language: IRLanguage;
+}
+
+export interface IRAssignNode {
+  readonly kind: 'ASSIGN_CSP';
+  readonly rootAnchor: 'ع-ي-ن';
+  readonly variables: readonly {
+    readonly id: string;
+    readonly domain: readonly (string | number | boolean | null)[];
+  }[];
+  readonly constraints: readonly {
+    readonly id: string; readonly type: string;
+    readonly vars: readonly string[];
+    readonly value?: string | number | boolean | null;
+    readonly values?: readonly (string | number | boolean | null)[];
+    readonly tuples?: readonly (readonly (string | number | boolean | null)[])[];
+  }[];
+  readonly missingQuantities: readonly string[];
+  readonly rawText: string;
+  readonly language: IRLanguage;
+}
+
+/** Messy multi-sentence quantity claims (mixed units, ranges,
+ *  percentages, informal connectors) compiled structurally. Ranges
+ *  stay ranges (low/high exact strings) — never collapsed to a
+ *  fabricated point value; unbounded mentions land in
+ *  missingQuantities so execution abstains naming them. */
+export interface IRQuantityClaimsNode {
+  readonly kind: 'QUANTITY_CLAIMS';
+  readonly rootAnchor: 'ق-د-ر';
+  readonly claims: readonly {
+    readonly entity: string;
+    readonly attr: string;
+    readonly value?: string;
+    readonly low?: string;
+    readonly high?: string;
+    readonly unit: string;
+    readonly raw: string;
+  }[];
+  readonly missingQuantities: readonly string[];
+  readonly rawText: string;
+  readonly language: IRLanguage;
+}
+
 export type MizanIR =
   | IRLpOptimizeNode
   | IRCpmScheduleNode
   | IRNest2dNode
   | IRMultiSourceTabayyunNode
+  | IRFinanceLedgerNode
+  | IRBeamSimNode
+  | IRAssignNode
+  | IRQuantityClaimsNode
   | IRFactNode
   | IRRuleNode
   | IRAttrFactNode

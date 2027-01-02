@@ -111,7 +111,7 @@ test('smoke: vision.lines command, HALT on invalid args, registry/planner/MCP EN
 
   const names = CRAFT_TOOL_REGISTRY.map((t) => t.name);
   assert.ok(names.includes('vision.lines'), 'registry has vision.lines');
-  assert.equal(names.length, 80);
+  assert.equal(names.length, 83);
   const mcp = listMcpTools(CRAFT_TOOL_REGISTRY, { compact: true }).map((t) => t.name);
   assert.ok(mcp.includes('vision_lines'), 'MCP compact has vision_lines');
   assert.ok(mcp.every((n) => /^[a-z0-9_]+$/.test(n)), 'MCP names snake_case');

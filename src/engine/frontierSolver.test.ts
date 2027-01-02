@@ -146,11 +146,11 @@ describe('Frontier Benchmark Suite & Dialogue Integration', () => {
 });
 
 describe('Unified Capabilities Benchmark (Drop 5)', () => {
-  it('passes 10 live deterministic cases, hallucinations 0, reproducible bundle', async () => {
+  it('passes 13 live deterministic cases, hallucinations 0, reproducible bundle', async () => {
     const run1 = await runUnifiedCapabilitiesBenchmark();
     const run2 = await runUnifiedCapabilitiesBenchmark();
-    assert.equal(run1.totalCases, 10);
-    assert.equal(run1.passedCases, 10,
+    assert.equal(run1.totalCases, 13);
+    assert.equal(run1.passedCases, 13,
       run1.cases.filter((c) => !c.passed)
         .map((c) => `${c.id}: ${c.output}`).join('\n'));
     assert.equal(run1.passRate, 1);
@@ -161,7 +161,7 @@ describe('Unified Capabilities Benchmark (Drop 5)', () => {
     // Bundle seals ids/pass/proof/outputs only (no latencies), so two
     // live runs of the deterministic engines reproduce it exactly.
     assert.equal(run1.bundleSha256, run2.bundleSha256);
-    assert.equal(run2.passedCases, 10);
+    assert.equal(run2.passedCases, 13);
 
     assert.deepEqual(run1.cases.map((c) => c.id), [
       'unified-en-lp-mixed-duality',
@@ -174,8 +174,11 @@ describe('Unified Capabilities Benchmark (Drop 5)', () => {
       'unified-mizanir-soilatom-bridge-conflict-halt',
       'unified-missing-quantity-mutashabih',
       'unified-cyclic-dag-rollback-cyclic-cpm-halt',
+      'unified-finance-one-cent-taarud-npv',
+      'unified-beam-exact-residual-svg',
+      'unified-assign-certificate-minimal-unsat-messy-prose',
     ]);
-    assert.equal(run1.latenciesMs.length, 10);
+    assert.equal(run1.latenciesMs.length, 13);
     for (const c of run1.cases) {
       assert.equal(c.passed, true, `${c.id}: ${c.output}`);
       assert.equal(c.verified, false, c.id);

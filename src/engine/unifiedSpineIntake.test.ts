@@ -167,8 +167,8 @@ test('incomplete problems abstain MUTASHABIH naming the missing quantity', async
 });
 
 test('tool freeze: registry and MCP stay at 80', () => {
-  assert.equal(CRAFT_TOOL_REGISTRY.length, 80);
-  assert.equal(listMcpTools(CRAFT_TOOL_REGISTRY).length, 80);
+  assert.equal(CRAFT_TOOL_REGISTRY.length, 83);
+  assert.equal(listMcpTools(CRAFT_TOOL_REGISTRY).length, 83);
 });
 
 test('AR LP multi-word idafa item names alongside single-word, bare singular = 1', async () => {

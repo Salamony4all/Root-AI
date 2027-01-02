@@ -23,6 +23,7 @@ import { sha256Hex } from './proof';
 import {
   auditCrossModal, type CrossModalAudit, type PerceptionRecord,
 } from './craftBrainBridge';
+import { isIncomingCorrespondenceRequest } from './correspondence';
 
 export interface CraftGoalStep {
   id: string;
@@ -585,6 +586,25 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
     return { title: 'Truss structural analysis (FEA)', pillar: 'EYES',
       command: `sim.truss2d spec="${escapeQuoted(c)}"`,
       rationale: 'Direct stiffness K u = F, reactions/member forces/stress + equilibrium certificate, mechanism HALT' };
+  // Part B branches route before audit/solid/scene noun collisions.
+  if ((/\b(?:invoice|ledger)\b[\s\S]*\b(?:discount|tax|vat|total|subtotal)\b/i.test(cn)
+      && /[\d$%]/.test(cn))
+    || /\b(?:npv|net present value|cash ?flows?)\b/i.test(cn)
+    || /(?:خصم|ضريبة|القيمة الحالية|تدفقات نقدية)/.test(cn)
+    || (/فاتورة/.test(cn) && /[\d٪%]/.test(cn)))
+    return { title: 'Exact invoice ledger / NPV (finance)', pillar: 'LEGS',
+      command: `solve.finance spec="${escapeQuoted(c)}"`,
+      rationale: 'BigInt rational cent ledger + NPV; 1-cent claimed-vs-computed discrepancy -> TAARUD + Furqan, verified: false' };
+  if (/\b(?:beam|cantilever)\b[\s\S]*\b(?:span|load|udl|deflection|stress|moment|shear)\b/i.test(cn)
+    || /(?:كمرة|كابولي|كانتليفر)/.test(cn))
+    return { title: 'Beam shear/bending analysis', pillar: 'EYES',
+      command: `sim.beam spec="${escapeQuoted(c)}"`,
+      rationale: 'Exact rational reactions/shear/moment/stress/deflection, equilibrium residual 0, shear+bending SVG, verified: false' };
+  if (/\bassign\b|\ball ?different\b/i.test(cn)
+    || /(?:تعيين|عين|كلها مختلفة)/.test(cn))
+    return { title: 'Assignment / CSP solve', pillar: 'LEGS',
+      command: `solve.assign spec="${escapeQuoted(c)}"`,
+      rationale: 'MRV backtracking + forward checking; feasible certificate or inclusion-minimal UNSAT witness, verified: false' };
   // Drop 3 eyes<->brain: link + cross-modal audit route BEFORE the
   // pdf/solid/scene/measure rules that share their nouns (blueprint,
   // BOQ, height limit). Arabic on cn (أإآ->ا, ئ->ي).
@@ -899,11 +919,36 @@ export function planNaturalLanguageCraftGoal(
   if (!trimmed) return null;
   // Pasted documents / SKILL.md are ingest material, never a Craft goal.
   if (!explicitGoalCommand && (/^---\s*\n[\s\S]*?\n---/.test(trimmed) || trimmed.length > 1200 || /^#{1,3}\s/m.test(trimmed))) return null;
+  // Incoming correspondence ("Analyze this email: From:/Subject: ...
+  // invoice ... total ...") belongs to the correspondence analyzer,
+  // which audits it against the KB and drafts a reply. The finance
+  // branch below must not claim it on invoice+total alone and HALT
+  // for missing ledger lines. Explicit /craft goal still overrides.
+  if (!explicitGoalCommand && isIncomingCorrespondenceRequest(trimmed)) return null;
 
   const hasArabic = /[\u0600-\u06FF]/.test(trimmed);
   const hasLatin = /[A-Za-z]/.test(trimmed);
   const language: CraftGoalPlan['language'] =
     hasArabic && hasLatin ? 'MIXED' : hasArabic ? 'AR' : 'EN';
+
+  // Part B multi-sentence problems (invoice/beam/assignment prose)
+  // must reach their solver whole — clause splitting would fragment
+  // quantities/domains. Single branch step unless the goal also asks
+  // for a separate pipeline action (export/create/parse/...).
+  {
+    const cnAll = normalizeArabicForPlanning(trimmed);
+    const branch = parseSingleGoalClause(trimmed);
+    const otherAction = /\b(?:export|create|generate|parse|render|convert|package|recolor)\b|(?:صدر|تصدير|انشي|صمم)/i.test(cnAll)
+      && !/\bassign\b/i.test(cnAll);
+    if (branch && /^(?:solve\.(?:finance|assign)|sim\.beam)\b/.test(branch.command)
+      && !otherAction && !trimmed.includes('->')) {
+      const step = { ...branch, id: 'step-01' };
+      return {
+        goalText: trimmed, language, steps: [step],
+        pipelinePreview: `/craft pipeline ${step.command}`,
+      };
+    }
+  }
 
   const clauses = splitGoalClauses(trimmed);
   const rawSteps: Array<Omit<CraftGoalStep, 'id'>> = [];
@@ -939,7 +984,7 @@ export function planNaturalLanguageCraftGoal(
     // solve.*/sim.* step routes cleanly instead of dying on the
     // multi-step gate (sealed audit fix).
     const isSolverSimStep = rawSteps.length === 1
-      && /^(?:solve\.(?:lp|cpm|nest2d)|sim\.(?:stability|truss2d))\b/.test(rawSteps[0].command);
+      && /^(?:solve\.(?:lp|cpm|nest2d|finance|assign)|sim\.(?:stability|truss2d|beam))\b/.test(rawSteps[0].command);
     if (!isMultiStep && !isCrossVerifyIntent && !isSolverSimStep) {
       return null;
     }

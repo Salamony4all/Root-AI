@@ -11,6 +11,10 @@ import {
   IRLpOptimizeNode,
   IRMultiSourceTabayyunNode,
   IRNest2dNode,
+  IRFinanceLedgerNode,
+  IRBeamSimNode,
+  IRAssignNode,
+  IRQuantityClaimsNode,
   IRQueryNode,
   IRRuleNode,
   IRTerm,
@@ -39,6 +43,7 @@ import { getOrBuildLexiconIndex } from './lexiconIndex';
 import { normalizeSkeleton } from './morphology';
 import { deriveTriliteralRootFromArabicSurface } from './seedGenerator';
 import { ARABIC_FRACTIONS, normalizeNumerals } from './exactAlgebraSolver';
+import { parseMessyQuantityClaims } from './clauseParser';
 
 /**
  * ============================================================================
@@ -2083,13 +2088,381 @@ function extractAttrOfFactIR(raw: string, language: IRLanguage): MizanIR | null 
   };
 }
 
+// ===========================================================================
+// Part B spine intake: finance / beam / assignment / messy quantities.
+// Same structural contract as LP/CPM/nest above: open-class nouns are
+// read from the prose, quantities stay exact strings, informal
+// connectors and mixed units/percentages normalize in messyPreprocess,
+// and anything mentioned but unbounded lands in missingQuantities so
+// the spine abstains naming it instead of fabricating a value.
+// ===========================================================================
+
+function messyPreprocess(raw: string): string {
+  let s = spinePreprocess(raw)
+    .replace(/(\d),(?=\d{3}\b)/g, '$1')
+    .replace(/(\d+(?:\.\d+)?)\s*(?:percent|per cent|بالمئة|بالمائة)/gi, '$1%')
+    .replace(/\b(?:btw|by the way|oh and|so basically|anyway)\b\s*,?/gi, '. ')
+    .replace(/(?:وبعدين|بعدين|كمان|يعني|على فكرة)\s*،?/g, '. ')
+    .replace(/(?:^|[,;،؛]\s*)(?:also|then|plus)\s+/gi, '. ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return s;
+}
+
+const CUR = String.raw`(?:USD|OMR|EUR|SAR|AED|GBP|dollars?|rials?|euros?|دولار|ريال|يورو|درهم|\$)`;
+const curCode = (raw: string | undefined): string | undefined => {
+  if (!raw) return undefined;
+  const t = raw.trim();
+  if (t === '$' || /dollar|دولار/i.test(t)) return 'USD';
+  if (/rial|ريال/i.test(t)) return 'OMR';
+  if (/euro|يورو/i.test(t)) return 'EUR';
+  if (/درهم/i.test(t)) return 'AED';
+  return t.toUpperCase();
+};
+
+function extractFinanceIR(raw: string, language: IRLanguage): IRFinanceLedgerNode | null {
+  const s = messyPreprocess(raw);
+  const hasFinanceWord = /\b(?:invoice|bill|ledger|discount|tax|vat|npv|net present value|cash ?flows?|subtotal|grand total)\b|فاتورة|خصم|ضريبة|قيمة حالية|تدفقات نقدية|المجموع الفرعي|الإجمالي/i.test(s);
+  const lines: Array<{ label: string; qty: string; unitPrice: string }> = [];
+  const missing: string[] = [];
+  let currency: string | undefined;
+
+  // EN line: "3 widgets at $10.00 each" / "2 chairs for 25 dollars each"
+  //          "3 x widget @ 10 USD"
+  const lineRes: RegExp[] = [
+    new RegExp(String.raw`(?:^|[.;:,]\s*)${NUM}\s+([a-z][a-z ]*?)\s+(?:at|for|@)\s*(\$)?\s*${NUM}\s*(${CUR})?\s*(?:each|per unit|apiece)?(?=[.;,]|$)`, 'gi'),
+    new RegExp(String.raw`(?:^|[.;:,]\s*)${NUM}\s*x\s+([a-z][a-z ]*?)\s*@\s*(\$)?\s*${NUM}\s*(${CUR})?(?=[.;,]|$)`, 'gi'),
+    // AR line: "3 كراسي بسعر 25 دولار للواحد" / "3 كرسي × 25 ريال"
+    new RegExp(String.raw`(?:^|[.;:،]\s*)${NUM}\s+([\u0621-\u064A][\u0621-\u064A ]*?)\s+(?:بسعر|بثمن|x)\s*${NUM}\s*(${CUR})?\s*(?:للواحد|للحبة)?(?=[.;،]|$)`, 'g'),
+  ];
+  lineRes.forEach((re, reIdx) => {
+    for (const m of s.matchAll(re)) {
+      const label = canonResourceName(m[2]);
+      if (!label || /^(?:discount|tax|vat|total|subtotal)$/.test(label)) continue;
+      if (lines.some((l) => l.label === label && l.qty === m[1])) continue;
+      // Groups differ EN ($ capture: qty,label,$,price,cur) vs
+      // AR (qty,label,price,cur).
+      const isArLine = reIdx === 2;
+      const price = isArLine ? m[3] : m[4];
+      const cur = curCode(isArLine ? m[4] : (m[5] ?? (m[3] === '$' ? '$' : undefined)));
+      if (cur) {
+        if (currency && currency !== cur) {
+          missing.push(`single currency (found ${currency} and ${cur} — distinct currencies are never added)`);
+        } else currency = cur;
+      }
+      lines.push({ label, qty: m[1].replace(/\s+/g, ''), unitPrice: String(price).replace(/\s+/g, '') });
+    }
+  });
+  // Range quantity/price on a line: named missing, never midpointed.
+  if (/\b(?:between|from)\s+[\d.]+\s+(?:and|to|-)\s+[\d.]+\s+[a-z]/i.test(s)
+    || /بين\s+[\d.]+\s+و\s*[\d.]+/.test(s)) {
+    if (hasFinanceWord) missing.push('exact line quantity (a range was given, not an exact quantity)');
+  }
+
+  const pctNear = (words: string): string | undefined => {
+    const m = s.match(new RegExp(
+      String.raw`(?:${words})[^.;]*?${NUM}\s*%|${NUM}\s*%\s*(?:${words})`, 'i'));
+    if (!m) return undefined;
+    return (m[1] ?? m[2]).replace(/\s+/g, '');
+  };
+  const discountPercent = pctNear(String.raw`discount|خصم`);
+  const taxPercent = pctNear(String.raw`tax|vat|ضريبة`);
+  if (/\bdiscount\b|خصم/i.test(s) && discountPercent === undefined
+    && !/discount\s*(?:is|=)?\s*\$?[\d.]+/i.test(s)) {
+    missing.push('discount rate (discount mentioned without a percentage)');
+  }
+  if (/\b(?:tax|vat)\b|ضريبة/i.test(s) && taxPercent === undefined
+    && !/(?:tax|vat)\s*(?:is|=)?\s*\$?[\d.]+/i.test(s)) {
+    missing.push('tax rate (tax mentioned without a percentage)');
+  }
+
+  const claimedNear = (words: string): string | undefined => {
+    const m = s.match(new RegExp(
+      String.raw`(?:${words})\s*(?:is|says|=|:|هو|هي)?\s*(\$)?\s*${NUM}\s*(${CUR})?`, 'i'));
+    if (!m) return undefined;
+    const cur = curCode(m[3] ?? (m[1] === '$' ? '$' : undefined));
+    if (cur && !currency) currency = cur;
+    return m[2].replace(/\s+/g, '');
+  };
+  const claimedSubtotal = claimedNear(String.raw`subtotal|المجموع الفرعي`);
+  const claimedTax = taxPercent === undefined
+    ? claimedNear(String.raw`tax|vat|الضريبة`) : undefined;
+  const claimedDiscount = discountPercent === undefined
+    ? claimedNear(String.raw`discount|الخصم`) : undefined;
+  const claimedTotal = claimedNear(
+    String.raw`grand total|total|الإجمالي|الاجمالي|المجموع الكلي|المجموع`);
+
+  // NPV cashflows: "cash flows -1000, 600, 600" (sequential periods),
+  // "600 in year 1", "التدفقات -1000 ثم 600 ثم 600", rate near npv/discount.
+  const cashflows: Array<{ period: number; amount: string }> = [];
+  let npvPercent: string | undefined;
+  const hasNpv = /\bnpv\b|net present value|القيمة الحالية|cash ?flows?|تدفقات/i.test(s);
+  if (hasNpv) {
+    npvPercent = pctNear(String.raw`npv|discount rate|rate|معدل الخصم|خصم`);
+    const seq = s.match(/(?:cash ?flows?|تدفقات(?:\s+نقدية)?)\s*:?\s*([-\d.,\s]+?)(?=[.;]|$)/i);
+    if (seq) {
+      const amounts = seq[1].split(/[,\s]+/).map((x) => x.trim())
+        .filter((x) => /^-?\d+(?:\.\d+)?$/.test(x));
+      amounts.forEach((amount, period) => cashflows.push({ period, amount }));
+    }
+    for (const m of s.matchAll(new RegExp(
+      String.raw`${NUM}\s*(?:${CUR})?\s+in year\s+(\d+)`, 'gi'))) {
+      const period = Number(m[2]);
+      if (!cashflows.some((c) => c.period === period)) {
+        cashflows.push({ period, amount: m[1].replace(/\s+/g, '') });
+      }
+    }
+    cashflows.sort((a, b) => a.period - b.period);
+    if (cashflows.length === 0) missing.push('cashflow amounts');
+    if (npvPercent === undefined) missing.push('NPV discount rate');
+  }
+
+  if (!hasFinanceWord && lines.length === 0) return null;
+  if (lines.length === 0 && cashflows.length === 0 && !hasNpv) {
+    if (/\binvoice\b|فاتورة/i.test(s)) {
+      missing.push('invoice line quantities and unit prices');
+    } else return null;
+  }
+  return {
+    kind: 'FINANCE_LEDGER', rootAnchor: 'ح-س-ب', currency,
+    lines, discountPercent, taxPercent,
+    claimedSubtotal, claimedDiscount, claimedTax, claimedTotal,
+    cashflows, npvPercent,
+    missingQuantities: missing, rawText: raw, language,
+  };
+}
+
+function extractBeamIR(raw: string, language: IRLanguage): IRBeamSimNode | null {
+  const s = messyPreprocess(raw);
+  const hasBeam = /\bbeam\b|كمرة|جسر|عارضة/i.test(s);
+  if (!hasBeam) return null;
+  const missing: string[] = [];
+  const support = /\bcantilever\b|fixed[- ]free|كابولي|كانتليفر|مثبت من طرف/i.test(s)
+    ? 'cantilever' as const
+    : /simply supported|simple support|pin[- ]roller|بسيطة الارتكاز|بسيط الارتكاز|ارتكاز بسيط/i.test(s)
+      ? 'simply-supported' as const : undefined;
+  if (!support) missing.push('support type (simply-supported or cantilever)');
+
+  const LEN = String.raw`(mm|cm|km|m|meters?|metres?|مم|سم|متر|أمتار|امتار)`;
+  const FORCE = String.raw`(kN|MN|N|newtons?|كيلونيوتن|نيوتن)`;
+  const lengthMatch = s.match(new RegExp(
+    String.raw`(?:span|length|long|طولها|طوله|الطول|البحر)\s*(?:is|of|=|:)?\s*${NUM}\s*${LEN}`, 'i'))
+    ?? s.match(new RegExp(String.raw`${NUM}\s*${LEN}\s*(?:span|beam|كمرة)`, 'i'));
+  const length = lengthMatch
+    ? `${lengthMatch[1].replace(/\s+/g, '')} ${lengthMatch[2]}` : undefined;
+  if (!length) missing.push('beam span/length with unit');
+
+  const pointLoads: Array<{ force: string; position?: string }> = [];
+  const pointRe = new RegExp(
+    String.raw`(?:point load|concentrated load|حمل مركز|حمل نقطي|قوة مركزة)\s*(?:of)?\s*${NUM}\s*${FORCE}([^.;]*)`, 'gi');
+  for (const m of s.matchAll(pointRe)) {
+    const tail = m[3] ?? '';
+    let position: string | undefined;
+    const atMatch = tail.match(new RegExp(
+      String.raw`(?:at|على بعد|عند)\s*${NUM}\s*${LEN}`, 'i'));
+    if (atMatch) position = `${atMatch[1]} ${atMatch[2]}`;
+    else if (/midspan|midpoint|center|centre|المنتصف|منتصف/i.test(tail) && length) {
+      const lm = length.match(/^([\d./]+)\s*(.+)$/)!;
+      position = `${lm[1]}/2 ${lm[2]}`;
+    } else if (/\btip\b|free end|الطرف الحر|عند الطرف/i.test(tail) && length) {
+      position = length;
+    } else if (support === 'cantilever' && /\bend\b/i.test(tail) && length) {
+      position = length;
+    }
+    if (!position) missing.push(`position of point load ${m[1]} ${m[2]}`);
+    pointLoads.push({ force: `${m[1].replace(/\s+/g, '')} ${m[2]}`, position });
+  }
+  // Bare "10 kN at midspan" / "10 kN at 2 m" without the words point load.
+  if (pointLoads.length === 0) {
+    for (const m of s.matchAll(new RegExp(
+      String.raw`${NUM}\s*${FORCE}\s+(?:at|عند)\s+(?:${NUM}\s*${LEN}|(midspan|midpoint|tip|المنتصف|الطرف))`, 'gi'))) {
+      let position: string | undefined;
+      if (m[3] && m[4]) position = `${m[3]} ${m[4]}`;
+      else if (m[5] && length) {
+        position = /tip|الطرف/i.test(m[5]) ? length
+          : `${length.match(/^([\d./]+)/)![1]}/2 ${length.match(/\s(.+)$/)![1]}`;
+      }
+      pointLoads.push({ force: `${m[1]} ${m[2]}`, position });
+    }
+  }
+
+  const udls: Array<{ intensity: string; from?: string; to?: string }> = [];
+  const udlRe = new RegExp(
+    String.raw`(?:udl|uniformly distributed load|distributed load|حمل موزع|حمل منتظم)\s*(?:of)?\s*${NUM}\s*${FORCE}\s*/\s*${LEN}([^.;]*)`, 'gi');
+  for (const m of s.matchAll(udlRe)) {
+    const tail = m[4] ?? '';
+    const range = tail.match(new RegExp(
+      String.raw`(?:from|من)\s*${NUM}\s*${LEN}?\s*(?:to|إلى|الى)\s*${NUM}\s*${LEN}`, 'i'));
+    udls.push({
+      intensity: `${m[1].replace(/\s+/g, '')} ${m[2]}/${m[3]}`,
+      ...(range ? {
+        from: `${range[1]} ${range[2] ?? range[4]}`,
+        to: `${range[3]} ${range[4]}`,
+      } : {}),
+    });
+  }
+  if (pointLoads.length === 0 && udls.length === 0) {
+    missing.push('loads (point load and/or UDL with units)');
+  }
+
+  let section: IRBeamSimNode['section'];
+  const secMatch = s.match(new RegExp(
+    String.raw`(?:section|مقطع)\s*(?:is)?\s*${NUM}\s*${LEN}?\s*x\s*${NUM}\s*${LEN}`, 'i'))
+    ?? s.match(new RegExp(String.raw`${NUM}\s*${LEN}\s*(?:wide|عرض)\s*(?:x|by|و)\s*${NUM}\s*${LEN}\s*(?:deep|depth|ارتفاع|عمق)`, 'i'));
+  if (secMatch) {
+    section = {
+      width: `${secMatch[1]} ${secMatch[2] ?? secMatch[4]}`,
+      height: `${secMatch[3]} ${secMatch[4]}`,
+    };
+  }
+  const eMatch = s.match(new RegExp(
+    String.raw`(?:E|youngs modulus|young's modulus|elastic modulus|معامل المرونة)\s*(?:is|=|:)?\s*${NUM}\s*(GPa|MPa|kPa|Pa|جيجاباسكال|ميجاباسكال)`, 'i'));
+  const youngsModulus = eMatch ? `${eMatch[1]} ${eMatch[2]}` : undefined;
+  const yieldMatch = s.match(new RegExp(
+    String.raw`(?:yield(?: stress| strength)?|إجهاد الخضوع|اجهاد الخضوع)\s*(?:is|=|:)?\s*${NUM}\s*(GPa|MPa|kPa|Pa)`, 'i'));
+  const wantsStress = /\bstress\b|إجهاد|اجهاد/i.test(s);
+  const wantsDeflection = /\bdeflection\b|انحراف|ترخيم/i.test(s);
+  if (wantsStress && !section) missing.push('section dimensions (for stress)');
+  if (wantsDeflection && !section) missing.push('section dimensions (for deflection)');
+  if (wantsDeflection && !youngsModulus) missing.push("Young's modulus E (for deflection)");
+
+  return {
+    kind: 'BEAM_SIM', rootAnchor: 'ج-ه-د', support, length,
+    pointLoads, udls, section, youngsModulus,
+    yieldStress: yieldMatch ? `${yieldMatch[1]} ${yieldMatch[2]}` : undefined,
+    missingQuantities: missing, rawText: raw, language,
+  };
+}
+
+function extractAssignIR(raw: string, language: IRLanguage): IRAssignNode | null {
+  const s = messyPreprocess(raw);
+  const hasAssign = /\bassign\b|\ball ?different\b|\bno two\b.*\b(?:same|share)\b|تعيين|عيّن|عين|كلها مختلفة|مختلفة كلها/i.test(s)
+    || /\b[A-Za-z]\s+in\s*\{[^}]+\}/.test(s);
+  if (!hasAssign) return null;
+  const missing: string[] = [];
+  const variables = new Map<string, Array<string | number>>();
+  const constraints: Array<{
+    id: string; type: string; vars: string[];
+    value?: string | number; values?: Array<string | number>;
+  }> = [];
+  let cSeq = 0;
+  const addConstraint = (
+    type: string, vars: string[],
+    extra?: { value?: string | number; values?: Array<string | number> },
+  ) => constraints.push({ id: `c${++cSeq}`, type, vars, ...extra });
+  const parseValueToken = (t: string): string | number => {
+    const clean = t.trim().replace(/[.\u060C,;]+$/, '');
+    return /^-?\d+(?:\.\d+)?$/.test(clean) ? Number(clean) : clean;
+  };
+  const splitList = (tail: string): string[] => tail
+    .split(/\s*,\s*(?:and\s+)?|\s+and\s+|\s*،\s*|\s+و(?=[\u0621-\u064A0-9])|\s+و\s+/)
+    .map((x) => x.trim().replace(/^(?:and|و)\s+/i, '').replace(/[.!?؟]+$/, '').trim())
+    .filter(Boolean);
+
+  // Explicit domains: "A in {1,2}; B in {2,3}" / "A: 1 or 2"
+  for (const m of s.matchAll(/\b([A-Za-z][\w-]*)\s+in\s*\{([^}]+)\}/g)) {
+    variables.set(m[1], splitList(m[2].replace(/\s+or\s+/gi, ',')).map(parseValueToken));
+  }
+  // "Assign A, B, C to slots 1, 2, 3" / "عيّن أ، ب، ج إلى الخانات 1،2،3"
+  const assignMatch = s.match(
+    /(?:assign|عيّن|عين|تعيين)\s+(.+?)\s+(?:to|into|إلى|الى)\s+(?:the\s+)?(?:slots?|shifts?|values?|rooms?|days?|الخانات|الورديات|القيم|الغرف)?\s*:?\s*([^.;]+)/i);
+  if (assignMatch && variables.size === 0) {
+    const varNames = splitList(assignMatch[1])
+      .map((v) => v.replace(/^(?:each|كل)\s+/i, '').trim()).filter(Boolean);
+    const domain = splitList(assignMatch[2]).map(parseValueToken);
+    if (varNames.length >= 2 && domain.length >= 1) {
+      for (const v of varNames) variables.set(v, [...domain]);
+    }
+  }
+  if (variables.size === 0) {
+    missing.push('variables and their finite domains');
+    return {
+      kind: 'ASSIGN_CSP', rootAnchor: 'ع-ي-ن', variables: [], constraints: [],
+      missingQuantities: missing, rawText: raw, language,
+    };
+  }
+  const varNames = [...variables.keys()];
+  const knownVar = (name: string): string | undefined =>
+    varNames.find((v) => v.toLowerCase() === name.trim().toLowerCase());
+
+  if (/\ball ?different\b|\bno two\b[^.;]*\b(?:same|share)\b|كلها مختلفة|مختلفة كلها|لا يتشارك/i.test(s)) {
+    addConstraint('allDifferent', varNames);
+  }
+  for (const sent of spineSentences(s)) {
+    let m: RegExpMatchArray | null;
+    if ((m = sent.match(/^([A-Za-z][\w-]*|[\u0621-\u064A]+)\s+(?:is\s+)?(?:not|never|cannot be|can't be|ليست|ليس|لا تكون|لا يكون)\s+(.+)$/i))) {
+      const v = knownVar(m[1]);
+      if (v) addConstraint('notIn', [v], { values: splitList(m[2]).map(parseValueToken) });
+      continue;
+    }
+    if ((m = sent.match(/^([A-Za-z][\w-]*|[\u0621-\u064A]+)\s+(?:before|قبل)\s+([A-Za-z][\w-]*|[\u0621-\u064A]+)$/i))) {
+      const a = knownVar(m[1]), b = knownVar(m[2]);
+      if (a && b) addConstraint('before', [a, b]);
+      continue;
+    }
+    if ((m = sent.match(/^([A-Za-z][\w-]*|[\u0621-\u064A]+)\s+(?:after|بعد)\s+([A-Za-z][\w-]*|[\u0621-\u064A]+)$/i))) {
+      const a = knownVar(m[1]), b = knownVar(m[2]);
+      if (a && b) addConstraint('after', [a, b]);
+      continue;
+    }
+    if ((m = sent.match(/^([A-Za-z][\w-]*)\s*!=\s*([A-Za-z][\w-]*)$/))) {
+      const a = knownVar(m[1]), b = knownVar(m[2]);
+      if (a && b) addConstraint('notEqual', [a, b]);
+      continue;
+    }
+    if ((m = sent.match(/^([A-Za-z][\w-]*|[\u0621-\u064A]+)\s+(?:can be|may be|is either|يمكن أن تكون|يمكن ان تكون)\s+(.+)$/i))) {
+      const v = knownVar(m[1]);
+      if (v) {
+        addConstraint('in', [v], {
+          values: splitList(m[2].replace(/\s+or\s+/gi, ',')).map(parseValueToken),
+        });
+      }
+      continue;
+    }
+    if ((m = sent.match(/^([A-Za-z][\w-]*|[\u0621-\u064A]+)\s+(?:is|=|هي|هو)\s+([-\w\u0621-\u064A.]+)$/i))) {
+      const v = knownVar(m[1]);
+      if (v && !/^(?:not|before|after)$/i.test(m[2])) {
+        addConstraint('fixed', [v], { value: parseValueToken(m[2]) });
+      }
+    }
+  }
+  return {
+    kind: 'ASSIGN_CSP', rootAnchor: 'ع-ي-ن',
+    variables: varNames.map((id) => ({ id, domain: variables.get(id)! })),
+    constraints, missingQuantities: missing, rawText: raw, language,
+  };
+}
+
+function extractQuantityClaimsIR(
+  raw: string, language: IRLanguage,
+): IRQuantityClaimsNode | null {
+  const messy = parseMessyQuantityClaims(raw, 'spine-intake', 'USER');
+  if (!messy.messy || messy.claims.length === 0) return null;
+  // Only claim the turn when the prose is genuinely quantity-led:
+  // 2+ claims, or one claim plus a named missing quantity.
+  if (messy.claims.length < 2 && messy.missingQuantities.length === 0) return null;
+  return {
+    kind: 'QUANTITY_CLAIMS', rootAnchor: 'ق-د-ر',
+    claims: messy.claims.map((c) => ({
+      entity: c.entity, attr: c.attr, value: c.value,
+      low: c.low, high: c.high, unit: c.unit, raw: c.raw,
+    })),
+    missingQuantities: messy.missingQuantities,
+    rawText: raw, language,
+  };
+}
+
 /** Single-spine intake: multi-sentence structured problems compile here,
  *  inside the existing normalizer — no parallel router. */
 function extractSpineIntakeIR(raw: string, language: IRLanguage): MizanIR | null {
   return extractMultiSourceIR(raw, language)
+    ?? extractFinanceIR(raw, language)
+    ?? extractBeamIR(raw, language)
+    ?? extractAssignIR(raw, language)
     ?? extractLpIR(raw, language)
     ?? extractNestIR(raw, language)
-    ?? extractCpmIR(raw, language);
+    ?? extractCpmIR(raw, language)
+    ?? extractQuantityClaimsIR(raw, language);
 }
 
 export function normalizeToMizanIR(

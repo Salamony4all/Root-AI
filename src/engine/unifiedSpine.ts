@@ -49,11 +49,12 @@ import {
   stripArabicDefiniteArticle,
 } from './scientificReasoning';
 import { solveLpExact, solveCpmSchedule, solveNest2d } from './craftSolvers';
+import { solveFinanceExact, simulateBeam, solveAssignmentExact } from './craftBranches';
 import {
   auditCrossModal, compilePerceptionToSoilAtoms, sha256HexSync,
 } from './craftBrainBridge';
 import { runUnifiedPipeline } from './unifiedPipeline';
-import type { SoilAtom } from './soilIr';
+import { soilRootOf, type SoilAtom } from './soilIr';
 import { analyzeTabayyun, canonEntity, canonPredicate } from './tabayyun';
 import {
   projectLambdaToArabicRootAlgebra,
@@ -578,6 +579,8 @@ export async function executeUnifiedSpineIR(params: {
   if (
     params.ir.kind === 'LP_OPTIMIZE' || params.ir.kind === 'CPM_SCHEDULE'
     || params.ir.kind === 'NEST_2D' || params.ir.kind === 'MULTI_SOURCE_TABAYYUN'
+    || params.ir.kind === 'FINANCE_LEDGER' || params.ir.kind === 'BEAM_SIM'
+    || params.ir.kind === 'ASSIGN_CSP' || params.ir.kind === 'QUANTITY_CLAIMS'
   ) {
     const ir = params.ir;
     const isAr = ir.language === 'ar';
@@ -729,6 +732,185 @@ export async function executeUnifiedSpineIR(params: {
         perceivedAtoms: atoms,
         svgArtifact: result.cutPlanSvg || undefined,
         exactMathVerified: result.exactMathVerified,
+        verified: false,
+      };
+    }
+
+    if (ir.kind === 'FINANCE_LEDGER') {
+      const result = solveFinanceExact({
+        currency: ir.currency,
+        lines: ir.lines.map((l) => ({ ...l })),
+        discountPercent: ir.discountPercent,
+        taxPercent: ir.taxPercent,
+        claimedSubtotal: ir.claimedSubtotal,
+        claimedDiscount: ir.claimedDiscount,
+        claimedTax: ir.claimedTax,
+        claimedTotal: ir.claimedTotal,
+        cashflows: ir.cashflows.map((c) => ({ ...c })),
+        npvPercent: ir.npvPercent,
+      });
+      const atoms = compilePerceptionToSoilAtoms({
+        visionResults: [{ tool: 'solve.finance', source: 'spine-intake', result }],
+      }).atoms;
+      const npvPart = result.npv
+        ? (isAr
+          ? ` القيمة الحالية الصافية الدقيقة = ${result.npv.npvExact} (مقرّبة ${result.npv.npvRounded}).`
+          : ` Exact NPV = ${result.npv.npvExact} (rounded ${result.npv.npvRounded}).`)
+        : '';
+      const answer = result.status === 'HALT'
+        ? (isAr
+          ? `توقّف الحساب المالي (HALT): ${result.haltReason ?? 'مدخل غير صالح'}. verified: false.`
+          : `Finance HALT: ${result.haltReason ?? 'invalid input'}. verified: false.`)
+        : result.status === 'TAARUD'
+          ? (isAr
+            ? `تَعَارُض (TAARUD): الإجمالي الدقيق = ${result.totalRounded} ${result.currency} (${result.totalCents} سنتًا)، لكن ${result.furqan?.questionAr ?? ''}${npvPart} verified: false.`
+            : `TAARUD: exact total = ${result.totalRounded} ${result.currency} (${result.totalCents} cents), but ${result.furqan?.questionEn ?? ''}${npvPart} verified: false.`)
+          : (isAr
+            ? `مُحْكَم (MUHKAM): الإجمالي الدقيق = ${result.totalRounded} ${result.currency} (${result.totalCents} سنتًا؛ ضريبة ${result.taxCents} سنتًا، خصم ${result.totalDiscountCents} سنتًا). دفتر سنتات متوازن بالضبط (BigInt).${npvPart} verified: false.`
+            : `MUHKAM: exact total = ${result.totalRounded} ${result.currency} (${result.totalCents} cents; tax ${result.taxCents} cents, discount ${result.totalDiscountCents} cents). Cent ledger balances exactly (BigInt).${npvPart} verified: false.`);
+      return {
+        handled: true,
+        status: result.status === 'HALT' ? 'HALT' : 'DEDUCED',
+        answer, arabicText: isAr ? answer : undefined,
+        proofSteps: [
+          `spine-intake FINANCE_LEDGER (${ir.rootAnchor}): ${result.verdict}, totalCents=${result.totalCents}, discrepancies=${result.discrepancies.length}`,
+          `cent ledger balanced exact: ${result.certificate.centLedgerBalanced}`,
+        ],
+        proofHash: result.proofSha256,
+        nextSituationState: baseSit,
+        perceivedAtoms: atoms,
+        exactMathVerified: result.exactMathVerified,
+        verified: false,
+      };
+    }
+
+    if (ir.kind === 'BEAM_SIM') {
+      const result = simulateBeam({
+        support: ir.support, length: ir.length,
+        pointLoads: ir.pointLoads.map((p) => ({ ...p })),
+        udls: ir.udls.map((u) => ({ ...u })),
+        section: ir.section ? { ...ir.section } : undefined,
+        youngsModulus: ir.youngsModulus,
+        yieldStress: ir.yieldStress,
+      });
+      const atoms = compilePerceptionToSoilAtoms({
+        visionResults: [{ tool: 'sim.beam', source: 'spine-intake', result }],
+      }).atoms;
+      const reactionText = result.reactions.leftN !== undefined
+        ? `R_left = ${result.reactions.leftN} N, R_right = ${result.reactions.rightN} N`
+        : `R_fixed = ${result.reactions.fixedN} N, M_fixed = ${result.reactions.fixedEndMomentNm} N·m`;
+      const answer = result.status === 'HALT'
+        ? (isAr
+          ? `توقّف تحليل الكمرة (HALT): ${result.haltReason ?? 'مدخل غير صالح'}. verified: false.`
+          : `Beam HALT: ${result.haltReason ?? 'invalid input'}. verified: false.`)
+        : (isAr
+          ? `تحليل الكمرة الدقيق (${result.support}، البحر ${result.lengthM} م): ${reactionText}. أقصى عزم انحناء = ${result.moment.maxAbsNm} N·m عند x=${result.moment.maxAbsAtM} م، أقصى قص = ${result.shear.maxAbsN} N.${result.stress ? ` أقصى إجهاد = ${result.stress.maxAbsMPa} MPa.` : ''}${result.deflection ? ` أقصى انحراف = ${result.deflection.maxAbsDownwardMm} مم.` : ''} باقي الاتزان الدقيق = ${result.equilibrium.residual}. verified: false.`
+          : `Exact beam analysis (${result.support}, span ${result.lengthM} m): ${reactionText}. Max |moment| = ${result.moment.maxAbsNm} N·m at x=${result.moment.maxAbsAtM} m, max |shear| = ${result.shear.maxAbsN} N.${result.stress ? ` Max stress = ${result.stress.maxAbsMPa} MPa.` : ''}${result.deflection ? ` Max deflection = ${result.deflection.maxAbsDownwardMm} mm.` : ''} Exact equilibrium residual = ${result.equilibrium.residual}. verified: false.`);
+      return {
+        handled: true,
+        status: result.status === 'HALT' ? 'HALT' : 'DEDUCED',
+        answer, arabicText: isAr ? answer : undefined,
+        proofSteps: [
+          `spine-intake BEAM_SIM (${ir.rootAnchor}): ${result.status}, maxMoment=${result.moment.maxAbsNm} N·m, residual=${result.equilibrium.residual}`,
+        ],
+        proofHash: result.proofSha256,
+        nextSituationState: baseSit,
+        perceivedAtoms: atoms,
+        svgArtifact: result.status === 'OK' ? result.beamSvg : undefined,
+        exactMathVerified: result.exactMathVerified,
+        verified: false,
+      };
+    }
+
+    if (ir.kind === 'ASSIGN_CSP') {
+      const result = solveAssignmentExact({
+        variables: ir.variables.map((v) => ({ id: v.id, domain: [...v.domain] })),
+        constraints: ir.constraints.map((c) => ({
+          id: c.id, type: c.type, vars: [...c.vars],
+          value: c.value,
+          values: c.values ? [...c.values] : undefined,
+          tuples: c.tuples ? c.tuples.map((t) => [...t]) : undefined,
+        })),
+      });
+      const atoms = compilePerceptionToSoilAtoms({
+        visionResults: [{ tool: 'solve.assign', source: 'spine-intake', result }],
+      }).atoms;
+      const assignmentText = result.assignment
+        ? Object.entries(result.assignment)
+          .map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ')
+        : '';
+      const answer = result.status === 'FEASIBLE'
+        ? (isAr
+          ? `تعيين ممكن وموثّق الشهادة: ${assignmentText}. كل القيود أُعيد فحصها بالضبط. verified: false.`
+          : `Feasible assignment with re-checked certificate: ${assignmentText}. Every constraint verified exactly. verified: false.`)
+        : result.status === 'UNSAT'
+          ? (isAr
+            ? `غير قابل للإشباع (UNSAT): شاهد أصغري بالاحتواء [${result.witness?.constraintIds.join('، ') ?? ''}] — إزالة أي قيد منه تجعل الباقي قابلًا للإشباع (أُعيد حلّ كل إزالة). verified: false.`
+            : `UNSAT: inclusion-minimal witness [${result.witness?.constraintIds.join(', ') ?? ''}] — removing any one witness constraint makes the remainder satisfiable (each removal re-solved). verified: false.`)
+          : (isAr
+            ? `توقّف التعيين (HALT): ${result.haltReason ?? 'مدخل غير صالح'}. verified: false.`
+            : `Assign HALT: ${result.haltReason ?? 'invalid input'}. verified: false.`);
+      return {
+        handled: true,
+        status: result.status === 'HALT' ? 'HALT' : 'DEDUCED',
+        answer, arabicText: isAr ? answer : undefined,
+        proofSteps: [
+          `spine-intake ASSIGN_CSP (${ir.rootAnchor}): ${result.status}, nodes=${result.search.nodes}, backtracks=${result.search.backtracks}`,
+        ],
+        proofHash: result.proofSha256,
+        nextSituationState: baseSit,
+        perceivedAtoms: atoms,
+        exactMathVerified: result.exactMathVerified,
+        verified: false,
+      };
+    }
+
+    if (ir.kind === 'QUANTITY_CLAIMS') {
+      const ratNum = (s: string): number => {
+        const [n, d] = s.split('/');
+        return Number(n) / Number(d ?? 1);
+      };
+      const atoms: SoilAtom[] = ir.claims.map((c, i) => {
+        const isRange = c.low !== undefined && c.high !== undefined;
+        const mid = isRange
+          ? (ratNum(c.low!) + ratNum(c.high!)) / 2 : ratNum(c.value ?? '0');
+        const half = isRange
+          ? Math.abs(ratNum(c.high!) - ratNum(c.low!)) / 2 : 0;
+        return {
+          id: `SPINE-QTY-${i + 1}`,
+          root: soilRootOf(c.attr), wazn: 'ATTR_VALUE' as const,
+          predicate: c.attr, args: [c.entity], polarity: 'POSITIVE' as const,
+          provenance: {
+            tier: 'USER' as const, source: 'spine-intake',
+            claim: isRange
+              ? `${c.attr} of ${c.entity.replace(/_/g, ' ')} is between ${c.low} and ${c.high} ${c.unit} (range preserved, exact)`
+              : `${c.attr} of ${c.entity.replace(/_/g, ' ')} is ${c.value} ${c.unit} (exact, unit-normalized)`,
+          },
+          verified: false as const,
+          attr: {
+            name: c.attr, value: mid, unit: c.unit,
+            ...(half > 0 ? { uncertainty: half } : {}),
+          },
+        };
+      });
+      const listing = ir.claims.map((c) => c.low !== undefined
+        ? `${c.attr}(${c.entity}) ∈ [${c.low}, ${c.high}] ${c.unit}`
+        : `${c.attr}(${c.entity}) = ${c.value} ${c.unit}`).join('; ');
+      const answer = isAr
+        ? `كميات مُجمّعة بدقة من النثر (وحدات مُطبّعة، المدى محفوظ كمدى لا قيمة مُختلقة): ${listing}. verified: false.`
+        : `Quantities compiled exactly from messy prose (units normalized, ranges preserved as ranges — no fabricated point value): ${listing}. verified: false.`;
+      return {
+        handled: true, status: 'DEDUCED', answer,
+        arabicText: isAr ? answer : undefined,
+        proofSteps: [
+          `spine-intake QUANTITY_CLAIMS (${ir.rootAnchor}): ${ir.claims.length} claim(s) -> SoilAtoms verified:false`,
+        ],
+        proofHash: sha256HexSync(JSON.stringify({
+          kind: ir.kind, claims: ir.claims, raw: ir.rawText,
+        })),
+        nextSituationState: baseSit,
+        perceivedAtoms: atoms,
+        exactMathVerified: true,
         verified: false,
       };
     }

@@ -11,7 +11,7 @@ import { DEFAULT_ARABIC_ONTOLOGY } from './arabicOntology';
 import { DEFAULT_HORN_RULES } from './generalReasoner';
 import { ProofCache } from './proof';
 import { extractOpenWorldClaimsFromWebDoc, WebSotDocument } from './webSot';
-import { isolateLatinInRtl, isPrimarilyArabic } from '../components/AbductiveHypothesesCard';
+import { isolateLatinInRtl, isPrimarilyArabic } from './crossLingual';
 
 const ENRICHED_CORPUS = buildDictionaryEnrichedCorpus(DEFAULT_LEXICON);
 const noopCommit = () => ({ updatedFacts: [], contradiction: false });

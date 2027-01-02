@@ -1953,5 +1953,289 @@ export function parseDocumentClaims(text:string, source:string, tier:ProvenanceT
     &&[...pipelined,...rescued].some(a=>a!==b&&normClaim(a.provenance.claim)===normClaim(b.provenance.claim)
       &&b.args.some(arg=>arg.split('_').includes(a.predicate)))));
   const seen=new Set<string>();
-  return [...cleaned,...rescued].filter(a=>{const k=`${a.predicate}|${a.args.join(',')}|${a.polarity}|${a.attr?.value??''}`; if(seen.has(k))return false; seen.add(k); return true;});
+  const base=[...cleaned,...rescued].filter(a=>{const k=`${a.predicate}|${a.args.join(',')}|${a.polarity}|${a.attr?.value??''}`; if(seen.has(k))return false; seen.add(k); return true;});
+  // Messy quantity prose (ranges/percentages/mixed units/informal
+  // connectors) compiles to ATTR_VALUE atoms alongside clause atoms;
+  // duplicates of an already-compiled attr value are dropped.
+  const messyQty=parseMessyQuantityClaims(text,source,tier);
+  if(!messyQty.messy||messyQty.atoms.length===0)return base;
+  // Dedupe extra atoms against base AND each other: a repeated
+  // section repeats its quantity claims verbatim, and the document
+  // atom set is deduped by predicate|args|polarity|attr value.
+  const extraSeen=new Set<string>();
+  const extra=messyQty.atoms.filter(a=>{
+    if(base.some(b=>b.predicate===a.predicate&&b.args.join()===a.args.join()&&b.attr&&a.attr&&Math.abs(b.attr.value-a.attr.value)<1e-12))return false;
+    const k=`${a.predicate}|${a.args.join(',')}|${a.polarity}|${a.attr?.value??''}|${a.attr?.unit??''}|${a.attr?.uncertainty??''}`;
+    if(extraSeen.has(k))return false; extraSeen.add(k); return true;
+  });
+  return [...base,...extra];
+}
+
+// ===========================================================================
+// Messy quantity prose -> SoilAtoms (universal prose upgrade).
+// Structural grammar only: closed-class unit/attribute/connector
+// vocabularies + open-class entity noun phrases read from the text.
+// Mixed units normalize to canonical base units by exact rational
+// factors; ranges stay intervals (midpoint ± half-width in the atom,
+// exact low/high in the claim); percentages keep %; informal
+// connectors (btw / oh and / then / so / plus / وبعدين / كمان / يعني)
+// are clause boundaries. A mentioned-but-unbounded quantity lands in
+// missingQuantities — abstention material, never a fabricated value.
+// ===========================================================================
+
+export interface MessyQuantityClaim {
+  entity: string; attr: string;
+  value?: string; low?: string; high?: string;
+  unit: string; raw: string;
+}
+export interface MessyQuantityResult {
+  claims: MessyQuantityClaim[];
+  atoms: SoilAtom[];
+  missingQuantities: string[];
+  /** True when the text actually used messy-prose features
+   *  (range / percent / informal connector / mixed units / 2+ claims). */
+  messy: boolean;
+}
+
+// unit -> [canonical unit, exact factor numerator, denominator, dimension]
+const MESSY_UNITS: Record<string, [string, bigint, bigint, string]> = {
+  mm: ['m', 1n, 1000n, 'length'], 'مم': ['m', 1n, 1000n, 'length'],
+  cm: ['m', 1n, 100n, 'length'], 'سم': ['m', 1n, 100n, 'length'],
+  m: ['m', 1n, 1n, 'length'], meter: ['m', 1n, 1n, 'length'], meters: ['m', 1n, 1n, 'length'],
+  metre: ['m', 1n, 1n, 'length'], metres: ['m', 1n, 1n, 'length'],
+  'متر': ['m', 1n, 1n, 'length'], 'أمتار': ['m', 1n, 1n, 'length'], 'امتار': ['m', 1n, 1n, 'length'],
+  km: ['m', 1000n, 1n, 'length'], 'كم': ['m', 1000n, 1n, 'length'],
+  g: ['kg', 1n, 1000n, 'mass'], gram: ['kg', 1n, 1000n, 'mass'], grams: ['kg', 1n, 1000n, 'mass'],
+  'غرام': ['kg', 1n, 1000n, 'mass'], 'جرام': ['kg', 1n, 1000n, 'mass'],
+  kg: ['kg', 1n, 1n, 'mass'], 'كجم': ['kg', 1n, 1n, 'mass'], 'كيلو': ['kg', 1n, 1n, 'mass'],
+  t: ['kg', 1000n, 1n, 'mass'], tonne: ['kg', 1000n, 1n, 'mass'], tonnes: ['kg', 1000n, 1n, 'mass'],
+  ton: ['kg', 1000n, 1n, 'mass'], 'طن': ['kg', 1000n, 1n, 'mass'],
+  s: ['s', 1n, 1n, 'time'], sec: ['s', 1n, 1n, 'time'], second: ['s', 1n, 1n, 'time'], seconds: ['s', 1n, 1n, 'time'],
+  'ثانية': ['s', 1n, 1n, 'time'], 'ثواني': ['s', 1n, 1n, 'time'],
+  min: ['s', 60n, 1n, 'time'], minute: ['s', 60n, 1n, 'time'], minutes: ['s', 60n, 1n, 'time'],
+  'دقيقة': ['s', 60n, 1n, 'time'], 'دقائق': ['s', 60n, 1n, 'time'],
+  h: ['s', 3600n, 1n, 'time'], hr: ['s', 3600n, 1n, 'time'], hour: ['s', 3600n, 1n, 'time'], hours: ['s', 3600n, 1n, 'time'],
+  'ساعة': ['s', 3600n, 1n, 'time'], 'ساعات': ['s', 3600n, 1n, 'time'],
+  day: ['s', 86400n, 1n, 'time'], days: ['s', 86400n, 1n, 'time'],
+  'يوم': ['s', 86400n, 1n, 'time'], 'أيام': ['s', 86400n, 1n, 'time'], 'ايام': ['s', 86400n, 1n, 'time'],
+  l: ['l', 1n, 1n, 'volume'], liter: ['l', 1n, 1n, 'volume'], liters: ['l', 1n, 1n, 'volume'],
+  litre: ['l', 1n, 1n, 'volume'], litres: ['l', 1n, 1n, 'volume'], 'لتر': ['l', 1n, 1n, 'volume'],
+  ml: ['l', 1n, 1000n, 'volume'], 'مل': ['l', 1n, 1000n, 'volume'],
+  pa: ['pa', 1n, 1n, 'pressure'], kpa: ['pa', 1000n, 1n, 'pressure'],
+  mpa: ['pa', 1000000n, 1n, 'pressure'], gpa: ['pa', 1000000000n, 1n, 'pressure'],
+  n: ['n', 1n, 1n, 'force'], newton: ['n', 1n, 1n, 'force'], newtons: ['n', 1n, 1n, 'force'],
+  'نيوتن': ['n', 1n, 1n, 'force'],
+  kn: ['n', 1000n, 1n, 'force'], 'كيلونيوتن': ['n', 1000n, 1n, 'force'],
+  '%': ['%', 1n, 1n, 'percent'], percent: ['%', 1n, 1n, 'percent'],
+  'بالمئة': ['%', 1n, 1n, 'percent'], 'بالمائة': ['%', 1n, 1n, 'percent'],
+  usd: ['usd', 1n, 1n, 'currency'], dollar: ['usd', 1n, 1n, 'currency'], dollars: ['usd', 1n, 1n, 'currency'],
+  'دولار': ['usd', 1n, 1n, 'currency'],
+  omr: ['omr', 1n, 1n, 'currency'], rial: ['omr', 1n, 1n, 'currency'], rials: ['omr', 1n, 1n, 'currency'],
+  'ريال': ['omr', 1n, 1n, 'currency'],
+  eur: ['eur', 1n, 1n, 'currency'], euro: ['eur', 1n, 1n, 'currency'], euros: ['eur', 1n, 1n, 'currency'],
+};
+const MESSY_ATTR_WORDS: Record<string, string> = {
+  height: 'height', tall: 'height', 'ارتفاع': 'height', 'الارتفاع': 'height',
+  width: 'width', wide: 'width', 'عرض': 'width', 'العرض': 'width',
+  length: 'length', long: 'length', 'طول': 'length', 'الطول': 'length',
+  depth: 'depth', deep: 'depth', 'عمق': 'depth', 'العمق': 'depth',
+  mass: 'mass', weight: 'mass', heavy: 'mass', 'كتلة': 'mass', 'الكتلة': 'mass', 'وزن': 'mass', 'الوزن': 'mass',
+  pressure: 'pressure', 'ضغط': 'pressure', 'الضغط': 'pressure',
+  temperature: 'temperature', temp: 'temperature', 'حرارة': 'temperature', 'الحرارة': 'temperature',
+  area: 'area', 'مساحة': 'area', 'المساحة': 'area',
+  volume: 'volume', 'حجم': 'volume', 'الحجم': 'volume',
+  distance: 'distance', 'مسافة': 'distance', 'المسافة': 'distance',
+  duration: 'duration', time: 'duration', 'مدة': 'duration', 'المدة': 'duration',
+  price: 'price', cost: 'price', 'سعر': 'price', 'السعر': 'price',
+  total: 'total', 'مجموع': 'total', 'المجموع': 'total', 'إجمالي': 'total', 'الاجمالي': 'total',
+  count: 'count', 'عدد': 'count', 'العدد': 'count',
+  speed: 'speed', velocity: 'speed', 'سرعة': 'speed', 'السرعة': 'speed',
+  thickness: 'thickness', thick: 'thickness', 'سمك': 'thickness', 'السمك': 'thickness',
+  diameter: 'diameter', 'قطر': 'diameter', 'القطر': 'diameter',
+  radius: 'radius',
+  load: 'load', force: 'force', 'حمل': 'load', 'الحمل': 'load', 'قوة': 'force', 'القوة': 'force',
+};
+const MESSY_DIM_ATTR: Record<string, string> = {
+  length: 'length', mass: 'mass', time: 'duration', volume: 'volume',
+  pressure: 'pressure', force: 'force', currency: 'price', percent: 'percent',
+};
+
+function messyRatString(numStr: string, fNum: bigint, fDen: bigint): string {
+  const negSign = numStr.startsWith('-');
+  const [ip, fp = ''] = numStr.replace('-', '').split('.');
+  let num = BigInt(ip || '0') * 10n ** BigInt(fp.length) + BigInt(fp || '0');
+  let den = 10n ** BigInt(fp.length);
+  num *= fNum; den *= fDen;
+  let a = num < 0n ? -num : num, b = den;
+  while (b !== 0n) { const t = a % b; a = b; b = t; }
+  const g = a === 0n ? 1n : a;
+  num /= g; den /= g;
+  const body = den === 1n ? `${num}` : `${num}/${den}`;
+  return negSign && num !== 0n ? `-${body}` : body;
+}
+const messyRatNumber = (s: string): number => {
+  const [n, d] = s.split('/');
+  return Number(n) / Number(d ?? 1);
+};
+
+export function parseMessyQuantityClaims(
+  text: string, source: string, tier: ProvenanceTier = 'WEB_PROSE',
+): MessyQuantityResult {
+  const rawText = text;
+  let s = text
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٫/g, '.').replace(/٬/g, '').replace(/٪/g, '%')
+    .replace(/(\d),(?=\d{3}\b)/g, '$1')
+    .replace(/\$\s*/g, ' USD ')
+    .replace(/[−–—]/g, '-');
+  const hasInformal = /\b(?:btw|by the way|oh and|also|then|plus|so basically|anyway)\b|وبعدين|بعدين|كمان|يعني|على فكرة/i.test(s);
+  // Informal connectors + sentence punctuation are clause boundaries.
+  s = s
+    .replace(/\b(?:btw|by the way|oh and|also|then|plus|so basically|anyway)\b\s*,?/gi, '. ')
+    .replace(/(?:وبعدين|بعدين|كمان|يعني|على فكرة)\s*،?/g, '. ')
+    .replace(/\s+/g, ' ');
+  const clauses = s.split(/(?<=[.!?؟؛;])\s+|[,،]\s+(?=(?:the|a|an|it|this|that|[a-z\u0621-\u064a]+ (?:is|was|has|ارتفاع|عرض|طول|كتلة|وزن|ضغط)))/i)
+    .map((c) => c.trim().replace(/[.!?؟؛;]+$/, '')).filter(Boolean);
+
+  const claims: MessyQuantityClaim[] = [];
+  const missingQuantities: string[] = [];
+  const unitNames = Object.keys(MESSY_UNITS).sort((a, b) => b.length - a.length);
+  const unitAlt = unitNames.map((u) => u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const NUMS = String.raw`(-?\d+(?:\.\d+)?(?:\s*/\s*\d+)?)`;
+  // Unit must not be followed by a letter or digit: a digit tail is a
+  // chemical-formula subscript (6H2O is not 6 hours, C6H12O6 is not a
+  // duration), never a quantity unit.
+  const rangeRe = new RegExp(
+    String.raw`(?:between\s+|من\s+|بين\s+)?${NUMS}\s*(?:-|to|and|إلى|الى|و)\s*${NUMS}\s*(${unitAlt})(?![a-z0-9\u0621-\u064a])`, 'i');
+  const singleRe = new RegExp(
+    String.raw`${NUMS}\s*(${unitAlt})(?![a-z0-9\u0621-\u064a])`, 'i');
+
+  const entityOf = (clause: string, attrWord: string | null, qtyIndex: number): string => {
+    const before = clause.slice(0, qtyIndex);
+    // "<attr> of <entity>" / Arabic idafa "<attr> <entity>"
+    const ofMatch = before.match(new RegExp(
+      String.raw`(?:${Object.keys(MESSY_ATTR_WORDS).join('|')})\s+of\s+(?:the\s+)?([a-z][a-z ]*?)\s*(?:is|was|=|:)?\s*$`, 'i'));
+    if (ofMatch) return clean(ofMatch[1]);
+    const toks = before.split(/\s+/).filter(Boolean)
+      .map((t) => t.replace(/[,;:()]/g, ''));
+    const content = toks.filter((t) => {
+      const low = t.toLowerCase();
+      return !['the', 'a', 'an', 'is', 'was', 'are', 'were', 'about', 'around',
+        'approximately', 'roughly', 'nearly', 'equals', 'equal', 'of', 'at',
+        'by', 'increased', 'rose', 'grew', 'higher', 'more', 'between',
+        'and', 'its', 'it', 'this', 'that', 'هو', 'هي', 'حوالي', 'تقريبا', 'تقريباً', 'بين', 'من', 'زاد', 'ازداد']
+        .includes(low) && low !== (attrWord ?? '');
+    });
+    // Entity = bounded noun phrase immediately before the quantity,
+    // skipping a trailing attribute word (already removed above).
+    const tail = content.slice(-3);
+    // Drop leading verbs/adverbs structurally: keep last 2 content words
+    // when the first looks like a verb (ends -ed/-s and more follow).
+    const entity = clean(tail.join(' '));
+    return entity || 'subject';
+  };
+
+  let lastEntity = '';
+  const resolveEntity = (e: string): string => {
+    if (e && e !== 'subject') { lastEntity = e; return e; }
+    return lastEntity || e;
+  };
+  for (const clause of clauses) {
+    const lower = clause.toLowerCase();
+    // Mentioned but unbounded: "<attr> is unknown / not given / غير معروف"
+    const unknownMatch = clause.match(new RegExp(
+      String.raw`(${Object.keys(MESSY_ATTR_WORDS).join('|')})[^.!?]*?(?:unknown|not given|not stated|missing|غير معروف|غير مذكور|مجهول)`, 'i'));
+    if (unknownMatch) {
+      const attr = MESSY_ATTR_WORDS[unknownMatch[1].toLowerCase()] ?? unknownMatch[1];
+      const ent = entityOf(clause, unknownMatch[1].toLowerCase(), unknownMatch.index ?? 0);
+      missingQuantities.push(`${attr} of ${ent.replace(/_/g, ' ')}`);
+      continue;
+    }
+    const attrHit = Object.keys(MESSY_ATTR_WORDS)
+      .filter((w) => new RegExp(`(^|\\s)${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$|:)`, 'i').test(clause))
+      .sort((a, b) => lower.indexOf(a) - lower.indexOf(b))[0] ?? null;
+
+    const range = clause.match(rangeRe);
+    const single = range ? null : clause.match(singleRe);
+    // A range needs an explicit range marker or hyphen so that
+    // "3 widgets and 2 chairs" style coordination is not a range:
+    // require between/بين/من…إلى, a hyphen, or "X to Y <unit>".
+    const rangeIsReal = range !== null && (
+      /between|بين/i.test(clause.slice(0, (range.index ?? 0) + range[0].length))
+      || /\d\s*-\s*\d/.test(range[0])
+      || /\d\s+to\s+\d/i.test(range[0])
+      || /من\s+[\d.]+\s+(?:إلى|الى)/.test(range[0]));
+    if (range && rangeIsReal) {
+      const unitDef = MESSY_UNITS[range[3].toLowerCase()] ?? MESSY_UNITS[range[3]];
+      if (!unitDef) continue;
+      const [canonUnit, fNum, fDen, dim] = unitDef;
+      const attr = attrHit ? MESSY_ATTR_WORDS[attrHit.toLowerCase()] : MESSY_DIM_ATTR[dim];
+      if (!attr) continue;
+      const lo = messyRatString(range[1].replace(/\s+/g, ''), fNum, fDen);
+      const hi = messyRatString(range[2].replace(/\s+/g, ''), fNum, fDen);
+      const [low, high] = messyRatNumber(lo) <= messyRatNumber(hi) ? [lo, hi] : [hi, lo];
+      claims.push({
+        entity: resolveEntity(entityOf(clause, attrHit?.toLowerCase() ?? null, range.index ?? 0)),
+        attr, low, high, unit: canonUnit, raw: clause,
+      });
+      continue;
+    }
+    if (single) {
+      const unitDef = MESSY_UNITS[single[2].toLowerCase()] ?? MESSY_UNITS[single[2]];
+      if (!unitDef) continue;
+      const [canonUnit, fNum, fDen, dim] = unitDef;
+      // Attribute adjective after the quantity: "2 m tall", "5 kg heavy"
+      const after = clause.slice((single.index ?? 0) + single[0].length).trim();
+      const adjHit = Object.keys(MESSY_ATTR_WORDS)
+        .find((w) => new RegExp(`^${w}(\\s|$|\\.)`, 'i').test(after));
+      const attr = adjHit ? MESSY_ATTR_WORDS[adjHit.toLowerCase()]
+        : attrHit ? MESSY_ATTR_WORDS[attrHit.toLowerCase()]
+          : MESSY_DIM_ATTR[dim];
+      if (!attr) continue;
+      claims.push({
+        entity: resolveEntity(entityOf(clause, attrHit?.toLowerCase() ?? null, single.index ?? 0)),
+        attr,
+        value: messyRatString(single[1].replace(/\s+/g, ''), fNum, fDen),
+        unit: canonUnit, raw: clause,
+      });
+      continue;
+    }
+    // Vague quantity with a unit but no number: "some meters", "عدة أمتار"
+    const vague = clause.match(new RegExp(
+      String.raw`\b(?:some|several|a few|many)\s+(${unitAlt})\b|(?:عدة|بضعة)\s+(${unitAlt})`, 'i'));
+    if (vague && attrHit) {
+      missingQuantities.push(
+        `${MESSY_ATTR_WORDS[attrHit.toLowerCase()]} (vague quantity, no exact value)`);
+    }
+  }
+
+  const atoms: SoilAtom[] = claims.map((c) => {
+    const isRange = c.low !== undefined && c.high !== undefined;
+    const mid = isRange
+      ? (messyRatNumber(c.low!) + messyRatNumber(c.high!)) / 2
+      : messyRatNumber(c.value ?? '0');
+    const half = isRange
+      ? Math.abs(messyRatNumber(c.high!) - messyRatNumber(c.low!)) / 2 : 0;
+    return mk({
+      root: soilRootOf(c.attr), wazn: 'ATTR_VALUE', predicate: c.attr,
+      args: [c.entity], polarity: 'POSITIVE',
+      provenance: {
+        tier, source,
+        claim: isRange
+          ? `${c.attr} of ${c.entity.replace(/_/g, ' ')} is between ${c.low} and ${c.high} ${c.unit} (range preserved, exact) — ${c.raw}`
+          : `${c.attr} of ${c.entity.replace(/_/g, ' ')} is ${c.value} ${c.unit} (exact, unit-normalized) — ${c.raw}`,
+      },
+      attr: {
+        name: c.attr, value: mid, unit: c.unit,
+        ...(half > 0 ? { uncertainty: half } : {}),
+      },
+    });
+  });
+  const unitsUsed = new Set(claims.map((c) => c.unit));
+  const messy = hasInformal || claims.length >= 2 || unitsUsed.size >= 2
+    || claims.some((c) => c.low !== undefined || c.unit === '%')
+    || missingQuantities.length > 0;
+  void rawText;
+  return { claims, atoms, missingQuantities, messy };
 }

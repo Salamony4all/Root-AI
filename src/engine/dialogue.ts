@@ -10560,10 +10560,13 @@ async function processDialogueTurnCore(
         let spineArtifact: CraftArtifact | undefined;
         if (activeSpineRes.svgArtifact) {
           const toolOrigin = canonicalIR.kind === 'CPM_SCHEDULE' ? 'solve.cpm'
-            : canonicalIR.kind === 'NEST_2D' ? 'solve.nest2d' : 'unified-spine';
+            : canonicalIR.kind === 'NEST_2D' ? 'solve.nest2d'
+            : canonicalIR.kind === 'BEAM_SIM' ? 'sim.beam' : 'unified-spine';
           const ingestedSvg = await ingestFileIntoCraftWorkspace(
             spineWs,
-            canonicalIR.kind === 'CPM_SCHEDULE' ? 'spine-cpm-gantt.svg' : 'spine-nest2d-cutplan.svg',
+            canonicalIR.kind === 'CPM_SCHEDULE' ? 'spine-cpm-gantt.svg'
+              : canonicalIR.kind === 'BEAM_SIM' ? 'spine-beam-shear-bending.svg'
+              : 'spine-nest2d-cutplan.svg',
             new TextEncoder().encode(activeSpineRes.svgArtifact),
             toolOrigin,
           );

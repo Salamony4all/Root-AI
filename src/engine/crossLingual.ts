@@ -210,3 +210,47 @@ export function compactThinkingTraceForStorage(
       : undefined,
   };
 }
+
+// Bidi direction and mixed-script rendering guards (moved from pragmatics.ts;
+// pragmatics re-exports these so existing imports keep working).
+
+/**
+ * Wraps embedded Latin tokens in Unicode LTR isolates so RTL lines never
+ * reverse clause order or flip trailing punctuation.
+ */
+export function isolateLatinInRtl(text: string): string {
+  return text.replace(/[A-Za-z][A-Za-z0-9_./:-]*/g, (match) => {
+    const trail = match.match(/[.,;:!?]+$/)?.[0] ?? '';
+    const core = trail ? match.slice(0, -trail.length) : match;
+    return core ? `\u2066${core}\u2069${trail}` : match;
+  });
+}
+
+/**
+ * True when a diagnostic banner is framed in English even if it quotes
+ * Arabic tokens, so it must not render inside an RTL container.
+ */
+export function isEnglishDiagnosticText(text: string): boolean {
+  const trimmed = text.trim();
+  const stripped = trimmed.replace(/^(?:\d+\.\s*)?(?:\[(?:VERIFIED|HALTED|DEDUCED)\]\s*)?/, '');
+  return /^(?:(?:STRICT\s+)?UNKNOWN\b|REFUTED\b|Arabic Core HALT:|Unvoweled OOV halt:|Lexical OOV halt:|CONTRADICTION(?:_|\s+)HALT:|AMBIGUOUS_TIE HALT:|Self-Teaching Rule HALT:|Paragraph Execution\b|Insufficient evidence\b|No matching\b|I cannot\b|Cannot\b|Error:|Warning:)/i.test(
+    stripped
+  );
+}
+
+/**
+ * True when a text block is predominantly Arabic (and not an English
+ * diagnostic banner) so it belongs in a dir="rtl" lang="ar" container.
+ */
+export function isPrimarilyArabic(text: string): boolean {
+  if (isEnglishDiagnosticText(text)) return false;
+  const arMatches = text.match(/[\u0600-\u06FF]/g);
+  if (!arMatches || arMatches.length === 0) return false;
+  const latinMatches = text.match(/[A-Za-z]/g);
+  const latinCount = latinMatches ? latinMatches.length : 0;
+  return arMatches.length >= latinCount;
+}
+
+export function resolveTextDirection(text: string): 'rtl' | 'ltr' {
+  return isPrimarilyArabic(text) ? 'rtl' : 'ltr';
+}

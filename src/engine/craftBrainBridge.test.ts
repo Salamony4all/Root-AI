@@ -225,12 +225,12 @@ test('craft.link DAG: cycle HALT zero mutation, atomic rollback, undo/redo', () 
     (redone.workspace.nodes.audit.value as { verdict: string }).verdict, 'MUHKAM');
 });
 
-test('bilingual planner routing, registry 80, MCP sync, runtime audit/link', async () => {
+test('bilingual planner routing, registry 83, MCP sync, runtime audit/link', async () => {
   const names = CRAFT_TOOL_REGISTRY.map((t) => t.name);
-  assert.equal(names.length, 80);
+  assert.equal(names.length, 83);
   for (const n of ['audit.cross_modal', 'craft.link']) assert.ok(names.includes(n), n);
   const mcp = listMcpTools(CRAFT_TOOL_REGISTRY);
-  assert.equal(mcp.length, 80);
+  assert.equal(mcp.length, 83);
   assert.ok(mcp.every((t) => /^[a-z0-9_]+$/.test(t.name)));
   const compact = listMcpTools(CRAFT_TOOL_REGISTRY, { compact: true }).map((t) => t.name);
   for (const n of ['audit_cross_modal', 'craft_link']) assert.ok(compact.includes(n), n);
