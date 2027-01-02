@@ -492,6 +492,9 @@ test('benchmark: 13 cases live, hallucinations 0, bundle reproducible', async ()
     run1.cases.filter((c) => !c.passed)
       .map((c) => `${c.id}: ${c.output}`).join('\n'));
   assert.equal(run1.hallucinations, 0);
+  // Benchmark drawer chrome is 100% English (Arabic input still exercised).
+  assert.ok(run1.cases.every((c) => !/[\u0621-\u064A]/.test(c.title)),
+    run1.cases.map((c) => c.title).join(' | '));
   assert.equal(run1.verified, false);
   assert.match(run1.bundleSha256, /^[0-9a-f]{64}$/);
   assert.equal(run1.bundleSha256, run2.bundleSha256);
@@ -502,4 +505,46 @@ test('benchmark: 13 cases live, hallucinations 0, bundle reproducible', async ()
   ]) {
     assert.ok(run1.cases.some((c) => c.id === id && c.passed), id);
   }
+});
+
+test('assign where-clause: domain stops at where, all comma constraints enforced', async () => {
+  const { ir, res } = await spine(
+    'Assign Alice, Bob, Carol to shifts Morning, Evening, Night where '
+    + 'Alice != Bob, Bob != Carol, Carol != Alice, Alice = Morning.');
+  assert.equal(ir.kind, 'ASSIGN_CSP');
+  if (ir.kind === 'ASSIGN_CSP') {
+    assert.deepEqual(ir.variables.map((v) => v.domain),
+      [['Morning', 'Evening', 'Night'], ['Morning', 'Evening', 'Night'],
+       ['Morning', 'Evening', 'Night']]);
+    assert.equal(ir.constraints.length, 4);
+    const solved = solveAssignmentExact({
+      variables: ir.variables.map((v) => ({ id: v.id, domain: [...v.domain] })),
+      constraints: ir.constraints.map((c) => ({
+        id: c.id, type: c.type, vars: [...c.vars], value: c.value,
+        values: c.values ? [...c.values] : undefined,
+        tuples: c.tuples ? c.tuples.map((x) => [...x]) : undefined,
+      })),
+    });
+    assert.equal(solved.status, 'FEASIBLE');
+    assert.equal(solved.certificate?.constraintChecks.length, 4);
+    assert.ok(solved.certificate?.constraintChecks.every((c) => c.ok));
+    assert.equal(solved.assignment?.Alice, 'Morning');
+    assert.deepEqual(
+      new Set([solved.assignment?.Bob, solved.assignment?.Carol]),
+      new Set(['Evening', 'Night']));
+  }
+  assert.equal(res.status, 'DEDUCED');
+  assert.match(res.answer, /Alice = "Morning"/);
+
+  const unsat = await spine(
+    'Assign A, B, C, D to shifts Day, Night where A != B, A != C, B != C');
+  assert.equal(unsat.ir.kind, 'ASSIGN_CSP');
+  if (unsat.ir.kind === 'ASSIGN_CSP') {
+    assert.equal(unsat.ir.constraints.length, 3);
+    assert.ok(unsat.ir.variables.every(
+      (v) => v.domain.join() === 'Day,Night'));
+  }
+  assert.equal(unsat.res.status, 'HALT');
+  assert.match(unsat.res.answer, /UNSAT/);
+  assert.match(unsat.res.answer, /witness/);
 });

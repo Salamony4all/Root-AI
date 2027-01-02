@@ -689,7 +689,7 @@ export async function executeUnifiedSpineIR(params: {
         ? `مدة المشروع الدقيقة = ${result.makespan} ${ir.unit}. المسار الحرج: ${result.criticalPath.join(' -> ')}.${result.deadlineCheck ? ` الموعد النهائي ${result.deadlineCheck.deadline}: ${overdue ? 'تَعَارُض (TAARUD) — متأخر' : 'مُحْكَم (MUHKAM) — في الموعد'}، الفائض الدقيق ${result.deadlineCheck.slack}.` : ''}${furqan ? ` الفُرْقَان: ${furqan.questionAr}` : ''} verified: false.`
         : `Exact makespan = ${result.makespan} ${ir.unit}. Critical path: ${result.criticalPath.join(' -> ')}.${result.deadlineCheck ? ` Deadline ${result.deadlineCheck.deadline}: ${overdue ? 'TAARUD — overdue' : 'MUHKAM — on time'}, exact slack ${result.deadlineCheck.slack}.` : ''}${furqan ? ` Furqan: ${furqan.questionEn}` : ''} verified: false.`;
       return {
-        handled: true, status: 'DEDUCED', answer,
+        handled: true, status: overdue ? 'HALT' : 'DEDUCED', answer,
         arabicText: isAr ? answer : undefined,
         proofSteps: [
           `spine-intake CPM_SCHEDULE (${ir.rootAnchor}): makespan ${result.makespan} ${ir.unit}, critical ${result.criticalPath.join('->')}`,
@@ -770,7 +770,7 @@ export async function executeUnifiedSpineIR(params: {
             : `MUHKAM: exact total = ${result.totalRounded} ${result.currency} (${result.totalCents} cents; tax ${result.taxCents} cents, discount ${result.totalDiscountCents} cents). Cent ledger balances exactly (BigInt).${npvPart} verified: false.`);
       return {
         handled: true,
-        status: result.status === 'HALT' ? 'HALT' : 'DEDUCED',
+        status: result.status === 'OK' ? 'DEDUCED' : 'HALT',
         answer, arabicText: isAr ? answer : undefined,
         proofSteps: [
           `spine-intake FINANCE_LEDGER (${ir.rootAnchor}): ${result.verdict}, totalCents=${result.totalCents}, discrepancies=${result.discrepancies.length}`,
@@ -852,7 +852,7 @@ export async function executeUnifiedSpineIR(params: {
             : `Assign HALT: ${result.haltReason ?? 'invalid input'}. verified: false.`);
       return {
         handled: true,
-        status: result.status === 'HALT' ? 'HALT' : 'DEDUCED',
+        status: result.status === 'FEASIBLE' ? 'DEDUCED' : 'HALT',
         answer, arabicText: isAr ? answer : undefined,
         proofSteps: [
           `spine-intake ASSIGN_CSP (${ir.rootAnchor}): ${result.status}, nodes=${result.search.nodes}, backtracks=${result.search.backtracks}`,
@@ -930,7 +930,7 @@ export async function executeUnifiedSpineIR(params: {
       : `Multi-source Tabayyun: ${verdict} — muhkam ${report?.counts.muhkam ?? 0}, mutashabih ${report?.counts.mutashabih ?? 0}, taarud ${report?.counts.taarud ?? 0}.${furqan ? ` Furqan: ${furqan.questionEn}` : ''} verified: false.`;
     return {
       handled: true,
-      status: verdict === 'HALT' ? 'HALT' : 'DEDUCED',
+      status: verdict === 'MUHKAM' ? 'DEDUCED' : 'HALT',
       answer,
       arabicText: isAr ? answer : undefined,
       proofSteps: [

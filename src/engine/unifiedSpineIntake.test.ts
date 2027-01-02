@@ -295,3 +295,45 @@ test('sealed audit 56f336d: bare-unit guard, compact nest, CPM yield, Gantt padd
       `right margin ${Number(vb[1]) - 710}px`);
   }
 });
+
+test('spine-direct dialogue: beam/finance/assign bypass planner boilerplate', async () => {
+  const turn = (userInput: string) => processDialogueTurn({
+    userInput,
+    state: createInitialDiscourseState(),
+    facts: [], rules: DEFAULT_HORN_RULES, corpus: DEFAULT_LEXICON,
+    proofCache: new ProofCache(),
+    onCommitVerifiedRun: () => ({ committedFact: undefined, duplicate: false, updatedFacts: [] }),
+  });
+
+  const beam = await turn(
+    'Simply supported beam length 10 m with point load 20 kN at 3 m '
+    + 'and distributed load 4 kN/m.');
+  assert.doesNotMatch(beam.assistantMessage.text, /Compiled and verified/);
+  assert.match(beam.assistantMessage.text, /34000/);
+  assert.match(beam.assistantMessage.text, /26000/);
+  assert.match(beam.assistantMessage.text, /84500/);
+  assert.equal(beam.assistantMessage.status, 'DEDUCED');
+  assert.equal(
+    beam.assistantMessage.craftArtifact?.fileName,
+    'sim-beam-shear-bending.svg');
+  assert.equal(beam.assistantMessage.craftArtifact?.mimeType, 'image/svg+xml');
+
+  const invoice = await turn(
+    'Audit invoice: 3 units at $12.50, 2 units at $8.25, tax 10%, '
+    + 'claimed total $59.41.');
+  assert.doesNotMatch(invoice.assistantMessage.text, /Compiled and verified/);
+  assert.match(invoice.assistantMessage.text, /TAARUD/);
+  assert.match(invoice.assistantMessage.text, /5940 cents|59\.40|297\/5/);
+  assert.match(invoice.assistantMessage.text, /1\/100|one cent/);
+  assert.equal(invoice.assistantMessage.status, 'HALTED');
+  assert.notEqual(invoice.assistantMessage.status, 'VERIFIED');
+
+  const assign = await turn(
+    'Assign Alice, Bob, Carol to shifts Morning, Evening, Night where '
+    + 'Alice != Bob, Bob != Carol, Carol != Alice, Alice = Morning.');
+  assert.doesNotMatch(assign.assistantMessage.text, /Compiled and verified/);
+  assert.match(assign.assistantMessage.text, /Alice = "Morning"/);
+  assert.match(assign.assistantMessage.text, /Bob = "(Evening|Night)"/);
+  assert.match(assign.assistantMessage.text, /Carol = "(Evening|Night)"/);
+  assert.equal(assign.assistantMessage.status, 'DEDUCED');
+});

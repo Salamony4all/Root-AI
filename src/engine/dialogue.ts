@@ -4509,7 +4509,38 @@ async function processDialogueTurnCore(
       };
     }
 
-    const craftIntent = parseCraftCommandIntent(originalRawInput, nextState.craftWorkspace);
+    // Spine-intake solver nodes (LP/CPM/nest/multi-source/finance/beam/
+    // assign) answer directly through executeUnifiedSpineIR below with
+    // exact figures + honest status; the NL goal planner must not
+    // intercept them with generic boilerplate (or mark TAARUD VERIFIED).
+    // Explicit /craft goals still go through the planner unchanged.
+    const spineSolverKinds = new Set([
+      'LP_OPTIMIZE', 'CPM_SCHEDULE', 'NEST_2D', 'MULTI_SOURCE_TABAYYUN',
+      'FINANCE_LEDGER', 'BEAM_SIM', 'ASSIGN_CSP',
+    ]);
+    const spineSolverIR = originalRawInput.trim().startsWith('/')
+      ? null
+      : normalizeToMizanIR(originalRawInput, enrichedCorpus);
+    const parsedCraftIntent = parseCraftCommandIntent(
+      originalRawInput, nextState.craftWorkspace);
+    // A clean (complete) solver node always goes to the spine. An
+    // incomplete one (missing quantities) also abstains via the spine —
+    // unless it is really a multi-step Craft goal that merely mentions
+    // e.g. an invoice total, which the planner must still execute.
+    const spineSolverMissing = spineSolverIR
+      && 'missingQuantities' in spineSolverIR
+      ? spineSolverIR.missingQuantities.length : 0;
+    const multiStepCraftGoal = parsedCraftIntent?.kind === 'CRAFT_GOAL'
+      && parsedCraftIntent.plan.steps.length > 1;
+    // An incomplete solver shape over a populated workspace is usually a
+    // question about an attached artifact ("What is the total in the
+    // invoice?") — let the brain loop / grounder answer from perception.
+    const workspaceHasData = (nextState.craftWorkspace?.artifacts.length ?? 0) > 0
+      || (nextState.craftWorkspace?.perceivedAtoms?.length ?? 0) > 0;
+    const craftIntent = spineSolverIR && spineSolverKinds.has(spineSolverIR.kind)
+      && !(spineSolverMissing > 0 && (multiStepCraftGoal || workspaceHasData))
+      ? null
+      : parsedCraftIntent;
     if (craftIntent) {
       const currentWs = nextState.craftWorkspace ?? createEmptyCraftWorkspace();
       const craftOut = await executeCraftCommand(
@@ -10565,8 +10596,8 @@ async function processDialogueTurnCore(
           const ingestedSvg = await ingestFileIntoCraftWorkspace(
             spineWs,
             canonicalIR.kind === 'CPM_SCHEDULE' ? 'spine-cpm-gantt.svg'
-              : canonicalIR.kind === 'BEAM_SIM' ? 'spine-beam-shear-bending.svg'
-              : 'spine-nest2d-cutplan.svg',
+              : canonicalIR.kind === 'BEAM_SIM' ? 'sim-beam-shear-bending.svg'
+              : 'spine-nest-cut-plan.svg',
             new TextEncoder().encode(activeSpineRes.svgArtifact),
             toolOrigin,
           );

@@ -576,7 +576,7 @@ export async function runUnifiedCapabilitiesBenchmark():
   // 2. AR LP: multi-word idafa item names + bare singular unit (=1).
   await runCase(
     'unified-ar-lp-multiword-bare-singular',
-    'AR LP bare singular + multi-word items (صندوق تمر / علبة عسل)',
+    'Arabic LP bare singular + multi-word items',
     'irNormalizer.extractLpIR structural grammar -> unifiedSpine -> solveLpExact',
     async () => {
       const { ir, res } = await spine(

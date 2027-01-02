@@ -2365,7 +2365,7 @@ function extractAssignIR(raw: string, language: IRLanguage): IRAssignNode | null
   }
   // "Assign A, B, C to slots 1, 2, 3" / "عيّن أ، ب، ج إلى الخانات 1،2،3"
   const assignMatch = s.match(
-    /(?:assign|عيّن|عين|تعيين)\s+(.+?)\s+(?:to|into|إلى|الى)\s+(?:the\s+)?(?:slots?|shifts?|values?|rooms?|days?|الخانات|الورديات|القيم|الغرف)?\s*:?\s*([^.;]+)/i);
+    /(?:assign|عيّن|عين|تعيين)\s+(.+?)\s+(?:to|into|إلى|الى)\s+(?:the\s+)?(?:slots?|shifts?|values?|rooms?|days?|الخانات|الورديات|القيم|الغرف)?\s*:?\s*(.+?)(?=\s+(?:where|such that|subject to|with constraints?)\b|\s+(?:حيث|بشرط)(?:\s|$)|[.;]|$)/i);
   if (assignMatch && variables.size === 0) {
     const varNames = splitList(assignMatch[1])
       .map((v) => v.replace(/^(?:each|كل)\s+/i, '').trim()).filter(Boolean);
@@ -2388,41 +2388,68 @@ function extractAssignIR(raw: string, language: IRLanguage): IRAssignNode | null
   if (/\ball ?different\b|\bno two\b[^.;]*\b(?:same|share)\b|كلها مختلفة|مختلفة كلها|لا يتشارك/i.test(s)) {
     addConstraint('allDifferent', varNames);
   }
-  for (const sent of spineSentences(s)) {
+  // Constraint clauses: whole sentences PLUS the tail after
+  // where/such that/subject to/حيث/بشرط split on , ; ، and "and", so
+  // comma-separated constraints are never silently dropped.
+  const constraintClauses = [...spineSentences(s)];
+  const whereTail = s.match(
+    /(?:\bwhere\b|\bsuch that\b|\bsubject to\b|\bwith constraints?\b|حيث|بشرط)\s*:?\s*([^.;]+)/i);
+  if (whereTail) {
+    for (const clause of whereTail[1].split(/\s*[,;،]\s*(?:and\s+)?|\s+and\s+/i)) {
+      const c = clause.trim().replace(/^(?:and|و)\s+/i, '').trim();
+      if (c) constraintClauses.push(c);
+    }
+  }
+  const seenConstraints = new Set<string>();
+  const addUnique = (
+    type: string, vars: string[],
+    extra?: { value?: string | number; values?: Array<string | number> },
+  ) => {
+    const key = JSON.stringify([type, vars, extra?.value ?? null, extra?.values ?? null]);
+    if (seenConstraints.has(key)) return;
+    seenConstraints.add(key);
+    addConstraint(type, vars, extra);
+  };
+  for (const sent of constraintClauses) {
     let m: RegExpMatchArray | null;
     if ((m = sent.match(/^([A-Za-z][\w-]*|[\u0621-\u064A]+)\s+(?:is\s+)?(?:not|never|cannot be|can't be|ليست|ليس|لا تكون|لا يكون)\s+(.+)$/i))) {
       const v = knownVar(m[1]);
-      if (v) addConstraint('notIn', [v], { values: splitList(m[2]).map(parseValueToken) });
+      const other = knownVar(m[2].trim());
+      if (v && other) addUnique('notEqual', [v, other]);
+      else if (v) addUnique('notIn', [v], { values: splitList(m[2]).map(parseValueToken) });
       continue;
     }
     if ((m = sent.match(/^([A-Za-z][\w-]*|[\u0621-\u064A]+)\s+(?:before|قبل)\s+([A-Za-z][\w-]*|[\u0621-\u064A]+)$/i))) {
       const a = knownVar(m[1]), b = knownVar(m[2]);
-      if (a && b) addConstraint('before', [a, b]);
+      if (a && b) addUnique('before', [a, b]);
       continue;
     }
     if ((m = sent.match(/^([A-Za-z][\w-]*|[\u0621-\u064A]+)\s+(?:after|بعد)\s+([A-Za-z][\w-]*|[\u0621-\u064A]+)$/i))) {
       const a = knownVar(m[1]), b = knownVar(m[2]);
-      if (a && b) addConstraint('after', [a, b]);
+      if (a && b) addUnique('after', [a, b]);
       continue;
     }
-    if ((m = sent.match(/^([A-Za-z][\w-]*)\s*!=\s*([A-Za-z][\w-]*)$/))) {
+    if ((m = sent.match(/^([A-Za-z][\w-]*|[\u0621-\u064A]+)\s*(?:!=|≠)\s*([A-Za-z][\w-]*|[\u0621-\u064A]+)$/))) {
       const a = knownVar(m[1]), b = knownVar(m[2]);
-      if (a && b) addConstraint('notEqual', [a, b]);
+      if (a && b) addUnique('notEqual', [a, b]);
       continue;
     }
     if ((m = sent.match(/^([A-Za-z][\w-]*|[\u0621-\u064A]+)\s+(?:can be|may be|is either|يمكن أن تكون|يمكن ان تكون)\s+(.+)$/i))) {
       const v = knownVar(m[1]);
       if (v) {
-        addConstraint('in', [v], {
+        addUnique('in', [v], {
           values: splitList(m[2].replace(/\s+or\s+/gi, ',')).map(parseValueToken),
         });
       }
       continue;
     }
-    if ((m = sent.match(/^([A-Za-z][\w-]*|[\u0621-\u064A]+)\s+(?:is|=|هي|هو)\s+([-\w\u0621-\u064A.]+)$/i))) {
+    if ((m = sent.match(/^([A-Za-z][\w-]*|[\u0621-\u064A]+)\s*(==|=|\bis\b|هي|هو)\s*([-\w\u0621-\u064A.]+)$/i))) {
       const v = knownVar(m[1]);
-      if (v && !/^(?:not|before|after)$/i.test(m[2])) {
-        addConstraint('fixed', [v], { value: parseValueToken(m[2]) });
+      const other = knownVar(m[3]);
+      if (v && other && (m[2] === '=' || m[2] === '==')) {
+        addUnique('equal', [v, other]);
+      } else if (v && !/^(?:not|before|after)$/i.test(m[3])) {
+        addUnique('fixed', [v], { value: parseValueToken(m[3]) });
       }
     }
   }
