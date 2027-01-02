@@ -1725,6 +1725,12 @@ const DUAL_FORMS: ReadonlyArray<readonly [RegExp, string]> = [
 function spinePreprocess(raw: string): string {
   let s = normalizeNumerals(raw).replace(/[×✕]/g, 'x').replace(/٬/g, '');
   for (const [re, rep] of DUAL_FORMS) s = s.replace(re, rep);
+  // Natural Arabic bare singular unit = quantity 1 ("وساعة خياطة" ->
+  // "و1 ساعة خياطة"), but never when a numeral already precedes it
+  // ("2 ساعة" from a dual must not become "2 1 ساعة").
+  s = s.replace(/(^|\s|و)(ساعة|يوم|متر|كيلو|كجم|لتر|قطعة|لوح)(?=\s)/g,
+    (m, pre: string, unit: string, offset: number, whole: string) =>
+      /\d\s*$/.test(whole.slice(0, offset)) ? m : `${pre}1 ${unit}`);
   // Arabic fraction words in quantity position -> exact rational string.
   for (const [word, r] of Object.entries(ARABIC_FRACTIONS)) {
     if (word.length >= 3) {
@@ -1751,8 +1757,16 @@ const AR_UNIT_WORDS = new Set([
 ]);
 
 function canonResourceName(raw: string): string {
-  let name = raw.toLowerCase().replace(/^(?:the|a|an)\s+/, '').replace(/^ال/, '')
-    .replace(/\b(?:available|in total|total|per day|daily)\b/g, '').trim();
+  let name = raw.toLowerCase().trim();
+  // Strip leading articles/prepositions so "hours of assembly",
+  // "hours assembly", "من الألمنيوم" share one canonical resource.
+  for (;;) {
+    const stripped = name.replace(/^(?:the|a|an|of)\s+/, '')
+      .replace(/^من\s+/, '').replace(/^ال/, '');
+    if (stripped === name) break;
+    name = stripped;
+  }
+  name = name.replace(/\b(?:available|in total|total|per day|daily)\b/g, '').trim();
   name = name.replace(/\s+/g, ' ');
   return name;
 }
@@ -2018,6 +2032,28 @@ function extractMultiSourceIR(
   };
 }
 
+/** Declarative "The <attr> of (the) <entity> is <num> <unit>" ->
+ *  ATTR_FACT, identical to "<entity> has <attr> <num> <unit>". */
+function extractAttrOfFactIR(raw: string, language: IRLanguage): MizanIR | null {
+  const m = raw.trim().match(new RegExp(
+    String.raw`^the\s+(${EN_ATTR_WORDS.join('|')})\s+of\s+(?:the\s+)?([a-z][a-z ]*?)\s+is\s+${NUM}\s*([a-z][a-z0-9/^%]*)?\.?$`, 'i'));
+  if (!m) return null;
+  const entity = m[2].trim().replace(/\s+/g, ' ');
+  const value = m[3].includes('/')
+    ? Number(m[3].split('/')[0]) / Number(m[3].split('/')[1])
+    : Number(m[3]);
+  if (!entity || !Number.isFinite(value)) return null;
+  return {
+    kind: 'ATTR_FACT',
+    entity: { kind: 'CONST', key: entity.toLowerCase(), display: entity },
+    attr: m[1].toLowerCase(),
+    value,
+    unit: (m[4] ?? '').toLowerCase(),
+    rawText: raw,
+    language,
+  };
+}
+
 /** Single-spine intake: multi-sentence structured problems compile here,
  *  inside the existing normalizer — no parallel router. */
 function extractSpineIntakeIR(raw: string, language: IRLanguage): MizanIR | null {
@@ -2124,6 +2160,10 @@ export function normalizeToMizanIR(
 
   const entCompareIR = parseEntityCompareQueryIR(trimmed, language);
   if (entCompareIR) return entCompareIR;
+
+  // 1E. Declarative attribute fact: "The height of the mast is 14.5 m."
+  const attrOfFactIR = extractAttrOfFactIR(trimmed, language);
+  if (attrOfFactIR) return attrOfFactIR;
 
   // 2A. Combinatorial Multi-Variable Relational (Conjunctive/Disjunctive), Formula Laws, Attribute-Threshold, Numeric Attribute Facts & Defeasible Rules
   const combRuleIR = parseCombinatorialRuleOrRelationIR(trimmed, language, 'RULES_AND_ATTR');

@@ -204,3 +204,68 @@ test('single-spine intake still exact; tool freeze 80', async () => {
   assert.equal(CRAFT_TOOL_REGISTRY.length, 80);
   assert.equal(listMcpTools(CRAFT_TOOL_REGISTRY).length, 80);
 });
+
+test('parser fixes: of-resource, Arabic bare singular, attr-of fact', async () => {
+  // 1. "hours of assembly" and "hours assembly" are one resource.
+  const enIr = normalizeToMizanIR(
+    'Each chair earns $30 profit and uses 4 hours of assembly and 2 kg aluminum. '
+    + 'Each table earns $50 profit and uses 2 hours assembly and 5 kg of aluminum. '
+    + 'Available: 20 hours assembly and 30 kg aluminum. Maximize profit.',
+    DEFAULT_LEXICON);
+  assert.ok(enIr && enIr.kind === 'LP_OPTIMIZE');
+  assert.deepEqual(enIr.resources.map((r) => r.name).sort(), ['aluminum', 'assembly']);
+  assert.deepEqual(enIr.missingQuantities, []);
+  const enRes = await executeUnifiedSpineIR({
+    ir: enIr, facts: [], rules: [], corpus: DEFAULT_LEXICON,
+  });
+  assert.match(enRes!.answer, /Objective = 325/);
+  assert.equal(enRes!.exactMathVerified, true);
+
+  // 2. Natural Arabic bare singular unit = 1 (وساعة خياطة), duals intact.
+  const arIr = normalizeToMizanIR(
+    'ورشة تصنع حقائب وأحذية. كل حقيبة تربح ٦٠ وتحتاج ساعتين قص وساعة خياطة. '
+    + 'كل حذاء يربح ٤٠ ويحتاج ساعة قص وساعتين خياطة. '
+    + 'المتاح ١٠ ساعات قص و٨ ساعات خياطة. عظّم الربح.',
+    DEFAULT_LEXICON);
+  assert.ok(arIr && arIr.kind === 'LP_OPTIMIZE');
+  assert.deepEqual(arIr.missingQuantities, []);
+  const arRes = await executeUnifiedSpineIR({
+    ir: arIr, facts: [], rules: [], corpus: DEFAULT_LEXICON,
+  });
+  assert.match(arRes!.answer, /حقيبة = 4, حذاء = 2/);
+  assert.match(arRes!.answer, /= 320/);
+  assert.equal(arRes!.exactMathVerified, true);
+  assert.equal(arRes!.verified, false);
+
+  // 3. "The height of the mast is 14.5 m." -> ATTR_FACT -> situation
+  //    -> SoilAtoms -> Tabayyun MUHKAM vs 14500 mm, TAARUD vs 12000 mm.
+  const factIr = normalizeToMizanIR('The height of the mast is 14.5 m.', DEFAULT_LEXICON);
+  assert.ok(factIr && factIr.kind === 'ATTR_FACT');
+  assert.equal(factIr.attr, 'height');
+  assert.equal(factIr.value, 14.5);
+  assert.equal(factIr.unit, 'm');
+  const committed = await executeUnifiedSpineIR({
+    ir: factIr, facts: [], rules: [], corpus: DEFAULT_LEXICON,
+    situationState: createEmptySituationState(),
+  });
+  assert.ok(committed?.nextSituationState);
+  const belief = situationStateToSoilAtoms(committed.nextSituationState);
+  assert.equal(belief.length, 1);
+  const vision = (mm: number): SoilAtom => ({
+    id: `VIS-MAST-${mm}`, root: 'ر-ف-ع', wazn: 'ATTR_VALUE', predicate: 'height',
+    args: ['mast'], polarity: 'POSITIVE', verified: false,
+    provenance: {
+      tier: 'STRUCTURED', source: 'vision.calibrate_3d',
+      claim: `mast height measured ${mm} mm`,
+    },
+    attr: { name: 'height', value: mm, unit: 'mm' },
+  });
+  const agree = analyzeTabayyun([...belief, vision(14500)]);
+  assert.equal(agree.counts.taarud, 0);
+  assert.ok(agree.counts.muhkam >= 1, agree.reportEn);
+  const clash = analyzeTabayyun([...belief, vision(12000)]);
+  assert.ok(clash.counts.taarud >= 1, clash.reportEn);
+
+  assert.equal(CRAFT_TOOL_REGISTRY.length, 80);
+  assert.equal(listMcpTools(CRAFT_TOOL_REGISTRY).length, 80);
+});
