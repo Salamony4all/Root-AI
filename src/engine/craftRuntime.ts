@@ -464,6 +464,10 @@ export const CRAFT_TOOL_REGISTRY: ReadonlyArray<CraftToolDef> = [
     ['vision.edit','HANDS','Pure-Math Pixel Vision','Edit Pixels Mathematically','recolor layer (shading preserved), relight, PatchMatch inpaint, Poisson clone; journal undo/redo + rollback.','/craft vision.edit op=recolor from=#2563eb color=#dc2626'],
     ['vision.audit','EYES','Pure-Math Pixel Vision','Audit Render / Image','WCAG contrast, exposure, clipping, framing, overlap, SSIM/PSNR vs reference with coordinates + repairs.','/craft vision.audit compare=previous'],
     ['vision.export','HANDS','Pure-Math Pixel Vision','Export Vision','CRC32 PNG, primitive SVG trace, decomposition JSON.','/craft vision.export format=png,svg,json'],
+    ['vision.rectify','HANDS','Projective Vision','Rectify / Deskew Perspective','DLT homography + bilinear warp; explicit quad or auto convex-hull/Sobel border quad, condition + reprojection RMSE.','/craft vision.rectify quad="20,10;180,30;170,140;10,120"'],
+    ['vision.measure','EYES','Projective Vision','Single-View Metrology','Calibrated reference segment -> exact rational lengths/angles/areas mm/m/m² ± uncertainty + annotated SVG.','/craft vision.measure ref=0,0,100,0 refMm=2100 segments="0,0,50,0"'],
+    ['vision.align','HANDS','Projective Vision','Align Images (RANSAC)','Harris/FAST + steered BRIEF + seeded RANSAC homography aligns target onto reference; inlier ratio reported.','/craft vision.align compare=previous'],
+    ['vision.diff','EYES','Projective Vision','Perceptual Change Detection','CIELAB ΔE76/ΔE00 + SSIM/PSNR + changed-region boxes + CRC32 PNG heatmap.','/craft vision.diff compare=previous threshold=10'],
     ['pdf.extract','EYES','Deep PDF','Extract PDF Metadata + Text','Pure-TS FlateDecode/ToUnicode/Arabic shaping -> metadata + positioned segments JSON.','/craft pdf.extract'],
     ['pdf.extract_tables','EYES','Deep PDF','Extract PDF Tables','Geometric + spatial-grid tables, exact BigInt reconciliation -> JSON+CSV+claims.','/craft pdf.extract_tables'],
     ['pdf.extract_vectors','EYES','Deep PDF','Extract PDF Vectors','Path operators + scale + wall topology -> CadIR/SVG/DXF.','/craft pdf.extract_vectors'],
@@ -473,6 +477,7 @@ export const CRAFT_TOOL_REGISTRY: ReadonlyArray<CraftToolDef> = [
     ['solid3d.inspect','EYES','Clean-room solid CAD','Inspect Solid','Euler V-E+F, manifold, signed volume, bbox mm, canonical hash.','/craft solid3d.inspect'],
     ['solid3d.export','HANDS','Clean-room solid CAD','Export Solid','STL, OBJ, glTF, dimensioned Top/Front/Side blueprint SVG.','/craft solid3d.export format=stl,svg'],
     ['solid3d.render','HANDS','Clean-room solid CAD','Render Solid PBR','Bridge to scene3d CPU PBR PNG/APNG, then vision.audit.','/craft solid3d.render width=160 height=120 samples=4'],
+    ['solid3d.blueprint','EYES','Clean-room solid CAD','Orthographic Blueprint SVG','Dimensioned Top/Front/Side blueprint SVG returned directly as the artifact.','/craft solid3d.blueprint'],
     ['craft.undo','LEGS','ArtCraft journal','Undo Craft Edit','Command journal undo across code/motion/visual/cad with invariant re-check.','/craft craft.undo'],
     ['craft.redo','LEGS','ArtCraft journal','Redo Craft Edit','Command journal redo.','/craft craft.redo'],
     ['craft.history','EYES','ArtCraft journal','Craft Journal History','Inspect journal steps, diffs, rollback records.','/craft craft.history'],
@@ -737,7 +742,7 @@ export function parseCraftCommandIntent(
       const fn = body.replace(/^(?:craft\.)?inspect\s*/i, '').trim();
       return { kind: 'INSPECT', fileName: fn || undefined };
     }
-    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export)|pdf\.(?:extract_tables|extract_vectors|extract|inspect)|solid3d\.(?:pipe|inspect|export|render)|cad\.extrude|craft\.(?:undo|redo|history))(?:\s+([\s\S]+))?$/i);
+    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export|rectify|measure|align|diff)|pdf\.(?:extract_tables|extract_vectors|extract|inspect)|solid3d\.(?:pipe|inspect|export|render|blueprint)|cad\.extrude|craft\.(?:undo|redo|history))(?:\s+([\s\S]+))?$/i);
     if (artMatch) {
       const command = artMatch[1].toLowerCase();
       const rest = (artMatch[2] ?? '').trim();
@@ -1291,6 +1296,11 @@ export async function executeCraftCommand(
           } else if (active && active.mimeType === 'image/png') {
             vargs.pngBase64 = active.base64Data;
           }
+        }
+        if ((cmd === 'vision.align' || cmd === 'vision.diff') && !vargs.target && !vargs.targetpngbase64 && !vargs.compare) {
+          const pngs = workspace.artifacts.filter((a) => a.mimeType === 'image/png');
+          const second = [...pngs].reverse().find((a) => a.id !== activePng?.id);
+          if (second) vargs.targetpngbase64 = second.base64Data;
         }
         const r = executeCraftVisionCommand(cmd, vargs, workspace.craftVisionState ?? createCraftVisionState());
         workspace.craftVisionState = r.state; summary = r.summary; report = r.report; arts = r.artifacts; ok = r.report.ok;
@@ -3115,7 +3125,7 @@ function boolArg(val: unknown): boolean {
 }
 
 /**
- * Real deterministic executor binding ALL 59 Craft MCP tools (`[a-z0-9_]+`) directly
+ * Real deterministic executor binding ALL 64 Craft MCP tools (`[a-z0-9_]+`) directly
  * to `executeCraftCommand(...)` and the live `CraftWorkspaceState` (zero mocks).
  */
 export async function executeMcpToolCall(

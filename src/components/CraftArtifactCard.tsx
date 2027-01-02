@@ -462,6 +462,10 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
           <button type="button" onClick={() => onRunCommand('/craft vision.audit')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Audit</button>
           <button type="button" onClick={() => onRunCommand('/craft vision.export format=svg')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Primitive SVG</button>
           <button type="button" onClick={() => onRunCommand('/craft vision.edit op=relight strength=0.5')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Relight</button>
+          <button type="button" onClick={() => onRunCommand('/craft vision.rectify')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Rectify</button>
+          <button type="button" onClick={() => onRunCommand('/craft vision.measure')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Measure</button>
+          <button type="button" onClick={() => onRunCommand('/craft vision.align compare=previous')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Align</button>
+          <button type="button" onClick={() => onRunCommand('/craft vision.diff compare=previous')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Diff ΔE</button>
         </div>
       )}
 
@@ -479,6 +483,7 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
           <span className="text-slate-500 dark:text-slate-400">Solid3D (verified: false):</span>
           <button type="button" onClick={() => onRunCommand('/craft solid3d.inspect')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Euler/Manifold</button>
           <button type="button" onClick={() => onRunCommand('/craft solid3d.export format=stl,svg')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">STL+Blueprint</button>
+          <button type="button" onClick={() => onRunCommand('/craft solid3d.blueprint')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Blueprint SVG</button>
           <button type="button" onClick={() => onRunCommand('/craft solid3d.render')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">PBR Render</button>
           <button type="button" onClick={() => onRunCommand('/craft vision.audit')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Vision Audit</button>
         </div>

@@ -22,6 +22,10 @@ import { createJournal, journalCommit, journalHistory, journalPreview, journalRe
 import { parseColor, colorToHex, type Artifact, type CraftReport } from './craftArt';
 import { encodeRgbaToPng, decodeStoredPngRgba } from './craftSynthesizers';
 import { inflateZlib } from './craftPdfDeep';
+import {
+  alignVision, diffVision, measureVision, rectifyVision,
+  CraftVisionProjectiveHalt, type Pt,
+} from './craftVisionProjective';
 
 export class CraftVisionHalt extends Error { readonly halt = true; constructor(m: string) { super(m); this.name = 'CraftVisionHalt'; } }
 const halt = (m: string): never => { throw new CraftVisionHalt(m); };
@@ -807,6 +811,65 @@ function commitVision(state: CraftVisionState, image: VisionImage, label: string
   return { image: journal.present.image, name: journal.present.name, journal, sourceArtifactId: state.sourceArtifactId ?? null };
 }
 
+
+// ------------------------------------------------- projective (Drop 1)
+function parsePtList(raw: unknown, what: string): Pt[] {
+  if (Array.isArray(raw)) {
+    return raw.map((p) => {
+      const a = p as number[];
+      if (!Array.isArray(a) || a.length !== 2) return halt(`${what}: point must be [x,y]`);
+      return [Number(a[0]), Number(a[1])] as Pt;
+    });
+  }
+  const text = String(raw ?? '').trim();
+  if (!text) return halt(`${what} is empty`);
+  return text.split(';').map((seg) => {
+    const nums = seg.trim().split(/[\s,]+/).filter(Boolean).map(Number);
+    if (nums.length !== 2 || nums.some((v) => !Number.isFinite(v))) return halt(`${what}: bad point "${seg}" (use x,y;x,y;...)`);
+    return [nums[0], nums[1]] as Pt;
+  });
+}
+function parseSegmentList(raw: unknown): Array<{ label?: string; from: Pt; to: Pt }> {
+  if (Array.isArray(raw)) return raw as Array<{ label?: string; from: Pt; to: Pt }>;
+  const text = String(raw ?? '').trim();
+  if (!text) return [];
+  return text.split(';').map((seg, i) => {
+    const nums = seg.trim().split(/[\s,]+/).filter(Boolean).map(Number);
+    if (nums.length !== 4 || nums.some((v) => !Number.isFinite(v)))
+      return halt(`segments: bad segment "${seg}" (use x0,y0,x1,y1;x0,y0,x1,y1)`);
+    return { label: `segment-${i + 1}`, from: [nums[0], nums[1]] as Pt, to: [nums[2], nums[3]] as Pt };
+  });
+}
+function parsePolygonList(raw: unknown): Array<{ label?: string; points: Pt[] }> {
+  if (Array.isArray(raw)) return raw as Array<{ label?: string; points: Pt[] }>;
+  const text = String(raw ?? '').trim();
+  if (!text) return [];
+  return text.split('|').map((poly, i) => ({
+    label: `polygon-${i + 1}`,
+    points: poly.trim().split(/[\s;]+/).filter(Boolean).map((pair) => {
+      const nums = pair.split(',').map(Number);
+      if (nums.length !== 2 || nums.some((v) => !Number.isFinite(v))) return halt(`polygons: bad point "${pair}"`);
+      return [nums[0], nums[1]] as Pt;
+    }),
+  }));
+}
+function imageArg(raw: unknown, b64: unknown, what: string): VisionImage | null {
+  if (raw && typeof raw === 'object') {
+    const r = raw as { width: number; height: number; rgba: ArrayLike<number> };
+    return imageFromRgba(r.width, r.height, r.rgba);
+  }
+  if (typeof b64 === 'string' && b64) {
+    const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+    const decoded = decodePngRgba(bytes);
+    if (!decoded) return halt(`${what}: PNG could not be decoded by the pure-TS decoder`);
+    return imageFromRgba(decoded.width, decoded.height, decoded.rgba);
+  }
+  return null;
+}
+const KNOWN_SCALE_MM: Record<string, number> = {
+  a4: 210, a4width: 210, a4height: 297, door: 2100, doorheight: 2100, tile: 600, tile600: 600,
+};
+
 export function executeCraftVisionCommand(
   command: string, args: Args = {}, state: CraftVisionState = createCraftVisionState(),
 ): CraftVisionResult {
@@ -878,6 +941,100 @@ export function executeCraftVisionCommand(
         (audit.ssimVsReference !== null ? `, SSIM ${audit.ssimVsReference}, PSNR ${audit.psnrVsReference} dB` : '') +
         ', verified: false',
         [artifact(`${name}-audit`, 'json', JSON.stringify(audit, null, 2))], audit);
+    }
+    case 'vision.rectify': {
+      const img = needImage();
+      const quad = args.quad !== undefined && String(args.quad).trim() ? parsePtList(args.quad, 'quad') : null;
+      let result;
+      try {
+        result = rectifyVision(img, quad, {
+          width: args.width !== undefined ? Math.round(num(args.width, 0)) : undefined,
+          height: args.height !== undefined ? Math.round(num(args.height, 0)) : undefined,
+        });
+      } catch (e) {
+        if (e instanceof CraftVisionProjectiveHalt) return halt(e.message);
+        throw e;
+      }
+      const next = commitVision(state, result.image, 'vision.rectify');
+      const { image: _img, ...data } = result;
+      return done(next,
+        `vision rectify (${result.method}): quad ${JSON.stringify(result.quad)} -> ${result.outputWidth}x${result.outputHeight}, ` +
+        `condition ${result.conditionNumber}, reprojection RMSE ${result.reprojectionRmsePx}px, verified: false`,
+        [artifact(`${name}-rectified`, 'png', pngOf(result.image)),
+         artifact(`${name}-rectify`, 'json', JSON.stringify(data, null, 2))],
+        data);
+    }
+    case 'vision.measure': {
+      const img = needImage();
+      let ref: [Pt, Pt] | null = null;
+      if (args.ref !== undefined && String(args.ref).trim()) {
+        const nums = String(args.ref).split(/[\s,;]+/).filter(Boolean).map(Number);
+        if (nums.length !== 4 || nums.some((v) => !Number.isFinite(v))) halt('vision.measure ref must be x0,y0,x1,y1');
+        ref = [[nums[0], nums[1]], [nums[2], nums[3]]];
+      }
+      const known = String(args.known ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const refMm = args.refmm ?? args.refMm ?? (known ? KNOWN_SCALE_MM[known] : undefined);
+      if (known && refMm === undefined) halt(`vision.measure known="${known}" unknown (a4|a4height|door|tile)`);
+      if (!ref && refMm !== undefined) ref = [[0, 0], [img.width - 1, 0]]; // rectified frame width = known scale
+      let result;
+      try {
+        result = measureVision(img, {
+          ref, refMm: refMm as number | string | undefined,
+          scaleMmPerPx: (args.scalemmperpx ?? args.scaleMmPerPx) as number | string | undefined,
+          segments: parseSegmentList(args.segments ?? args.segment),
+          polygons: parsePolygonList(args.polygons ?? args.polygon),
+          angles: Array.isArray(args.angles) ? args.angles as Array<{ label?: string; a: Pt; at: Pt; b: Pt }> : [],
+        });
+      } catch (e) {
+        if (e instanceof CraftVisionProjectiveHalt) return halt(e.message);
+        throw e;
+      }
+      const { svg, ...data } = result;
+      const segText = result.segments.map((s) => `${s.label} ${s.lengthMm}±${s.uncertaintyMm}mm`).join(', ');
+      const polyText = result.polygons.map((p) => `${p.label} ${p.areaM2}m²`).join(', ');
+      return done(state,
+        `vision measure: scale ${result.scaleMmPerPx} mm/px (${result.scaleExact})` +
+        (segText ? `; ${segText}` : '') + (polyText ? `; ${polyText}` : '') + ', verified: false',
+        [artifact(`${name}-measure`, 'svg', svg),
+         artifact(`${name}-measure`, 'json', JSON.stringify(data, null, 2))],
+        data);
+    }
+    case 'vision.align': case 'vision.diff': {
+      const img = needImage();
+      let target = imageArg(args.target ?? args.reference, args.targetpngbase64 ?? args.targetBase64 ?? args.referencepngbase64, command);
+      if (!target && String(args.compare ?? '') === 'previous') {
+        target = state.journal.past[state.journal.past.length - 1]?.before.image ?? null;
+        if (!target) halt(`${command} compare=previous: no previous journal image`);
+      }
+      if (!target) return halt(`${command} needs a target image (target={width,height,rgba}, targetPngBase64=, compare=previous, or a second workspace PNG)`);
+      try {
+        if (command === 'vision.align') {
+          const result = alignVision(img, target, { seed: Math.round(num(args.seed, 1337)) });
+          const next = commitVision(state, result.image, 'vision.align');
+          const { image: _img, ...data } = result;
+          return done(next,
+            `vision align: ${result.matches} BRIEF matches, ${result.inliers} RANSAC inliers ` +
+            `(ratio ${result.inlierRatio}), reprojection RMSE ${result.reprojectionRmsePx}px, verified: false`,
+            [artifact(`${name}-aligned`, 'png', pngOf(result.image)),
+             artifact(`${name}-align`, 'json', JSON.stringify(data, null, 2))],
+            data);
+        }
+        const result = diffVision(img, target, {
+          thresholdDeltaE: num(args.threshold ?? args.thresholddeltae, 10),
+          align: String(args.align ?? '').toLowerCase() === 'true' || args.align === true,
+          seed: Math.round(num(args.seed, 1337)),
+        });
+        const { heatmap, ...data } = result;
+        return done(state,
+          `vision diff: mean ΔE00 ${result.meanDeltaE2000}, changed ${(result.changedFraction * 100).toFixed(2)}%, ` +
+          `${result.regions.length} region(s), SSIM ${result.ssim}, PSNR ${result.psnrDb} dB, verified: false`,
+          [artifact(`${name}-diff-heatmap`, 'png', pngOf(heatmap)),
+           artifact(`${name}-diff`, 'json', JSON.stringify(data, null, 2))],
+          data);
+      } catch (e) {
+        if (e instanceof CraftVisionProjectiveHalt) return halt(e.message);
+        throw e;
+      }
     }
     case 'vision.export': {
       const img = needImage();

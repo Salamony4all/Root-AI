@@ -1269,6 +1269,15 @@ export function executeCraftSolidCommand(
         artifacts, inspectSolid(doc.mesh),
       );
     }
+    case 'solid3d.blueprint': {
+      const doc = needDoc();
+      return done(
+        state,
+        `solid3d blueprint: dimensioned Top/Front/Side orthographic SVG (verified: false)`,
+        [artifactSolid(`${name}-blueprint.svg`, 'svg', blueprintSvg(doc.mesh, { title: `${name} blueprint` }))],
+        inspectSolid(doc.mesh),
+      );
+    }
     case 'solid3d.render': {
       const doc = needDoc();
       const scene = solidToScene3d(doc.mesh);
@@ -1304,6 +1313,6 @@ export function executeCraftSolidCommand(
       return done(state, `${history.items.length} solid3d journal entr(ies)`, [], history);
     }
     default:
-      return halt(`unknown solid3d command "${command}" (solid3d.pipe|cad.extrude|cad.revolve|solid3d.inspect|solid3d.export|solid3d.render|craft.undo|craft.redo|craft.history)`);
+      return halt(`unknown solid3d command "${command}" (solid3d.pipe|cad.extrude|cad.revolve|solid3d.inspect|solid3d.export|solid3d.render|solid3d.blueprint|craft.undo|craft.redo|craft.history)`);
   }
 }

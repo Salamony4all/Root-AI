@@ -539,6 +539,16 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
       rationale: 'Clean-room parametric solid: Euler/manifold invariants, STL/OBJ/glTF/blueprint, scene3d+vision bridge' };
   if (/\b(?:scene3d|3d\s*(?:scene|render|model)|render\b[\s\S]*\b3d)\b/i.test(cn) || /(?:مشهد ثلاثي|تصيير ثلاثي|نموذج ثلاثي)/.test(cn))
     return { title: 'Create 3D PBR scene', pillar: 'HANDS', command: `scene3d.create spec="${escapeQuoted(c)}"`, rationale: 'Scene3DIR CPU PBR ray/path tracing, PNG/APNG/OBJ/glTF' };
+  if (/\b(?:rectify|deskew|unwarp|perspective\s*(?:correct|rectif)|straighten)\b/i.test(cn) || /(?:تصحيح المنظور|إزالة الانحراف|تقويم الصورة)/.test(cn))
+    return { title: 'Rectify perspective (DLT homography)', pillar: 'HANDS', command: 'vision.rectify', rationale: 'Explicit/auto quad DLT + bilinear warp, condition + reprojection RMSE, verified: false' };
+  if (/\b(?:measure|metrology|real[- ]world (?:length|size|area)|how (?:long|wide|tall|big))\b/i.test(cn) || /(?:قياس|قِس|الطول الحقيقي|المساحة الحقيقية)/.test(cn))
+    return { title: 'Measure real-world size (single-view)', pillar: 'EYES', command: 'vision.measure', rationale: 'Calibrated reference -> exact rational mm/m/m² ± uncertainty + annotated SVG (args via /craft vision.measure)' };
+  if (/\b(?:align|register|overlay)\b[\s\S]*\b(?:image|photo|before|after|scan)\b|\b(?:image|photo)\b[\s\S]*\b(?:align|register)\b/i.test(cn) || /(?:محاذاة الصور|مطابقة الصور)/.test(cn))
+    return { title: 'Align images (BRIEF + RANSAC)', pillar: 'HANDS', command: 'vision.align compare=previous', rationale: 'Harris/FAST + steered BRIEF + seeded RANSAC homography, inlier ratio reported' };
+  if (/\b(?:diff|change detection|what changed|compare)\b[\s\S]*\b(?:image|photo|before|after|render)\b|\b(?:image|photo)\b[\s\S]*\b(?:diff|changed)\b/i.test(cn) || /(?:كشف التغيير|الفرق بين الصور|قارن الصور)/.test(cn))
+    return { title: 'Detect image changes (ΔE heatmap)', pillar: 'EYES', command: 'vision.diff compare=previous', rationale: 'CIELAB ΔE00 + SSIM/PSNR + changed-region boxes + PNG heatmap' };
+  if (/\b(?:blueprint)\b/i.test(cn) && /\b(?:solid|3d|model)\b/i.test(cn))
+    return { title: 'Solid orthographic blueprint SVG', pillar: 'EYES', command: 'solid3d.blueprint', rationale: 'Dimensioned Top/Front/Side SVG returned directly as artifact' };
   if (/\b(?:vision|decompose|matte|inpaint|relight|recolor layer|audit (?:the )?(?:image|render|pixels?)|contrast audit|pixel (?:analysis|audit))\b/i.test(cn) || /(?:حلل الصورة|تحليل الصورة|افحص التباين|دقق الصورة|ازالة|أزل|استنسخ)/.test(cn)) {
     const audit = /\b(?:audit|contrast|inspect|check)\b/i.test(cn) || /(?:افحص|دقق|تباين)/.test(cn);
     const edit = /\b(?:inpaint|relight|recolor|remove|clone)\b/i.test(cn) || /(?:ازالة|أزل|استنسخ)/.test(cn);
