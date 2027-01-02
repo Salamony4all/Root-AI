@@ -934,7 +934,13 @@ export function planNaturalLanguageCraftGoal(
     const isCrossVerifyIntent = hasVerifyStep && (distinctFamilies >= 1
       || rawSteps.some((s) => s.command.startsWith('audit.cross_modal') || s.command.startsWith('craft.link'))
       || /\b(?:files|documents|invoice|ledger|csv|pdf|conflict|mismatch)\b/i.test(trimmed));
-    if (!isMultiStep && !isCrossVerifyIntent) {
+    // Standalone Drop-4 solver/sim requests are explicit technical
+    // intent (EN or AR, with or without an attachment): a single
+    // solve.*/sim.* step routes cleanly instead of dying on the
+    // multi-step gate (sealed audit fix).
+    const isSolverSimStep = rawSteps.length === 1
+      && /^(?:solve\.(?:lp|cpm|nest2d)|sim\.(?:stability|truss2d))\b/.test(rawSteps[0].command);
+    if (!isMultiStep && !isCrossVerifyIntent && !isSolverSimStep) {
       return null;
     }
   }

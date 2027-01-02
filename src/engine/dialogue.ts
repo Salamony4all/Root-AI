@@ -414,7 +414,7 @@ import {
   parseCraftCommandIntent,
 } from './craftRuntime';
 import { extractCandidateDatalogSentences } from './craftGrounder';
-import { tryResolveWithBrainLoop } from './craftBrainLoop';
+import { appendPerceivedAtoms, tryResolveWithBrainLoop } from './craftBrainLoop';
 import {
   decomposeArabicParticipleCandidates,
   synthesizeMorphWord,
@@ -10545,8 +10545,15 @@ async function processDialogueTurnCore(
         }
 
         const boundedFailedKeys = Array.from(failedGapSet).slice(-MAX_FAILED_GAP_CACHE_ENTRIES);
+        // Spine-intake solver/Tabayyun atoms persist for Turn-2 brain-loop
+        // reasoning (verified:false; never VerifiedFactStore).
+        const spineWs = nextState.craftWorkspace ?? createEmptyCraftWorkspace();
+        if (activeSpineRes.perceivedAtoms?.length) {
+          appendPerceivedAtoms(spineWs, activeSpineRes.perceivedAtoms);
+        }
         nextState = {
           ...nextState,
+          craftWorkspace: spineWs,
           situationState: workSit,
           failedResearchGapKeys: boundedFailedKeys,
           pendingResearchGap:

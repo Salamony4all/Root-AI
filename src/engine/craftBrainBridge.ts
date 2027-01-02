@@ -681,7 +681,10 @@ function compileRecord(sink: AtomSink, rec: PerceptionRecord): BoqRow[] {
         });
       }
       if (typeof r.stable === 'boolean') {
-        sink.property(ent, 'stable', r.stable, source,
+        // Lateral-load overturning: safetyFactor < 1 is NEGATIVE stable
+        // even if a stale record claims stable:true (sealed audit fix).
+        const sf = num(r.safetyFactor);
+        sink.property(ent, 'stable', r.stable && (sf === null || sf >= 1), source,
           `${tool}: stable=${r.stable}, margin ${r.marginMm} mm, CG [${arr(r.cgMm).join(', ')}] mm`,
           'sim_physics');
       }

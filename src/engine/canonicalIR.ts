@@ -233,7 +233,77 @@ export interface IRCompoundNode {
   readonly language: IRLanguage;
 }
 
+/** Open-ended multi-sentence problem IR (single spine intake). All
+ *  quantities stay exact rational strings; `missingQuantities` names
+ *  every quantity the prose mentioned but did not bound, so the spine
+ *  abstains (MUTASHABIH/HALT) instead of fabricating a value. */
+export interface IRLpOptimizeNode {
+  readonly kind: 'LP_OPTIMIZE';
+  readonly rootAnchor: 'ع-ظ-م' | 'ق-ل-ل';
+  readonly sense: 'max' | 'min';
+  readonly items: readonly { readonly name: string; readonly objective?: string }[];
+  readonly resources: readonly {
+    readonly name: string;
+    readonly cap?: string;
+    readonly unit?: string;
+  }[];
+  readonly consumption: readonly {
+    readonly item: string;
+    readonly resource: string;
+    readonly amount: string;
+  }[];
+  readonly missingQuantities: readonly string[];
+  readonly rawText: string;
+  readonly language: IRLanguage;
+}
+
+export interface IRCpmScheduleNode {
+  readonly kind: 'CPM_SCHEDULE';
+  readonly rootAnchor: 'ز-م-ن';
+  readonly tasks: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly duration?: string;
+    readonly deps: readonly string[];
+  }[];
+  readonly deadline?: string;
+  readonly unit: string;
+  readonly missingQuantities: readonly string[];
+  readonly rawText: string;
+  readonly language: IRLanguage;
+}
+
+export interface IRNest2dNode {
+  readonly kind: 'NEST_2D';
+  readonly rootAnchor: 'ق-ط-ع';
+  readonly sheet?: { readonly width: string; readonly height: string; readonly unit?: string };
+  readonly kerf?: string;
+  readonly parts: readonly {
+    readonly id: string;
+    readonly width: string;
+    readonly height: string;
+    readonly qty: number;
+    readonly allowRotate: boolean;
+  }[];
+  readonly missingQuantities: readonly string[];
+  readonly rawText: string;
+  readonly language: IRLanguage;
+}
+
+export interface IRMultiSourceTabayyunNode {
+  readonly kind: 'MULTI_SOURCE_TABAYYUN';
+  readonly rootAnchor: 'ب-ي-ن';
+  readonly sources: readonly { readonly name: string; readonly text: string }[];
+  readonly missingQuantities: readonly string[];
+  readonly rawText: string;
+  readonly language: IRLanguage;
+}
+
 export type MizanIR =
+  | IRLpOptimizeNode
+  | IRCpmScheduleNode
+  | IRNest2dNode
+  | IRMultiSourceTabayyunNode
   | IRFactNode
   | IRRuleNode
   | IRAttrFactNode

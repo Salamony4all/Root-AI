@@ -280,7 +280,7 @@ export function simulateStability(input: StabilityInput): StabilityResult {
     const heightAboveBase = core.cgMm[2] - core.baseZ;
     const criticalTiltDeg = status === 'OK'
       ? nz((Math.atan2(marginMm, heightAboveBase) * 180) / Math.PI) : 0;
-    const stable = status === 'OK' && marginMm > 0;
+    const stable = status === 'OK' && marginMm > 0 && (safetyFactor === null || safetyFactor >= 1);
     const result: StabilityResult = {
       status,
       ...(haltReason !== undefined ? { haltReason } : {}),

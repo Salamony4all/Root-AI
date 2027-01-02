@@ -48,6 +48,12 @@ import {
   formatSmartNumber,
   stripArabicDefiniteArticle,
 } from './scientificReasoning';
+import { solveLpExact, solveCpmSchedule, solveNest2d } from './craftSolvers';
+import {
+  auditCrossModal, compilePerceptionToSoilAtoms, sha256HexSync,
+} from './craftBrainBridge';
+import { runUnifiedPipeline } from './unifiedPipeline';
+import type { SoilAtom } from './soilIr';
 import {
   projectLambdaToArabicRootAlgebra,
   runStitchSleepCompression,
@@ -80,6 +86,12 @@ export interface UnifiedSpineResult {
   readonly nextSituationState: SituationWorldState;
   readonly toolUsed?: 'math_eval';
   readonly abductiveGaps?: readonly AbductiveGap[];
+  /** Spine-intake solver/Tabayyun growth (verified:false), persisted by
+   *  dialogue into workspace.perceivedAtoms for Turn-2 reasoning. */
+  readonly perceivedAtoms?: SoilAtom[];
+  readonly svgArtifact?: string;
+  readonly exactMathVerified?: boolean;
+  readonly verified?: false;
 }
 
 function atomTermKey(t: IRTerm): string {
@@ -439,6 +451,201 @@ export async function executeUnifiedSpineIR(params: {
   const existingIRAttrFacts: IRAttrFactNode[] = [...(baseSit.irAttrFacts ?? [])];
   const existingIRRules: IRRuleNode[] = [...(baseSit.irRules ?? [])];
   const existingFormulaLaws: IRFormulaLawNode[] = [...(baseSit.irFormulaLaws ?? [])];
+
+  // 0A-SPINE-INTAKE. Open-ended LP / CPM / nest / multi-source problems
+  // execute here, inside the existing spine. Solver/Tabayyun growth is
+  // verified:false with exact certificates tagged separately; it is
+  // NEVER minted into a TCB ProofCertificate or VerifiedFactStore.
+  if (
+    params.ir.kind === 'LP_OPTIMIZE' || params.ir.kind === 'CPM_SCHEDULE'
+    || params.ir.kind === 'NEST_2D' || params.ir.kind === 'MULTI_SOURCE_TABAYYUN'
+  ) {
+    const ir = params.ir;
+    const isAr = ir.language === 'ar';
+    const abstain = (missing: readonly string[]): UnifiedSpineResult => ({
+      handled: true,
+      status: 'HALT',
+      answer: isAr
+        ? `مُتَشَابِه (MUTASHABIH): لا يمكن الحل دون تخمين — الكميات الناقصة: ${missing.join('، ')}.`
+        : `MUTASHABIH: cannot solve without guessing — missing quantities: ${missing.join(', ')}.`,
+      arabicText: isAr
+        ? `مُتَشَابِه (MUTASHABIH): الكميات الناقصة: ${missing.join('، ')}.`
+        : undefined,
+      proofSteps: [`spine-intake ${ir.kind}: abstain, missing ${missing.join('; ')}`],
+      proofHash: sha256HexSync(JSON.stringify({ kind: ir.kind, missing, raw: ir.rawText })),
+      nextSituationState: baseSit,
+      perceivedAtoms: [],
+      exactMathVerified: false,
+      verified: false,
+    });
+    if (ir.missingQuantities.length > 0) return abstain(ir.missingQuantities);
+
+    if (ir.kind === 'LP_OPTIMIZE') {
+      const result = solveLpExact({
+        sense: ir.sense,
+        variables: ir.items.map((i) => i.name),
+        objective: Object.fromEntries(ir.items.map((i) => [i.name, i.objective!])),
+        constraints: ir.resources.map((r) => ({
+          name: r.name,
+          coeffs: Object.fromEntries(ir.items.map((i) => [
+            i.name,
+            ir.consumption.find((c) => c.item === i.name && c.resource === r.name)?.amount ?? '0',
+          ])),
+          op: '<=' as const,
+          rhs: r.cap!,
+        })),
+      });
+      const atoms = compilePerceptionToSoilAtoms({
+        visionResults: [{ tool: 'solve.lp', source: 'spine-intake', result }],
+      }).atoms;
+      const vars = result.variables
+        ? Object.entries(result.variables).map(([k, v]) => `${k} = ${v}`).join(', ')
+        : '';
+      const answer = result.status === 'OPTIMAL'
+        ? (isAr
+          ? `الحل الأمثل الدقيق: ${vars}. قيمة الهدف = ${result.objective}. شهادة الازدواجية القوية c^T x = b^T y = ${result.certificate?.dualObjective} (BigInt دقيق). verified: false.`
+          : `Exact optimum: ${vars}. Objective = ${result.objective}. Strong-duality certificate c^T x = b^T y = ${result.certificate?.dualObjective} (exact BigInt). verified: false.`)
+        : (isAr
+          ? `البرمجة الخطية: ${result.status}${result.witness ? ` — ${result.witness}` : ''}${result.haltReason ? ` — ${result.haltReason}` : ''}. verified: false.`
+          : `Linear program: ${result.status}${result.witness ? ` — ${result.witness}` : ''}${result.haltReason ? ` — ${result.haltReason}` : ''}. verified: false.`);
+      return {
+        handled: true,
+        status: result.status === 'OPTIMAL' ? 'DEDUCED' : 'HALT',
+        answer,
+        arabicText: isAr ? answer : undefined,
+        proofSteps: [
+          `spine-intake LP_OPTIMIZE (${ir.rootAnchor}): ${result.status}, objective ${result.objective ?? 'n/a'}, iterations ${result.iterations}`,
+          `strong duality exact: ${result.certificate?.strongDualityExact ?? false}`,
+        ],
+        proofHash: result.proofSha256,
+        nextSituationState: baseSit,
+        perceivedAtoms: atoms,
+        exactMathVerified: result.exactMathVerified,
+        verified: false,
+      };
+    }
+
+    if (ir.kind === 'CPM_SCHEDULE') {
+      const result = solveCpmSchedule({
+        tasks: ir.tasks.map((t) => ({
+          id: t.id, label: t.label, duration: t.duration!, deps: [...t.deps],
+        })),
+        deadline: ir.deadline,
+        unit: ir.unit,
+      });
+      if (result.status === 'HALT') {
+        return {
+          handled: true, status: 'HALT',
+          answer: isAr
+            ? `توقّف الجدولة (HALT): ${result.haltReason ?? 'مدخل غير صالح'}${result.cycle ? ` — الدورة: ${result.cycle.join(' -> ')}` : ''}. verified: false.`
+            : `Schedule HALT: ${result.haltReason ?? 'invalid input'}${result.cycle ? ` — cycle: ${result.cycle.join(' -> ')}` : ''}. verified: false.`,
+          arabicText: isAr ? `توقّف الجدولة (HALT): ${result.haltReason ?? ''}` : undefined,
+          proofSteps: [`spine-intake CPM_SCHEDULE: HALT ${result.haltReason ?? ''}`],
+          proofHash: result.proofSha256,
+          nextSituationState: baseSit,
+          perceivedAtoms: [],
+          exactMathVerified: false,
+          verified: false,
+        };
+      }
+      // Deadline cross-check through the same Tabayyun/audit algebra.
+      const audit = ir.deadline !== undefined
+        ? auditCrossModal({
+          visionResults: [{ tool: 'solve.cpm', source: 'spine-intake', result }],
+          constraints: [{
+            entity: 'project', attr: 'makespan', op: '<=',
+            value: ir.deadline, unit: ir.unit, source: 'contract-deadline',
+          }],
+        })
+        : null;
+      const atoms = audit?.atoms ?? compilePerceptionToSoilAtoms({
+        visionResults: [{ tool: 'solve.cpm', source: 'spine-intake', result }],
+      }).atoms;
+      const overdue = result.deadlineCheck?.status === 'OVERDUE';
+      const furqan = audit?.tabayyun.taarud[0]?.furqan;
+      const answer = isAr
+        ? `مدة المشروع الدقيقة = ${result.makespan} ${ir.unit}. المسار الحرج: ${result.criticalPath.join(' -> ')}.${result.deadlineCheck ? ` الموعد النهائي ${result.deadlineCheck.deadline}: ${overdue ? 'تَعَارُض (TAARUD) — متأخر' : 'مُحْكَم (MUHKAM) — في الموعد'}، الفائض الدقيق ${result.deadlineCheck.slack}.` : ''}${furqan ? ` الفُرْقَان: ${furqan.questionAr}` : ''} verified: false.`
+        : `Exact makespan = ${result.makespan} ${ir.unit}. Critical path: ${result.criticalPath.join(' -> ')}.${result.deadlineCheck ? ` Deadline ${result.deadlineCheck.deadline}: ${overdue ? 'TAARUD — overdue' : 'MUHKAM — on time'}, exact slack ${result.deadlineCheck.slack}.` : ''}${furqan ? ` Furqan: ${furqan.questionEn}` : ''} verified: false.`;
+      return {
+        handled: true, status: 'DEDUCED', answer,
+        arabicText: isAr ? answer : undefined,
+        proofSteps: [
+          `spine-intake CPM_SCHEDULE (${ir.rootAnchor}): makespan ${result.makespan} ${ir.unit}, critical ${result.criticalPath.join('->')}`,
+          ...(audit ? [`audit.cross_modal verdict ${audit.verdict}`] : []),
+        ],
+        proofHash: audit?.proofSha256 ?? result.proofSha256,
+        nextSituationState: baseSit,
+        perceivedAtoms: atoms,
+        svgArtifact: result.ganttSvg,
+        exactMathVerified: result.exactMathVerified,
+        verified: false,
+      };
+    }
+
+    if (ir.kind === 'NEST_2D') {
+      const result = solveNest2d({
+        sheet: { width: ir.sheet!.width, height: ir.sheet!.height, kerf: ir.kerf },
+        parts: ir.parts.map((p) => ({ ...p })),
+      });
+      const atoms = compilePerceptionToSoilAtoms({
+        visionResults: [{ tool: 'solve.nest2d', source: 'spine-intake', result }],
+      }).atoms;
+      const answer = result.status === 'OK'
+        ? (isAr
+          ? `خطة التقطيع: ${result.sheets} لوح، الاستغلال الدقيق ${result.utilization} (${result.utilizationPercent}%). شهادة BigInt: لا تداخل واحتواء كامل. verified: false.`
+          : `Cut plan: ${result.sheets} sheet(s), exact utilization ${result.utilization} (${result.utilizationPercent}%). BigInt certificate: zero overlap, full containment. verified: false.`)
+        : (isAr
+          ? `توقّف التقطيع (HALT): ${result.haltReason ?? 'مدخل غير صالح'}. verified: false.`
+          : `Nesting HALT: ${result.haltReason ?? 'invalid input'}. verified: false.`);
+      return {
+        handled: true,
+        status: result.status === 'OK' ? 'DEDUCED' : 'HALT',
+        answer,
+        arabicText: isAr ? answer : undefined,
+        proofSteps: [
+          `spine-intake NEST_2D (${ir.rootAnchor}): ${result.status}, sheets ${result.sheets}, utilization ${result.utilization}`,
+        ],
+        proofHash: result.proofSha256,
+        nextSituationState: baseSit,
+        perceivedAtoms: atoms,
+        svgArtifact: result.cutPlanSvg || undefined,
+        exactMathVerified: result.exactMathVerified,
+        verified: false,
+      };
+    }
+
+    // MULTI_SOURCE_TABAYYUN through the unified pipeline (pillar 2).
+    const pipeline = runUnifiedPipeline({ sources: ir.sources });
+    const report = pipeline.tabayyun;
+    const atoms = report
+      ? [...report.muhkam, ...report.mutashabih].flatMap((c) => c.atoms)
+      : [];
+    const verdict = !report ? 'HALT'
+      : report.counts.taarud > 0 ? 'TAARUD'
+        : report.counts.muhkam > 0 ? 'MUHKAM' : 'MUTASHABIH';
+    const furqan = pipeline.furqanQuestions[0];
+    const answer = isAr
+      ? `التبيّن عبر المصادر: ${verdict === 'MUHKAM' ? 'مُحْكَم' : verdict === 'TAARUD' ? 'تَعَارُض' : verdict === 'MUTASHABIH' ? 'مُتَشَابِه' : 'HALT'} (${verdict}) — مُحْكَم ${report?.counts.muhkam ?? 0}، مُتَشَابِه ${report?.counts.mutashabih ?? 0}، تعارض ${report?.counts.taarud ?? 0}.${furqan ? ` الفُرْقَان: ${furqan.questionAr}` : ''} verified: false.`
+      : `Multi-source Tabayyun: ${verdict} — muhkam ${report?.counts.muhkam ?? 0}, mutashabih ${report?.counts.mutashabih ?? 0}, taarud ${report?.counts.taarud ?? 0}.${furqan ? ` Furqan: ${furqan.questionEn}` : ''} verified: false.`;
+    return {
+      handled: true,
+      status: verdict === 'HALT' ? 'HALT' : 'DEDUCED',
+      answer,
+      arabicText: isAr ? answer : undefined,
+      proofSteps: [
+        `spine-intake MULTI_SOURCE_TABAYYUN (${ir.rootAnchor}): ${verdict}`,
+        ...pipeline.traceEn,
+      ],
+      proofHash: sha256HexSync(JSON.stringify({
+        kind: ir.kind, verdict, counts: report?.counts ?? null,
+        sources: ir.sources.map((s) => s.text),
+      })),
+      nextSituationState: baseSit,
+      perceivedAtoms: atoms,
+      exactMathVerified: verdict === 'MUHKAM' || verdict === 'TAARUD',
+      verified: false,
+    };
+  }
 
   // 0. Compound Compositional IR (e.g. "Penguins are birds that do not fly" -> Taxonomy + Exception)
   if (params.ir.kind === 'COMPOUND') {

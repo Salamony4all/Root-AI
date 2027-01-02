@@ -1,0 +1,168 @@
+/**
+ * Single-spine intake — open-ended multi-sentence EN/AR problems compile
+ * through the EXISTING canonicalIR -> irNormalizer -> unifiedSpine path
+ * (no parallel router, tool count frozen at 80). Authored smoke tests
+ * (labelled): hand-derived exact values, not sealed validation.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { normalizeToMizanIR } from './irNormalizer';
+import { executeUnifiedSpineIR } from './unifiedSpine';
+import { DEFAULT_LEXICON } from './lexicon';
+import { simulateStability } from './craftSim';
+import { compilePerceptionToSoilAtoms } from './craftBrainBridge';
+import { planNaturalLanguageCraftGoal } from './craftPlanner';
+import { CRAFT_TOOL_REGISTRY } from './craftRuntime';
+import { listMcpTools } from './craftMcpBridge';
+import { executeCraftSolidCommand, createCraftSolidState } from './craftSolid3d';
+
+const run = async (text: string) => {
+  const ir = normalizeToMizanIR(text, DEFAULT_LEXICON);
+  assert.ok(ir, `IR for: ${text.slice(0, 60)}`);
+  const res = await executeUnifiedSpineIR({
+    ir, facts: [], rules: [], corpus: DEFAULT_LEXICON,
+  });
+  assert.ok(res, `spine result for ${ir.kind}`);
+  return { ir, res };
+};
+
+test('sealed audit fixes: stability safetyFactor<1 unstable + NEGATIVE atom; standalone Arabic planner', () => {
+  const solid = executeCraftSolidCommand('solid3d.pipe',
+    { spec: 'box(100,100,100)' }, createCraftSolidState());
+  const mesh = solid.state.doc!.mesh;
+  const loaded = simulateStability({ mesh, lateralForce: { forceN: 10, heightMm: 100 } });
+  assert.ok(loaded.marginMm > 0, `margin=${loaded.marginMm}`);
+  assert.ok(loaded.safetyFactor !== null && loaded.safetyFactor < 1);
+  assert.equal(loaded.stable, false);
+  const atoms = compilePerceptionToSoilAtoms({
+    visionResults: [{ tool: 'sim.stability', source: 'test', result: loaded }],
+  }).atoms;
+  const stableAtom = atoms.find((a) => a.predicate === 'stable');
+  assert.equal(stableAtom?.polarity, 'NEGATIVE');
+  assert.equal(stableAtom?.verified, false);
+
+  const cases: Array<[string, string]> = [
+    ['حل برمجة خطية لتعظيم الربح', 'solve.lp'],
+    ['تقليل التكلفة', 'solve.lp'],
+    ['احسب المسار الحرج ومخطط جانت للمشروع', 'solve.cpm'],
+    ['تقطيع الألواح ثنائي الأبعاد', 'solve.nest2d'],
+    ['احسب مركز الثقل واستقرار المجسم ضد الانقلاب', 'sim.stability'],
+    ['تحليل الجمالون وحساب القوى الإنشائية والإجهاد', 'sim.truss2d'],
+  ];
+  for (const [prompt, tool] of cases) {
+    const plan = planNaturalLanguageCraftGoal(prompt, null, false);
+    assert.ok(plan, `plan for ${prompt}`);
+    assert.ok(plan.steps[0].command.startsWith(tool),
+      `${prompt} -> ${plan.steps[0].command}, want ${tool}`);
+  }
+});
+
+test('LP_OPTIMIZE: unseen EN fractional optimum + AR duals, exact strong duality', async () => {
+  const en = await run(
+    'Each alpha earns $3 profit and uses 2 kg flour and 1 hour oven time. '
+    + 'Each beta earns $2 profit and uses 1 kg flour and 2 hours oven time. '
+    + 'There are 10 kg flour and 10 hours oven time available. Maximize profit.');
+  assert.equal(en.ir.kind, 'LP_OPTIMIZE');
+  assert.equal(en.res.status, 'DEDUCED');
+  assert.match(en.res.answer, /alpha = 10\/3/);
+  assert.match(en.res.answer, /beta = 10\/3/);
+  assert.match(en.res.answer, /Objective = 50\/3/);
+  assert.equal(en.res.exactMathVerified, true);
+  assert.equal(en.res.verified, false);
+  assert.ok((en.res.perceivedAtoms?.length ?? 0) >= 1);
+  assert.ok(en.res.perceivedAtoms!.every((a) => a.verified === false));
+
+  const ar = await run(
+    'مصنع ينتج أبواباً ونوافذ. كل باب يربح 50 ويحتاج 3 ساعات خشب وساعتين تجميع. '
+    + 'كل نافذة تربح 40 وتحتاج ساعتين خشب و3 ساعات تجميع. '
+    + 'المتاح ١٢٠ ساعة خشب و90 ساعة تجميع. عظم الربح.');
+  assert.equal(ar.ir.kind, 'LP_OPTIMIZE');
+  assert.match(ar.res.answer, /باب = 36/);
+  assert.match(ar.res.answer, /نافذة = 6/);
+  assert.match(ar.res.answer, /2040/);
+  assert.equal(ar.res.exactMathVerified, true);
+});
+
+test('CPM_SCHEDULE: EN+AR dependencies, overdue TAARUD + Furqan, cyclic HALT', async () => {
+  const en = await run(
+    'Task A takes 3 days. Task B takes 2 days after A. '
+    + 'Task C takes 4 days after A and B. The deadline is 8 days.');
+  assert.equal(en.ir.kind, 'CPM_SCHEDULE');
+  assert.match(en.res.answer, /makespan = 9/);
+  assert.match(en.res.answer, /A -> B -> C/);
+  assert.match(en.res.answer, /TAARUD/);
+  assert.match(en.res.svgArtifact ?? '', /<svg/);
+  assert.ok((en.res.perceivedAtoms?.length ?? 0) >= 2);
+
+  const ar = await run(
+    'المهمة أ تستغرق 3 أيام. المهمة ب تستغرق يومين بعد أ. '
+    + 'المهمة ج تستغرق 4 أيام بعد أ وب. الموعد النهائي 8 أيام.');
+  assert.equal(ar.ir.kind, 'CPM_SCHEDULE');
+  assert.match(ar.res.answer, /9/);
+  assert.match(ar.res.answer, /TAARUD/);
+
+  const cyclic = await run('Task A takes 3 days after B. Task B takes 2 days after A.');
+  assert.equal(cyclic.res.status, 'HALT');
+  assert.match(cyclic.res.answer, /cycle/i);
+});
+
+test('NEST_2D: EN+AR sheet cutting, exact certificate + cut-plan SVG', async () => {
+  const en = await run(
+    'Cut pieces from a 2400x1200 mm sheet with 4 mm kerf. '
+    + 'We need 4 shelves of 1000x500 mm and 2 doors of 800x400 mm. Rotation is allowed.');
+  assert.equal(en.ir.kind, 'NEST_2D');
+  assert.match(en.res.answer, /2 sheet/);
+  assert.match(en.res.answer, /11\/24/);
+  assert.match(en.res.svgArtifact ?? '', /<svg/);
+  assert.equal(en.res.exactMathVerified, true);
+
+  const ar = await run(
+    'لوح 2400×1200 مم وسمك المنشار 4 مم. '
+    + 'نحتاج 4 أرفف بمقاس 1000×500 مم و2 أبواب بمقاس 800×400 مم.');
+  assert.equal(ar.ir.kind, 'NEST_2D');
+  assert.match(ar.res.answer, /2 لوح/);
+  assert.equal(ar.res.exactMathVerified, true);
+});
+
+test('MULTI_SOURCE_TABAYYUN: EN+AR unit agreement MUHKAM, area TAARUD + Furqan', async () => {
+  const en = await run(
+    'Source A says the wall height is 4.2 m and slab area is 25 m^2. '
+    + 'Source B says the wall height is 4200 mm and slab area is 20000000 mm^2. '
+    + 'Are they consistent?');
+  assert.equal(en.ir.kind, 'MULTI_SOURCE_TABAYYUN');
+  assert.match(en.res.answer, /TAARUD/);
+  assert.match(en.res.answer, /muhkam 1/);
+  assert.match(en.res.answer, /Furqan/);
+
+  const agree = await run(
+    'Source A says the wall height is 4.2 m. Source B says the wall height is 4200 mm.');
+  assert.match(agree.res.answer, /MUHKAM/);
+  assert.doesNotMatch(agree.res.answer, /TAARUD —/);
+
+  const ar = await run(
+    'المصدر الأول يقول ارتفاع الجدار 4.2 متر ومساحة البلاطة 25 متر مربع. '
+    + 'المصدر الثاني يقول ارتفاع الجدار 4200 مم ومساحة البلاطة 20000000 مم2. هل يتطابقان؟');
+  assert.equal(ar.ir.kind, 'MULTI_SOURCE_TABAYYUN');
+  assert.match(ar.res.answer, /TAARUD/);
+  assert.match(ar.res.answer, /الفُرْقَان/);
+});
+
+test('incomplete problems abstain MUTASHABIH naming the missing quantity', async () => {
+  const lp = await run(
+    'Each loaf earns $4 profit and uses 2 kg flour. '
+    + 'Each cake earns $6 profit and uses 1 kg flour. Maximize profit.');
+  assert.equal(lp.res.status, 'HALT');
+  assert.match(lp.res.answer, /MUTASHABIH/);
+  assert.match(lp.res.answer, /cap for resource flour/);
+
+  const cpm = await run(
+    'Task A takes 3 days. Task B takes 2 days after A. Task C after B.');
+  assert.equal(cpm.res.status, 'HALT');
+  assert.match(cpm.res.answer, /MUTASHABIH/);
+  assert.match(cpm.res.answer, /duration for task C/);
+});
+
+test('tool freeze: registry and MCP stay at 80', () => {
+  assert.equal(CRAFT_TOOL_REGISTRY.length, 80);
+  assert.equal(listMcpTools(CRAFT_TOOL_REGISTRY).length, 80);
+});

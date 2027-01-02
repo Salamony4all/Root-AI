@@ -7,6 +7,10 @@ import {
   IRFactNode,
   IRLanguage,
   IRMathNode,
+  IRCpmScheduleNode,
+  IRLpOptimizeNode,
+  IRMultiSourceTabayyunNode,
+  IRNest2dNode,
   IRQueryNode,
   IRRuleNode,
   IRTerm,
@@ -34,6 +38,7 @@ import { LexiconCorpus, stripDiacritics } from './lexicon';
 import { getOrBuildLexiconIndex } from './lexiconIndex';
 import { normalizeSkeleton } from './morphology';
 import { deriveTriliteralRootFromArabicSurface } from './seedGenerator';
+import { ARABIC_FRACTIONS, normalizeNumerals } from './exactAlgebraSolver';
 
 /**
  * ============================================================================
@@ -1699,6 +1704,329 @@ function parseQueryIR(
  * Returns `null` when an input is outside the compositional IR fragments so the
  * remaining core Arabic syntactic verifier / situation calculus can process it cleanly.
  */
+// ============================================================================
+// 0A-SPINE-INTAKE. Open-ended multi-sentence EN/AR problems -> structured
+// IR on the SAME spine (LP / CPM / nest / multi-source Tabayyun).
+// Structural grammar only: item/resource/task/part nouns are read from
+// the prose, never from a whitelist. Quantities stay exact rational
+// strings; anything mentioned but unbounded lands in missingQuantities
+// so execution abstains naming it. Arabic duals (ساعتين/يومين/مترين/
+// قطعتين/لوحين) and Arabic-Indic numerals normalize before parsing.
+// ============================================================================
+
+const DUAL_FORMS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/ساعتين|ساعتان/g, '2 ساعة'],
+  [/يومين|يومان/g, '2 يوم'],
+  [/مترين|متران/g, '2 متر'],
+  [/قطعتين|قطعتان/g, '2 قطعة'],
+  [/لوحين|لوحان/g, '2 لوح'],
+];
+
+function spinePreprocess(raw: string): string {
+  let s = normalizeNumerals(raw).replace(/[×✕]/g, 'x').replace(/٬/g, '');
+  for (const [re, rep] of DUAL_FORMS) s = s.replace(re, rep);
+  // Arabic fraction words in quantity position -> exact rational string.
+  for (const [word, r] of Object.entries(ARABIC_FRACTIONS)) {
+    if (word.length >= 3) {
+      s = s.replace(new RegExp(`(^|\\s)${word}(?=\\s|$)`, 'g'),
+        `$1${r.den === 1n ? `${r.num}` : `${r.num}/${r.den}`}`);
+    }
+  }
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+function spineSentences(s: string): string[] {
+  return s.split(/(?<=[.!؟?؛;])\s+|\n+/).map((x) => x.trim().replace(/[.!؟?؛;]+$/, '')).filter(Boolean);
+}
+
+const NUM = String.raw`(-?\d+(?:\.\d+)?(?:\s*/\s*\d+)?)`;
+const EN_UNIT_WORDS = new Set([
+  'kg', 'g', 'mg', 'hour', 'hours', 'hr', 'hrs', 'minute', 'minutes', 'min',
+  'day', 'days', 'unit', 'units', 'liter', 'liters', 'litre', 'litres', 'l',
+  'm', 'cm', 'mm', 'km', 'ton', 'tons', 'dollar', 'dollars', 'usd',
+]);
+const AR_UNIT_WORDS = new Set([
+  'ساعة', 'ساعات', 'يوم', 'أيام', 'ايام', 'متر', 'أمتار', 'امتار', 'كيلو', 'كجم',
+  'غرام', 'جرام', 'لتر', 'قطعة', 'قطع', 'وحدة', 'وحدات', 'طن', 'دقيقة', 'دقائق',
+]);
+
+function canonResourceName(raw: string): string {
+  let name = raw.toLowerCase().replace(/^(?:the|a|an)\s+/, '').replace(/^ال/, '')
+    .replace(/\b(?:available|in total|total|per day|daily)\b/g, '').trim();
+  name = name.replace(/\s+/g, ' ');
+  return name;
+}
+
+/** Parse "2 kg flour", "1 hour oven time", "3 ساعات خشب" segments. */
+function parseAmountSegments(
+  tail: string,
+): Array<{ amount: string; unit?: string; resource: string }> {
+  const out: Array<{ amount: string; unit?: string; resource: string }> = [];
+  const segments = tail
+    .split(/\s*,\s*(?:and\s+)?|\s+and\s+(?=-?\d)|\s*و(?=-?\d)|\s+و\s+(?=-?\d)/)
+    .map((x) => x.trim()).filter(Boolean);
+  for (const seg of segments) {
+    const m = seg.match(new RegExp(`^\\$?${NUM}\\s*(.*)$`));
+    if (!m) continue;
+    const rest = m[2].trim().replace(/\bavailable\b.*$/i, '').trim();
+    if (!rest) continue;
+    const words = rest.split(/\s+/);
+    let unit: string | undefined;
+    if (words.length >= 2 && (EN_UNIT_WORDS.has(words[0].toLowerCase()) || AR_UNIT_WORDS.has(words[0]))) {
+      unit = words[0];
+      words.shift();
+    }
+    const resource = canonResourceName(words.join(' '));
+    if (resource) out.push({ amount: m[1].replace(/\s+/g, ''), unit, resource });
+  }
+  return out;
+}
+
+function extractLpIR(raw: string, language: IRLanguage): IRLpOptimizeNode | null {
+  const s = spinePreprocess(raw);
+  const hasObjective = /\b(?:profit|earn|earns|revenue|cost|objective)\b|ربح|يربح|تربح|تكلفة|يكلف|تكلف/i.test(s);
+  const hasUse = /\b(?:uses?|needs?|requires?|consumes?)\b|يحتاج|تحتاج|يستهلك|تستهلك/.test(s);
+  if (!hasObjective || !hasUse) return null;
+  const sense: 'max' | 'min' =
+    /\b(?:minimi[sz]e|minimum|least cost|cheapest)\b|تقليل|قلل|أقل تكلفة|اقل تكلفة/i.test(s) ? 'min' : 'max';
+  const items = new Map<string, { name: string; objective?: string }>();
+  const resources = new Map<string, { name: string; cap?: string; unit?: string }>();
+  const consumption: Array<{ item: string; resource: string; amount: string }> = [];
+  const ensureResource = (name: string, unit?: string) => {
+    if (!resources.has(name)) resources.set(name, { name, unit });
+    return resources.get(name)!;
+  };
+  for (const sent of spineSentences(s)) {
+    const enItem = sent.match(new RegExp(
+      String.raw`^(?:each|every)\s+([a-z][a-z ]*?)\s+(?:earns?|makes?|gives?|yields?|costs?|profits?)\s+\$?${NUM}(?:\s*(?:dollars?|usd|profit|cost))?\s*(?:and\s+)?(?:uses?|needs?|requires?|consumes?)\s+(.+)$`, 'i'));
+    const arItem = sent.match(new RegExp(
+      String.raw`^كل\s+(\S+)\s+(?:يربح|تربح|يكسب|تكسب|يكلف|تكلف)\s+${NUM}(?:\s*(?:ريال|دولار|ربح))?\s*(?:و)?(?:يحتاج|تحتاج|يستهلك|تستهلك)\s+(.+)$`));
+    const itemMatch = enItem ?? arItem;
+    if (itemMatch) {
+      const name = canonResourceName(itemMatch[1]);
+      items.set(name, { name, objective: itemMatch[2].replace(/\s+/g, '') });
+      for (const seg of parseAmountSegments(itemMatch[3])) {
+        ensureResource(seg.resource, seg.unit);
+        consumption.push({ item: name, resource: seg.resource, amount: seg.amount });
+      }
+      continue;
+    }
+    // Resource cap sentences.
+    const capTail = sent.match(
+      /^(?:there (?:are|is)|available(?:\s+is)?|capacity(?:\s+is)?|المتاح|لدينا|السعة|الحد الأقصى(?:\s+هو)?)\s*:?\s*(.+)$/i);
+    if (capTail) {
+      for (const seg of parseAmountSegments(capTail[1].replace(/\bavailable\b.*$/i, ''))) {
+        const r = ensureResource(seg.resource, seg.unit);
+        r.cap = seg.amount;
+        if (seg.unit) r.unit = seg.unit;
+      }
+      continue;
+    }
+    const limited = sent.match(new RegExp(
+      String.raw`^([a-z][a-z ]*?)\s+(?:is\s+)?(?:limited to|at most|no more than|<=|≤)\s+${NUM}\s*([a-z]*)$`, 'i'));
+    if (limited) {
+      const name = canonResourceName(limited[1]);
+      const r = ensureResource(name, limited[3] || undefined);
+      r.cap = limited[2].replace(/\s+/g, '');
+    }
+  }
+  if (items.size === 0 || consumption.length === 0) return null;
+  const missing: string[] = [];
+  for (const it of items.values()) {
+    if (it.objective === undefined) missing.push(`objective coefficient for ${it.name}`);
+  }
+  for (const r of resources.values()) {
+    if (r.cap === undefined) missing.push(`cap for resource ${r.name}`);
+  }
+  return {
+    kind: 'LP_OPTIMIZE',
+    rootAnchor: sense === 'max' ? 'ع-ظ-م' : 'ق-ل-ل',
+    sense,
+    items: [...items.values()],
+    resources: [...resources.values()],
+    consumption,
+    missingQuantities: missing,
+    rawText: raw,
+    language,
+  };
+}
+
+function extractCpmIR(raw: string, language: IRLanguage): IRCpmScheduleNode | null {
+  const s = spinePreprocess(raw);
+  const tasks = new Map<string, { id: string; label: string; duration?: string; deps: string[] }>();
+  const ensureTask = (rawName: string) => {
+    const label = rawName.trim().replace(/^(?:task|المهمة)\s+/i, '').trim();
+    const id = label;
+    if (!tasks.has(id)) tasks.set(id, { id, label, deps: [] });
+    return tasks.get(id)!;
+  };
+  let deadline: string | undefined;
+  let unit = 'day';
+  const parseDeps = (tail: string): string[] => tail
+    .split(/\s*,\s*(?:and\s+)?|\s+and\s+|\s*و(?=\S)|\s+و\s+/)
+    .map((x) => x.trim().replace(/^(?:task|المهمة)\s+/i, '').replace(/[.!؟?]+$/, '').trim())
+    .filter((x) => x && !/^(?:then|بعد)$/i.test(x));
+  for (const sent of spineSentences(s)) {
+    const dl = sent.match(new RegExp(
+      String.raw`(?:deadline(?:\s+is)?|due in|الموعد النهائي(?:\s+هو)?|المهلة)\s*:?\s*${NUM}\s*(days?|hours?|weeks?|يوم|أيام|ايام|ساعة|ساعات)?`, 'i'));
+    if (dl) {
+      deadline = dl[1].replace(/\s+/g, '');
+      if (dl[2]) unit = /hour|ساعة|ساعات/i.test(dl[2]) ? 'hour' : /week/i.test(dl[2]) ? 'week' : 'day';
+      continue;
+    }
+    const en = sent.match(new RegExp(
+      String.raw`^(?:task\s+)?([A-Za-z][\w -]*?)\s+(?:takes|lasts|needs|duration(?:\s+is)?)\s+${NUM}\s*(days?|hours?|weeks?)?\b(.*)$`, 'i'));
+    const ar = sent.match(new RegExp(
+      String.raw`^(?:المهمة\s+)?(\S+)\s+(?:تستغرق|يحتاج|تحتاج|مدتها)\s+${NUM}\s*(يوم|أيام|ايام|ساعة|ساعات)?(.*)$`));
+    const m = en ?? ar;
+    if (m) {
+      const t = ensureTask(m[1]);
+      t.duration = m[2].replace(/\s+/g, '');
+      if (m[3]) unit = /hour|ساعة|ساعات/i.test(m[3]) ? 'hour' : /week/i.test(m[3]) ? 'week' : 'day';
+      const depTail = (m[4] ?? '').match(/(?:after|depends on|following|بعد|تعتمد على|يعتمد على)\s+(.+)$/i);
+      if (depTail) {
+        for (const d of parseDeps(depTail[1])) {
+          const dep = ensureTask(d);
+          if (!t.deps.includes(dep.id)) t.deps.push(dep.id);
+        }
+      }
+      continue;
+    }
+    // Dependency-only mention: "Task D after C" / "المهمة د بعد ج"
+    const depOnly = sent.match(/^(?:task\s+|المهمة\s+)?(\S+)\s+(?:after|depends on|بعد|تعتمد على)\s+(.+)$/i);
+    if (depOnly && tasks.size > 0) {
+      const t = ensureTask(depOnly[1]);
+      for (const d of parseDeps(depOnly[2])) {
+        const dep = ensureTask(d);
+        if (!t.deps.includes(dep.id)) t.deps.push(dep.id);
+      }
+    }
+  }
+  const withDuration = [...tasks.values()].filter((t) => t.duration !== undefined);
+  if (withDuration.length < 2) return null;
+  const missing: string[] = [];
+  for (const t of tasks.values()) {
+    if (t.duration === undefined) missing.push(`duration for task ${t.label}`);
+  }
+  return {
+    kind: 'CPM_SCHEDULE', rootAnchor: 'ز-م-ن',
+    tasks: [...tasks.values()], deadline, unit,
+    missingQuantities: missing, rawText: raw, language,
+  };
+}
+
+function extractNestIR(raw: string, language: IRLanguage): IRNest2dNode | null {
+  const s = spinePreprocess(raw);
+  const dimRe = new RegExp(String.raw`${NUM}\s*x\s*${NUM}\s*(mm|cm|m|مم|سم|متر)?`, 'gi');
+  const dims = [...s.matchAll(dimRe)];
+  if (dims.length === 0) return null;
+  const hasSheetWord = /\b(?:sheet|stock|panel|board|cut|nest)\b|لوح|ألواح|الواح|تقطيع/i.test(s);
+  if (!hasSheetWord) return null;
+  let sheet: IRNest2dNode['sheet'];
+  const sheetMatch = s.match(new RegExp(
+    String.raw`(?:sheet|stock|لوح|اللوح)[^.!؟?]*?${NUM}\s*x\s*${NUM}\s*(mm|cm|m|مم|سم|متر)?|${NUM}\s*x\s*${NUM}\s*(mm|cm|m|مم|سم|متر)?\s*(?:sheet|stock|لوح)`, 'i'));
+  if (sheetMatch) {
+    const g = sheetMatch.slice(1).filter((x) => x !== undefined);
+    sheet = { width: g[0].replace(/\s+/g, ''), height: g[1].replace(/\s+/g, ''), unit: g[2] };
+  }
+  const kerfMatch = s.match(new RegExp(
+    String.raw`${NUM}\s*(?:mm|مم)?\s*kerf|kerf\s*(?:of\s*)?${NUM}|سمك المنشار\s*${NUM}`, 'i'));
+  const kerf = kerfMatch
+    ? (kerfMatch.slice(1).find((x) => x !== undefined) ?? '').replace(/\s+/g, '') || undefined
+    : undefined;
+  const allowRotate = /\b(?:rotation (?:is )?allowed|allow rotation|can rotate)\b|يسمح بالتدوير|التدوير مسموح/i.test(s);
+  const parts: Array<{ id: string; width: string; height: string; qty: number; allowRotate: boolean }> = [];
+  const partReEn = new RegExp(
+    String.raw`${NUM}\s+([a-z][a-z ]*?)\s+of\s+${NUM}\s*x\s*${NUM}`, 'gi');
+  for (const m of s.matchAll(partReEn)) {
+    const name = canonResourceName(m[2]);
+    if (name === 'sheet' || name === 'stock') continue;
+    parts.push({
+      id: name, qty: Math.max(1, Math.round(Number(m[1]))),
+      width: m[3].replace(/\s+/g, ''), height: m[4].replace(/\s+/g, ''), allowRotate,
+    });
+  }
+  const partReAr = new RegExp(
+    String.raw`${NUM}\s+(\S+)\s+بمقاس\s+${NUM}\s*x\s*${NUM}`, 'g');
+  for (const m of s.matchAll(partReAr)) {
+    parts.push({
+      id: canonResourceName(m[2]), qty: Math.max(1, Math.round(Number(m[1]))),
+      width: m[3].replace(/\s+/g, ''), height: m[4].replace(/\s+/g, ''), allowRotate,
+    });
+  }
+  if (!sheet && parts.length === 0) return null;
+  const missing: string[] = [];
+  if (!sheet) missing.push('stock sheet dimensions');
+  if (parts.length === 0) missing.push('piece quantities and dimensions');
+  return {
+    kind: 'NEST_2D', rootAnchor: 'ق-ط-ع', sheet, kerf, parts,
+    missingQuantities: missing, rawText: raw, language,
+  };
+}
+
+const EN_ATTR_WORDS = [
+  'height', 'width', 'length', 'depth', 'area', 'volume', 'mass', 'weight',
+  'count', 'price', 'diameter', 'thickness', 'radius', 'distance', 'total',
+];
+const AR_ATTR_WORDS = [
+  'ارتفاع', 'عرض', 'طول', 'عمق', 'مساحة', 'حجم', 'وزن', 'عدد', 'سعر', 'سمك', 'قطر',
+];
+
+function canonicalizeSourceClaims(text: string): string {
+  let t = spinePreprocess(text)
+    .replace(/متر\s+مربع/g, 'متر_مربع')
+    .replace(/متر\s+مكعب/g, 'متر_مكعب')
+    .replace(/\bsays?\b/gi, ' ')
+    .replace(/(^|\s)يقول(?=\s)/g, '$1');
+  // Split coordinated claims: "... and slab area is ..." / "و مساحة ..."
+  t = t.replace(new RegExp(
+    String.raw`\s+and\s+(?=[a-z][a-z ]*?\s+(?:${EN_ATTR_WORDS.join('|')})\s+is\b)`, 'gi'), '. ');
+  t = t.replace(new RegExp(
+    String.raw`\s*و(?=(?:${AR_ATTR_WORDS.join('|')})\s)`, 'g'), '. ');
+  const claims = spineSentences(t).map((claim) => {
+    const m = claim.match(new RegExp(
+      String.raw`^(?:the\s+)?([a-z][a-z ]*?)\s+(${EN_ATTR_WORDS.join('|')})\s+is\s+${NUM}\s*([a-z0-9/^%]*)$`, 'i'));
+    if (m) return `${m[2].toLowerCase()} of ${m[1].trim()} is ${m[3]} ${m[4]}`.trim();
+    return claim;
+  });
+  return claims.join('. ');
+}
+
+function extractMultiSourceIR(
+  raw: string, language: IRLanguage,
+): IRMultiSourceTabayyunNode | null {
+  const s = spinePreprocess(raw);
+  const markerRe = /(?:source\s+([A-Za-z0-9]+)|(?:first|second|third)\s+source|المصدر\s+(الأول|الاول|الثاني|الثالث|\d+))/gi;
+  const markers = [...s.matchAll(markerRe)];
+  if (markers.length < 2) return null;
+  const sources: Array<{ name: string; text: string }> = [];
+  for (let i = 0; i < markers.length; i++) {
+    const start = (markers[i].index ?? 0) + markers[i][0].length;
+    const end = i + 1 < markers.length ? (markers[i + 1].index ?? s.length) : s.length;
+    let segment = s.slice(start, end).trim();
+    // Drop a trailing consistency question from the last source.
+    segment = segment.replace(
+      /(?:are they consistent|do they agree|هل[^؟?]*[؟?]?)\s*[؟?]?\s*$/i, '').trim();
+    const name = (markers[i][1] ?? markers[i][2] ?? `${i + 1}`).trim();
+    const text = canonicalizeSourceClaims(segment.replace(/^[:：]\s*/, ''));
+    if (text) sources.push({ name: `source-${name}`, text });
+  }
+  if (sources.length < 2) return null;
+  return {
+    kind: 'MULTI_SOURCE_TABAYYUN', rootAnchor: 'ب-ي-ن', sources,
+    missingQuantities: [], rawText: raw, language,
+  };
+}
+
+/** Single-spine intake: multi-sentence structured problems compile here,
+ *  inside the existing normalizer — no parallel router. */
+function extractSpineIntakeIR(raw: string, language: IRLanguage): MizanIR | null {
+  return extractMultiSourceIR(raw, language)
+    ?? extractLpIR(raw, language)
+    ?? extractNestIR(raw, language)
+    ?? extractCpmIR(raw, language);
+}
+
 export function normalizeToMizanIR(
   rawInput: string,
   corpus: LexiconCorpus,
@@ -1720,6 +2048,13 @@ export function normalizeToMizanIR(
   const language = toIRLanguage(trimmed);
   const tokens = tokenizeForIR(trimmed);
   if (tokens.length === 0) return null;
+
+  // 0. Single-spine intake: open-ended multi-sentence LP / CPM / nest /
+  //    multi-source problems compile into structured MizanIR here and
+  //    execute in unifiedSpine — before the multi-sentence guard below
+  //    yields ordinary discourse paragraphs to sequential execution.
+  const spineIntakeIR = extractSpineIntakeIR(trimmed, language);
+  if (spineIntakeIR) return spineIntakeIR;
 
   // 1. Multi-clause quantitative word problems (before arithmetic so "60 km/h" isn't split)
   const wordProb = extractWordProblemIR(tokens, trimmed, language, discourseEntities);
