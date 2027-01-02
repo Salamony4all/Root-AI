@@ -1,4 +1,7 @@
-import type { IRAtom, IRFactNode, IRRuleNode } from './canonicalIR';
+import type {
+  IRAtom, IRAttrFactNode, IRFactNode, IRRuleNode, MizanIR,
+} from './canonicalIR';
+import type { SituationWorldState } from './situationEngine';
 import { solveDefeasibleGoal, type AbductiveGap } from './defeasibleSolver';
 import { extractRootFromBareStem } from './unzipper';
 import { parseDocumentClaims, arRelationOf, arVerbRoot } from './clauseParser';
@@ -453,4 +456,140 @@ export function solveSoilGoal(goal: SoilAtom, atoms: readonly SoilAtom[]): SoilS
   return { status: 'UNPROVED', explanation: '', provenance, defeated, inheritedTier: null, verified: false,
     abduction: { missingPremise: missing, lookupQuery: lookup,
       question: `To close this proof I need one premise: is ${displayKey(goal.args[0] ?? '')} linked by ${displayKey(goal.predicate)}${goal.args[1] ? ` to ${displayKey(goal.args[1])}` : ''}? Assert it, or I fetch soil for "${lookup}".` } };
+}
+
+/**
+ * Bidirectional MizanIR <-> SoilAtom bridge (Core Consolidation).
+ * World-model beliefs asserted in dialogue (SituationWorldState /
+ * MizanIR facts) project into the SAME canonical Arabic-root SoilAtom
+ * universe as Craft perception, so Tabayyun / audit.cross_modal can
+ * audit belief against measurement. Projection is always
+ * verified:false — it never promotes a belief into VerifiedFactStore,
+ * and rules/queries/problem nodes project to nothing (they are not
+ * facts; inventing atoms for them would fabricate evidence).
+ */
+export interface MizanIrSoilOptions {
+  tier?: ProvenanceTier;
+  source?: string;
+}
+
+function irAtomToSoil(
+  a: IRAtom, claim: string, tier: ProvenanceTier, source: string,
+): SoilAtom | null {
+  const prov = { tier, source, claim };
+  if (a.kind === 'IS_A') {
+    if (a.subject.kind !== 'CONST') return null;
+    return atom({ root: soilRootOf(a.typeKey), wazn: 'IS_A', predicate: 'is_a',
+      args: [normalizeSoilKey(a.subject.key), normalizeSoilKey(a.typeKey)],
+      polarity: a.polarity, provenance: prov });
+  }
+  if (a.kind === 'PRED') {
+    if (a.args.some((t) => t.kind !== 'CONST')) return null;
+    const args = a.args.map((t) => normalizeSoilKey((t as { key: string }).key));
+    if (!args.length || args.some((x) => !x)) return null;
+    const pred = normalizeSoilKey(a.predKey);
+    return atom({ root: a.arabicRoot ?? soilRootOf(a.predKey),
+      wazn: pred === 'is_a' || pred === 'part_of' ? 'IS_A'
+        : args.length === 1 ? 'PROPERTY' : 'FORM_I_ACTION',
+      predicate: pred, args, polarity: a.polarity, provenance: prov });
+  }
+  // COMP / ATTR_COMP are constraints, not measured values: projecting
+  // them as ATTR_VALUE would turn a bound into a fact. Skip honestly.
+  return null;
+}
+
+function attrFactToSoil(
+  f: IRAttrFactNode, tier: ProvenanceTier, source: string,
+): SoilAtom | null {
+  if (f.entity.kind !== 'CONST' || !Number.isFinite(f.value)) return null;
+  const name = normalizeSoilKey(f.attr);
+  return atom({ root: soilRootOf(f.attr), wazn: 'ATTR_VALUE', predicate: name,
+    args: [normalizeSoilKey(f.entity.key)], polarity: 'POSITIVE',
+    provenance: { tier, source, claim: f.rawText },
+    attr: { name, value: f.value, unit: f.unit ?? '' } });
+}
+
+/** Project one MizanIR node into SoilAtoms (facts only). */
+export function mizanIrToSoilAtoms(
+  ir: MizanIR, opts: MizanIrSoilOptions = {},
+): SoilAtom[] {
+  const tier = opts.tier ?? 'USER';
+  const source = opts.source ?? 'dialogue-world';
+  if (ir.kind === 'COMPOUND') {
+    return ir.items.flatMap((item) => mizanIrToSoilAtoms(item, opts));
+  }
+  if (ir.kind === 'FACT') {
+    return ir.atoms
+      .map((a) => irAtomToSoil(a, ir.rawText, tier, source))
+      .filter((a): a is SoilAtom => a !== null);
+  }
+  if (ir.kind === 'ATTR_FACT') {
+    const a = attrFactToSoil(ir, tier, source);
+    return a ? [a] : [];
+  }
+  return [];
+}
+
+/** Project the live SituationWorldState into SoilAtoms: committed IR
+ *  facts/attributes, conceptual relations, property assertions and
+ *  locations. User assertions keep USER tier; web/dictionary-grounded
+ *  relations stay STRUCTURED. Everything verified:false. */
+export function situationStateToSoilAtoms(
+  state: SituationWorldState, opts: MizanIrSoilOptions = {},
+): SoilAtom[] {
+  const source = opts.source ?? 'situation-world';
+  const out: SoilAtom[] = [];
+  for (const f of state.irFacts ?? []) {
+    out.push(...mizanIrToSoilAtoms(f, { tier: opts.tier ?? 'USER', source }));
+  }
+  for (const f of state.irAttrFacts ?? []) {
+    const a = attrFactToSoil(f, opts.tier ?? 'USER', source);
+    if (a) out.push(a);
+  }
+  for (const rel of Object.values(state.conceptualRelations ?? {})) {
+    const tier: ProvenanceTier = opts.tier
+      ?? (rel.source === 'USER_ASSERTION' ? 'USER' : 'STRUCTURED');
+    const claim = rel.clauseEn || rel.clauseAr || rel.premise;
+    const subj = normalizeSoilKey(rel.subjectEn || rel.subjectKey);
+    const obj = normalizeSoilKey(rel.objectEn || rel.objectKey);
+    if (!subj || !obj) continue;
+    if (rel.relationKind === 'IS_A') {
+      out.push(atom({ root: rel.objectRoot || soilRootOf(obj), wazn: 'IS_A',
+        predicate: 'is_a', args: [subj, obj], polarity: rel.polarity,
+        provenance: { tier, source, claim } }));
+    } else if (rel.relationKind === 'IN_STATE') {
+      out.push(atom({ root: rel.objectRoot || soilRootOf(obj), wazn: 'PROPERTY',
+        predicate: obj, args: [subj], polarity: rel.polarity,
+        provenance: { tier, source, claim } }));
+    } else if (rel.relationEn || rel.relationKey) {
+      const pred = normalizeSoilKey(rel.relationEn || rel.relationKey);
+      out.push(atom({ root: rel.relationRoot || soilRootOf(pred),
+        wazn: 'FORM_I_ACTION', predicate: pred, args: [subj, obj],
+        polarity: rel.polarity, provenance: { tier, source, claim } }));
+    }
+  }
+  for (const p of state.unifiedProperties ?? []) {
+    const subj = normalizeSoilKey(p.entityKey);
+    const pred = normalizeSoilKey(p.propKey);
+    if (!subj || !pred) continue;
+    out.push(atom({ root: p.capableRoot || soilRootOf(pred), wazn: 'PROPERTY',
+      predicate: pred, args: [subj], polarity: p.polarity,
+      provenance: { tier: opts.tier ?? 'USER', source, claim: p.premise } }));
+  }
+  for (const loc of Object.values(state.locations ?? {})) {
+    const subj = normalizeSoilKey(loc.entityKey);
+    const place = normalizeSoilKey(loc.placeKey);
+    if (!subj || !place) continue;
+    out.push(atom({ root: 'م-ك-ن', wazn: 'FORM_I_ACTION', predicate: 'located_in',
+      args: [subj, place], polarity: 'POSITIVE',
+      provenance: { tier: opts.tier ?? 'USER', source, claim: loc.premise } }));
+  }
+  const seen = new Set<string>();
+  return out.filter((a) => {
+    const k = `${a.predicate}|${a.args.join(',')}|${a.polarity}|`
+      + `${a.attr?.value ?? ''}|${a.attr?.unit ?? ''}|${a.provenance.source}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
 }

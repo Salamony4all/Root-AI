@@ -10298,6 +10298,8 @@ async function processDialogueTurnCore(
         facts: params.facts,
         rules: params.rules,
         corpus: enrichedCorpus,
+        // Perceived atoms read through as unverified growth only.
+        perceivedAtoms: params.state.craftWorkspace?.perceivedAtoms ?? [],
       });
 
       if (activeSpineRes && activeSpineRes.handled) {
@@ -10498,6 +10500,7 @@ async function processDialogueTurnCore(
               facts: params.facts,
               rules: params.rules,
               corpus: workCorpus,
+              perceivedAtoms: params.state.craftWorkspace?.perceivedAtoms ?? [],
             });
 
             if (replayRes && replayRes.handled) {

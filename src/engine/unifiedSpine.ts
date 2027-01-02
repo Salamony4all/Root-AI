@@ -54,6 +54,7 @@ import {
 } from './craftBrainBridge';
 import { runUnifiedPipeline } from './unifiedPipeline';
 import type { SoilAtom } from './soilIr';
+import { analyzeTabayyun, canonEntity, canonPredicate } from './tabayyun';
 import {
   projectLambdaToArabicRootAlgebra,
   runStitchSleepCompression,
@@ -434,6 +435,121 @@ export function applyVerifiableAxiomPackToSituationState(
 }
 
 /**
+ * Perceived SoilAtom read-through (Core Consolidation): when no formal
+ * VERIFIED proof exists, answer from Craft perception/solver atoms as
+ * unverified grounded growth — verified:false, no ProofCertificate,
+ * never written into VerifiedFactStore. Conflicting perceived values
+ * surface as TAARUD instead of picking a winner.
+ */
+function perceivedAttrAnswer(
+  atoms: readonly SoilAtom[], entityKey: string, attr: string,
+  entDisp: string, attrDisp: string, isAr: boolean,
+  baseSit: SituationWorldState,
+): UnifiedSpineResult | null {
+  const ent = canonEntity(entityKey);
+  const name = canonEntity(attr);
+  const matches = atoms.filter((a) => a.attr
+    && canonEntity(a.args[0] ?? '') === ent
+    && canonEntity(a.attr.name) === name);
+  if (!matches.length) return null;
+  const report = analyzeTabayyun(matches);
+  const sources = [...new Set(matches.map(
+    (a) => `${a.provenance.source}: ${a.provenance.claim}`))];
+  if (report.counts.taarud > 0) {
+    const detail = report.taarud.map((c) => c.detail).join('; ');
+    const answer = isAr
+      ? `تَعَارُض (TAARUD) في القياسات المُدرَكة لـ${attrDisp} ${entDisp}: ${detail}. verified: false.`
+      : `TAARUD among perceived measurements of ${attrDisp} of ${entDisp}: ${detail}. verified: false.`;
+    return {
+      handled: true, status: 'HALT', answer,
+      arabicText: isAr ? answer : undefined,
+      proofSteps: [`perceived read-through TAARUD: ${detail}`, ...sources],
+      proofHash: sha256HexSync(JSON.stringify({ perceivedTaarud: ent, name, detail })),
+      nextSituationState: baseSit, perceivedAtoms: [...matches],
+      exactMathVerified: false, verified: false,
+    };
+  }
+  const a = matches[0];
+  const unc = a.attr!.uncertainty ? ` ± ${a.attr!.uncertainty}` : '';
+  const val = `${a.attr!.value}${unc}${a.attr!.unit ? ` ${a.attr!.unit}` : ''}`;
+  const answer = isAr
+    ? `${attrDisp} ${entDisp} = ${val} (قياس مُدرَك غير مُتحقَّق، verified: false — المصدر: ${sources.join('؛ ')}).`
+    : `The ${attrDisp} of ${entDisp} is ${val} (perceived measurement, unverified — verified: false; source: ${sources.join('; ')}).`;
+  return {
+    handled: true, status: 'DEDUCED', answer,
+    arabicText: isAr ? answer : undefined,
+    proofSteps: [
+      `perceived read-through: ${name}(${ent}) = ${val} [${a.root}/${a.wazn}]`,
+      ...sources.map((s) => `provenance: ${s}`),
+    ],
+    proofHash: sha256HexSync(JSON.stringify({
+      perceived: ent, name, value: a.attr!.value, unit: a.attr!.unit, sources,
+    })),
+    nextSituationState: baseSit, perceivedAtoms: [...matches],
+    exactMathVerified: false, verified: false,
+  };
+}
+
+function perceivedQueryAnswer(
+  atoms: readonly SoilAtom[], ir: IRQueryNode,
+  baseSit: SituationWorldState,
+): UnifiedSpineResult | null {
+  const goal = ir.goal;
+  let pred: string; let args: string[];
+  if (goal.kind === 'IS_A') {
+    if (goal.subject.kind !== 'CONST') return null;
+    pred = 'is_a'; args = [goal.subject.key, goal.typeKey];
+  } else if (goal.kind === 'PRED') {
+    if (goal.args.some((t) => t.kind !== 'CONST')) return null;
+    pred = goal.predKey;
+    args = goal.args.map((t) => (t as { key: string }).key);
+  } else {
+    return null;
+  }
+  const cPred = canonPredicate(pred);
+  const cArgs = args.map(canonEntity);
+  const matches = atoms.filter((a) => !a.attr
+    && canonPredicate(a.predicate) === cPred
+    && a.args.length === cArgs.length
+    && a.args.every((x, i) => canonEntity(x) === cArgs[i]));
+  if (!matches.length) return null;
+  const isAr = ir.language === 'ar';
+  const sources = [...new Set(matches.map(
+    (a) => `${a.provenance.source}: ${a.provenance.claim}`))];
+  const polarities = new Set(matches.map((a) => a.polarity));
+  if (polarities.size > 1) {
+    const answer = isAr
+      ? `تَعَارُض (TAARUD) في الإدراك حول ${cPred}(${cArgs.join('، ')}): مصادر متعارضة (${sources.join('؛ ')}). verified: false.`
+      : `TAARUD among perceived atoms on ${cPred}(${cArgs.join(', ')}): conflicting sources (${sources.join('; ')}). verified: false.`;
+    return {
+      handled: true, status: 'HALT', answer,
+      arabicText: isAr ? answer : undefined,
+      proofSteps: [`perceived read-through TAARUD: ${cPred}(${cArgs.join(', ')})`, ...sources],
+      proofHash: sha256HexSync(JSON.stringify({ perceivedTaarud: cPred, cArgs, sources })),
+      nextSituationState: baseSit, perceivedAtoms: [...matches],
+      exactMathVerified: false, verified: false,
+    };
+  }
+  const holds = matches[0].polarity === goal.polarity;
+  const answer = isAr
+    ? `${holds ? 'نعم' : 'لا'} — ${cPred}(${cArgs.join('، ')}) بحسب الإدراك المُقاس (غير مُتحقَّق، verified: false — المصدر: ${sources.join('؛ ')}).`
+    : `${holds ? 'Yes' : 'No'} — ${cPred}(${cArgs.join(', ')}) per perceived measurement (unverified, verified: false; source: ${sources.join('; ')}).`;
+  return {
+    handled: true, status: 'DEDUCED', answer,
+    arabicText: isAr ? answer : undefined,
+    proofSteps: [
+      `perceived read-through: ${cPred}(${cArgs.join(', ')}) ${matches[0].polarity} [${matches[0].root}/${matches[0].wazn}]`,
+      ...sources.map((s) => `provenance: ${s}`),
+    ],
+    proofHash: sha256HexSync(JSON.stringify({
+      perceived: cPred, cArgs, polarity: matches[0].polarity, sources,
+    })),
+    nextSituationState: baseSit, perceivedAtoms: [...matches],
+    exactMathVerified: false, verified: false,
+  };
+}
+
+/**
  * Executes a normalized `MizanIR` node over the single unified store.
  */
 export async function executeUnifiedSpineIR(params: {
@@ -442,6 +558,9 @@ export async function executeUnifiedSpineIR(params: {
   facts: readonly VerifiedFact[];
   rules: readonly HornRule[];
   corpus: LexiconCorpus;
+  /** Craft perception/solver atoms (verified:false) for read-through
+   *  when no formal proof exists. Never promoted to VERIFIED. */
+  perceivedAtoms?: readonly SoilAtom[];
 }): Promise<UnifiedSpineResult | null> {
   const baseSit = params.situationState
     ? cloneSituationState(params.situationState)
@@ -1599,6 +1718,14 @@ export async function executeUnifiedSpineIR(params: {
           toolUsed: 'math_eval',
         };
       }
+    }
+
+    // 3B. Perceived read-through: no formal proof above, but the eyes /
+    // solvers may already have measured it — answer unverified growth.
+    if (params.perceivedAtoms?.length) {
+      const perceived = perceivedAttrAnswer(
+        params.perceivedAtoms, entKey, q.attr, entDisp, attrDisp, isAr, baseSit);
+      if (perceived) return perceived;
     }
 
     // 4. Honest HALT with abductive missing-attribute gaps if any law/attrs exist OR attr is Wikidata-researchable
@@ -3163,6 +3290,13 @@ export async function executeUnifiedSpineIR(params: {
           }
         }
       }
+    }
+
+    // Perceived read-through: formal proof not found, but Craft
+    // perception may already hold this property/class — unverified.
+    if (params.perceivedAtoms?.length) {
+      const perceived = perceivedQueryAnswer(params.perceivedAtoms, params.ir, baseSit);
+      if (perceived) return perceived;
     }
 
     // Not proven in unified IR / E-Graph / Defeasible store — let downstream epistemic gate HALT cleanly
