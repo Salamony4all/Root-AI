@@ -227,7 +227,7 @@ test('smoke: registry/planner/MCP wiring EN+AR; runtime solid->photo composite +
   const names = CRAFT_TOOL_REGISTRY.map((t) => t.name);
   for (const n of ['vision.match_symbol', 'vision.composite_3d', 'vision.auto_fix'])
     assert.ok(names.includes(n), `registry has ${n}`);
-  assert.equal(names.length, 68);
+  assert.equal(names.length, 71);
   const mcp = listMcpTools(CRAFT_TOOL_REGISTRY, { compact: true }).map((t) => t.name);
   for (const n of ['vision_match_symbol', 'vision_composite_3d', 'vision_auto_fix'])
     assert.ok(mcp.includes(n), `compact MCP has ${n}`);
@@ -391,4 +391,138 @@ test('smoke: filled photo rectangles match rect template via MSER+trace candidat
         + light.lights[i].dir[1] * light.lights[j].dir[1];
       assert.ok(dot > -0.9, `no opposite light pair: ${JSON.stringify(light.lights)}`);
     }
+});
+
+test('regression: 512x512 brick facade rect match — window recall, no brick FP, <400ms', () => {
+  // Low-contrast brick/mortar tiles (contrast ~14) + five high-contrast
+  // filled windows. Before the border-contrast salience gate this
+  // returned ~147 detections (every brick tile) in >1100ms.
+  const S = 512;
+  const rgba = new Array(S * S * 4);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const row = Math.floor(y / 24), off = (row % 2) * 24;
+    const mortar = y % 24 < 3 || (x + off) % 48 < 3;
+    const v = mortar ? 172 : 158 + ((row * 7 + Math.floor((x + off) / 48) * 13) % 7);
+    const i = (y * S + x) * 4;
+    rgba[i] = v + 18; rgba[i + 1] = v - 6; rgba[i + 2] = v - 28; rgba[i + 3] = 255;
+  }
+  const wins: Array<[number, number, number, number]> = [
+    [60, 60, 64, 96], [220, 50, 64, 96], [380, 70, 64, 96],
+    [130, 300, 64, 96], [330, 310, 64, 96],
+  ];
+  for (const [wx, wy, ww, wh] of wins)
+    for (let y = wy; y < wy + wh; y++) for (let x = wx; x < wx + ww; x++) {
+      const i = (y * S + x) * 4;
+      rgba[i] = 24; rgba[i + 1] = 34; rgba[i + 2] = 52; rgba[i + 3] = 255;
+    }
+  const img: VisionImage = { width: S, height: S, rgba };
+  const template = parametricSymbolTemplate('rect');
+  matchSymbol(img, template); // warmup (JIT), untimed
+  let bestMs = Infinity;
+  let r = matchSymbol(img, template);
+  for (let k = 0; k < 3; k++) {
+    const t0 = performance.now();
+    r = matchSymbol(img, template);
+    bestMs = Math.min(bestMs, performance.now() - t0);
+  }
+  const nearWindow = (d: { centroid: [number, number] }) =>
+    wins.some(([x, y, w, h]) =>
+      Math.hypot(d.centroid[0] - (x + w / 2), d.centroid[1] - (y + h / 2)) < 24);
+  const hits = wins.filter(([x, y, w, h]) =>
+    r.detections.some((d) =>
+      Math.hypot(d.centroid[0] - (x + w / 2), d.centroid[1] - (y + h / 2)) < 24)).length;
+  const fp = r.detections.filter((d) => !nearWindow(d)).length;
+  assert.equal(hits, 5, `window recall ${hits}/5: ${JSON.stringify(r.detections)}`);
+  assert.ok(fp <= 1, `brick false positives ${fp} (count ${r.count})`);
+  assert.ok(bestMs < 400, `512x512 match_symbol ${bestMs.toFixed(1)}ms < 400ms`);
+});
+
+test('regression: door symbol full (-180,180] angle at 200deg and 170deg (not modulo-180)', () => {
+  // Door primary-axis skewness is ~0; minor-axis skewness + canonical
+  // chamfer 0-vs-180 comparison resolve the flip.
+  const template = parametricSymbolTemplate('door');
+  const stampDoor = (img: VisionImage, cx: number, cy: number, deg: number) => {
+    const th = deg * Math.PI / 180, cos = Math.cos(th), sin = Math.sin(th);
+    for (let y = 0; y < template.height; y++) for (let x = 0; x < template.width; x++) {
+      if (template.rgba[(y * template.width + x) * 4] > 128) continue;
+      const dx = (x - 24) * 1.6, dy = (y - 24) * 1.6;
+      const rx = Math.round(cx + dx * cos - dy * sin);
+      const ry = Math.round(cy + dx * sin + dy * cos);
+      for (let oy = 0; oy < 2; oy++) for (let ox = 0; ox < 2; ox++) ink(img, rx + ox, ry + oy);
+    }
+  };
+  const scan = blank(340, 220);
+  stampDoor(scan, 85, 110, 200);
+  stampDoor(scan, 255, 110, 170);
+  const r = matchSymbol(scan, template);
+  assert.equal(r.count, 2, JSON.stringify(r.detections));
+  const d200 = r.detections.find((d) => Math.hypot(d.centroid[0] - 85, d.centroid[1] - 110) < 16);
+  const d170 = r.detections.find((d) => Math.hypot(d.centroid[0] - 255, d.centroid[1] - 110) < 16);
+  assert.ok(d200 && d170, JSON.stringify(r.detections));
+  assert.equal(d200.angleAmbiguous, false, 'door flip resolved');
+  assert.ok(Math.abs(d200.angleDeg - (-160)) < 10,
+    `200deg door reported ${d200.angleDeg}, expected near -160 (not 20)`);
+  assert.equal(d170.angleAmbiguous, false);
+  assert.ok(Math.abs(d170.angleDeg - 170) < 10,
+    `170deg door reported ${d170.angleDeg}, expected near 170 (not -10)`);
+});
+
+test('regression: watershed split crosses kept on tight chamfer + moderate NCC', () => {
+  // Fatter filled crosses (bar half-thickness 8) vs a half-5 template,
+  // linked by a short ink bridge: split candidates score ~0.68 with
+  // chamfer ~0.35 but NCC ~0.47, so the old ncc>=0.5 split gate
+  // rejected both; chamfer<=2.2 && ncc>=0.35 keeps them.
+  const drawFatCross = (img: VisionImage, cx: number, cy: number, half: number) => {
+    for (let y = cy - 22; y <= cy + 22; y++)
+      for (let x = cx - 22; x <= cx + 22; x++)
+        if (Math.abs(x - cx) <= half || Math.abs(y - cy) <= half) ink(img, x, y);
+  };
+  const template = blank(56, 56);
+  drawFatCross(template, 28, 28, 5);
+  const scan = blank(240, 150);
+  drawFatCross(scan, 60, 70, 8);
+  drawFatCross(scan, 112, 70, 8);
+  for (let y = 68; y <= 72; y++) for (let x = 80; x <= 93; x++) ink(scan, x, y);
+  const r = matchSymbol(scan, template, { threshold: 0.55 });
+  assert.equal(r.count, 2, `both touching crosses: ${JSON.stringify(r.detections)}`);
+  for (const tx of [60, 112]) {
+    const hit = r.detections.find((d) => Math.hypot(d.centroid[0] - tx, d.centroid[1] - 70) < 8);
+    assert.ok(hit, `cross near x=${tx}: ${JSON.stringify(r.detections)}`);
+    assert.equal(hit.watershedSplit, true);
+    assert.ok(hit.chamfer <= 2.2 && hit.ncc >= 0.35,
+      `split kept by chamfer/NCC gate: chamfer ${hit.chamfer} ncc ${hit.ncc}`);
+  }
+});
+
+test('regression: estimateLight flat tint is not black; symmetric grid collapses to one overhead light', () => {
+  const flat = blank(64, 64, 160);
+  const flatLight = estimateLight(flat);
+  assert.equal(flatLight.ambientTint, '#a0a0a0',
+    `flat RGB(160,160,160) tint ${flatLight.ambientTint}, never #000000`);
+  assert.deepEqual(flatLight.ambientTintRgb, [160, 160, 160]);
+
+  // Triangular symmetric periodic texture: three near-equal gradient
+  // peaks with ~zero net directional coherence — texture, not lights.
+  const grid = blank(288, 288, 0);
+  for (let y = 0; y < 288; y++) for (let x = 0; x < 288; x++) {
+    const v = Math.max(0, Math.min(255, Math.round(140 + 45 * (Math.sin(x / 7)
+      + Math.sin((0.5 * x + 0.866 * y) / 7)
+      + Math.sin((-0.5 * x + 0.866 * y) / 7)))));
+    grid.rgba.splice((y * 288 + x) * 4, 4, v, v, v, 255);
+  }
+  const gridLight = estimateLight(grid);
+  assert.deepEqual(gridLight.lights, [{ dir: [0, -1], weight: 1 }],
+    `symmetric grid collapses: ${JSON.stringify(gridLight.lights)}`);
+});
+
+test('regression: Arabic planner routes match_symbol / auto_fix / composite_3d', () => {
+  const planCmd = (goal: string) =>
+    (planNaturalLanguageCraftGoal(goal, null, true)?.steps ?? []).map((s) => s.command).join(' | ');
+  const door = planCmd('طابق رمز باب');
+  assert.match(door, /vision\.match_symbol symbol=door/);
+  assert.doesNotMatch(door, /craft\.verify/);
+  assert.match(planCmd('اصلح الصورة تلقائيا'), /vision\.auto_fix/);
+  assert.match(planCmd('إصلاح تلقائي'), /vision\.auto_fix/);
+  assert.match(planCmd('اركب مجسم'), /vision\.composite_3d/);
+  assert.match(planCmd('ادمج ثلاثي'), /vision\.composite_3d/);
 });

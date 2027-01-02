@@ -31,6 +31,9 @@ import {
   CraftVisionAdvancedHalt,
 } from './craftVisionAdvanced';
 import { detectLines, CraftVisionLinesHalt } from './craftVisionLines';
+import {
+  alignFftVision, calibrate3dVision, undistortVision, CraftVisionGeometryHalt,
+} from './craftVisionGeometry';
 import type { Scene3DIR } from './craftScene3d';
 import type { SolidMesh } from './craftSolid3d';
 
@@ -886,6 +889,13 @@ function parsePtList(raw: unknown, what: string): Pt[] {
     return [nums[0], nums[1]] as Pt;
   });
 }
+function parsePt(raw: unknown, what: string): Pt | undefined {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return undefined;
+  if (Array.isArray(raw) && raw.length === 2) return [Number(raw[0]), Number(raw[1])] as Pt;
+  const nums = String(raw).split(/[\s,;]+/).filter(Boolean).map(Number);
+  if (nums.length !== 2 || nums.some((v) => !Number.isFinite(v))) return halt(`${what} must be x,y`);
+  return [nums[0], nums[1]] as Pt;
+}
 function parseSegmentList(raw: unknown): Array<{ label?: string; from: Pt; to: Pt }> {
   if (Array.isArray(raw)) return raw as Array<{ label?: string; from: Pt; to: Pt }>;
   const text = String(raw ?? '').trim();
@@ -1056,7 +1066,7 @@ export function executeCraftVisionCommand(
          artifact(`${name}-measure`, 'json', JSON.stringify(data, null, 2))],
         data);
     }
-    case 'vision.align': case 'vision.diff': {
+    case 'vision.align': case 'vision.align_fft': case 'vision.diff': {
       const img = needImage();
       let target = imageArg(args.target ?? args.reference, args.targetpngbase64 ?? args.targetBase64 ?? args.referencepngbase64, command);
       if (!target && String(args.compare ?? '') === 'previous') {
@@ -1065,6 +1075,17 @@ export function executeCraftVisionCommand(
       }
       if (!target) return halt(`${command} needs a target image (target={width,height,rgba}, targetPngBase64=, compare=previous, or a second workspace PNG)`);
       try {
+        if (command === 'vision.align_fft') {
+          const result = alignFftVision(img, target, { seed: Math.round(num(args.seed, 1337)) });
+          const next = commitVision(state, result.image, 'vision.align_fft');
+          const { image: _img, ...data } = result;
+          return done(next,
+            `vision align_fft (Fourier-Mellin): rotation ${result.angleDeg}deg, scale ${result.scale}, ` +
+            `translation (${result.tx},${result.ty})px, peak SNR ${result.peakSnr}, verified: false`,
+            [artifact(`${name}-aligned-fft`, 'png', pngOf(result.image)),
+             artifact(`${name}-align-fft`, 'json', JSON.stringify(data, null, 2))],
+            data);
+        }
         if (command === 'vision.align') {
           const result = alignVision(img, target, { seed: Math.round(num(args.seed, 1337)) });
           const next = commitVision(state, result.image, 'vision.align');
@@ -1076,12 +1097,37 @@ export function executeCraftVisionCommand(
              artifact(`${name}-align`, 'json', JSON.stringify(data, null, 2))],
             data);
         }
-        const result = diffVision(img, target, {
+        const alignMode = String(args.align ?? '').toLowerCase();
+        const diffOpts = {
           thresholdDeltaE: num(args.threshold ?? args.thresholddeltae, 10),
-          align: String(args.align ?? '').toLowerCase() === 'true' || args.align === true,
           seed: Math.round(num(args.seed, 1337)),
-        });
-        const { heatmap, ...data } = result;
+        };
+        let result;
+        let fftAlignment: Record<string, unknown> | null = null;
+        if (alignMode === 'fft') {
+          const aligned = alignFftVision(img, target, { seed: diffOpts.seed });
+          const { image: _ai, ...fftData } = aligned;
+          fftAlignment = { method: 'fourier-mellin', ...fftData };
+          result = diffVision(img, aligned.image, diffOpts);
+        } else if (alignMode === 'auto') {
+          try {
+            result = diffVision(img, target, { ...diffOpts, align: true });
+          } catch (e) {
+            if (!(e instanceof CraftVisionProjectiveHalt)) throw e;
+            // Feature alignment HALTed (repetitive/low-corner): Fourier-Mellin fallback.
+            const aligned = alignFftVision(img, target, { seed: diffOpts.seed });
+            const { image: _ai, ...fftData } = aligned;
+            fftAlignment = { method: 'fourier-mellin-fallback', featureAlignHalt: e.message, ...fftData };
+            result = diffVision(img, aligned.image, diffOpts);
+          }
+        } else {
+          result = diffVision(img, target, {
+            ...diffOpts,
+            align: alignMode === 'true' || args.align === true,
+          });
+        }
+        const { heatmap, ...rest } = result;
+        const data = fftAlignment ? { ...rest, alignment: fftAlignment } : rest;
         return done(state,
           `vision diff: mean ΔE00 ${result.meanDeltaE2000}, changed ${(result.changedFraction * 100).toFixed(2)}%, ` +
           `${result.regions.length} region(s), SSIM ${result.ssim}, PSNR ${result.psnrDb} dB, verified: false`,
@@ -1089,7 +1135,7 @@ export function executeCraftVisionCommand(
            artifact(`${name}-diff`, 'json', JSON.stringify(data, null, 2))],
           data);
       } catch (e) {
-        if (e instanceof CraftVisionProjectiveHalt) return halt(e.message);
+        if (e instanceof CraftVisionProjectiveHalt || e instanceof CraftVisionGeometryHalt) return halt(e.message);
         throw e;
       }
     }
@@ -1220,6 +1266,56 @@ export function executeCraftVisionCommand(
           data);
       } catch (e) {
         if (e instanceof CraftVisionLinesHalt) return halt(e.message);
+        throw e;
+      }
+    }
+    case 'vision.undistort': {
+      const img = needImage();
+      try {
+        const lambdaRaw = args.lambda ?? args.k1;
+        const result = undistortVision(img, {
+          lambda: lambdaRaw !== undefined ? num(lambdaRaw, NaN) : undefined,
+          auto: String(args.auto ?? '').toLowerCase() === 'true' || args.auto === true
+            || lambdaRaw === undefined,
+          center: parsePt(args.center, 'vision.undistort center'),
+        });
+        const next = commitVision(state, result.image, 'vision.undistort');
+        const { image: _img, ...data } = result;
+        return done(next,
+          `vision undistort (division model): lambda ${result.lambda}, center ${JSON.stringify(result.center)}, ` +
+          `straightness RMSE ${result.straightnessRmseBeforePx} -> ${result.straightnessRmseAfterPx}px ` +
+          `over ${result.chainsUsed} chain(s), verified: false`,
+          [artifact(`${name}-undistorted`, 'png', pngOf(result.image)),
+           artifact(`${name}-undistort`, 'json', JSON.stringify(data, null, 2))],
+          data);
+      } catch (e) {
+        if (e instanceof CraftVisionGeometryHalt) return halt(e.message);
+        throw e;
+      }
+    }
+    case 'vision.calibrate_3d': {
+      const img = needImage();
+      try {
+        const result = calibrate3dVision(img, {
+          seed: Math.round(num(args.seed, 1337)),
+          refBase: parsePt(args.refbase ?? args.refBase, 'vision.calibrate_3d refBase'),
+          refTop: parsePt(args.reftop ?? args.refTop, 'vision.calibrate_3d refTop'),
+          refMm: (args.refmm ?? args.refMm) !== undefined ? num(args.refmm ?? args.refMm, NaN) : undefined,
+          queryBase: parsePt(args.querybase ?? args.queryBase, 'vision.calibrate_3d queryBase'),
+          queryTop: parsePt(args.querytop ?? args.queryTop, 'vision.calibrate_3d queryTop'),
+        });
+        const { svg, ...data } = result;
+        return done(state,
+          `vision calibrate_3d: focal ${result.focalPx}px, FOV ${result.fovDeg.horizontal}x${result.fovDeg.vertical}deg, ` +
+          `yaw ${result.yawDeg} pitch ${result.pitchDeg} roll ${result.rollDeg}deg, ` +
+          `rotation residual ${result.rotationResidual}` +
+          (result.height ? `, height ${result.height.heightMm}±${result.height.uncertaintyMm}mm (ref ${result.height.refMm}mm)` : '') +
+          ', verified: false',
+          [artifact(`${name}-calibrate3d`, 'svg', svg),
+           artifact(`${name}-calibrate3d`, 'json', JSON.stringify(data, null, 2))],
+          data);
+      } catch (e) {
+        if (e instanceof CraftVisionGeometryHalt) return halt(e.message);
         throw e;
       }
     }

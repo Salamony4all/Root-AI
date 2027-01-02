@@ -46,16 +46,23 @@ const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 function assertImg(img: VisionImage | null | undefined, what: string): VisionImage {
   if (!img || !Number.isInteger(img.width) || !Number.isInteger(img.height)
     || img.width < 1 || img.height < 1 || img.width > 1024 || img.height > 1024
-    || !Array.isArray(img.rgba) || img.rgba.length !== img.width * img.height * 4
-    || img.rgba.some((v) => !Number.isFinite(v) || v < 0 || v > 255))
+    || !Array.isArray(img.rgba) || img.rgba.length !== img.width * img.height * 4)
     halt(`${what}: invalid image (dimensions/rgba/finite, 1024 CPU cap)`);
+  const rgba = (img as VisionImage).rgba;
+  for (let i = 0; i < rgba.length; i++) {
+    const v = rgba[i];
+    if (!Number.isFinite(v) || v < 0 || v > 255)
+      halt(`${what}: invalid image (dimensions/rgba/finite, 1024 CPU cap)`);
+  }
   return img as VisionImage;
 }
 const lumAt = (img: VisionImage, i: number) =>
   0.2126 * img.rgba[i * 4] + 0.7152 * img.rgba[i * 4 + 1] + 0.0722 * img.rgba[i * 4 + 2];
 function luminanceField(img: VisionImage): Float64Array {
   const n = img.width * img.height; const out = new Float64Array(n);
-  for (let i = 0; i < n; i++) out[i] = lumAt(img, i);
+  const rgba = img.rgba;
+  for (let i = 0, j = 0; i < n; i++, j += 4)
+    out[i] = 0.2126 * rgba[j] + 0.7152 * rgba[j + 1] + 0.0722 * rgba[j + 2];
   return out;
 }
 function otsu(lum: Float64Array): number {
@@ -93,6 +100,15 @@ interface Component {
    *  ~0 for axis-symmetric shapes; its sign flips under a 180° rotation,
    *  which resolves the PCA modulo-180° ambiguity for asymmetric shapes. */
   skew: number;
+  /** Signed third-order skewness along the PCA minor axis (primary axis
+   *  rotated +90°). Resolves the 180° flip when primary-axis skewness is
+   *  ~0 but the shape is asymmetric across the minor axis (door swing:
+   *  mass concentrated on the jamb side). Sign flips under 180° rotation
+   *  exactly like the primary skewness. */
+  skewMinor: number;
+  /** PCA eigenvalue aspect sqrt(λmax/λmin) — rotation-invariant
+   *  elongation, used as a cheap prefilter before canonical rasterization. */
+  aspect: number;
 }
 function componentFromPts(pts: Array<[number, number]>): Component {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, sx = 0, sy = 0;
@@ -104,8 +120,9 @@ function componentFromPts(pts: Array<[number, number]>): Component {
   let mu20 = 0, mu02 = 0, mu11 = 0, mu30 = 0, mu03 = 0, mu21 = 0, mu12 = 0;
   for (const [x, y] of pts) {
     const dx = x - cx, dy = y - cy;
-    mu20 += dx * dx; mu02 += dy * dy; mu11 += dx * dy;
-    mu30 += dx ** 3; mu03 += dy ** 3; mu21 += dx * dx * dy; mu12 += dx * dy * dy;
+    const dx2 = dx * dx, dy2 = dy * dy;
+    mu20 += dx2; mu02 += dy2; mu11 += dx * dy;
+    mu30 += dx2 * dx; mu03 += dy2 * dy; mu21 += dx2 * dy; mu12 += dx * dy2;
   }
   const eta = (mu: number, p: number, q: number) => mu / area ** (1 + (p + q) / 2);
   const e20 = eta(mu20, 2, 0), e02 = eta(mu02, 0, 2), e11 = eta(mu11, 1, 1);
@@ -123,37 +140,73 @@ function componentFromPts(pts: Array<[number, number]>): Component {
   ];
   const angleDeg = (0.5 * Math.atan2(2 * mu11, mu20 - mu02)) * 180 / Math.PI;
   const th = angleDeg * Math.PI / 180, ax = Math.cos(th), ay = Math.sin(th);
-  let u2 = 0, u3 = 0;
+  let u2 = 0, u3 = 0, v2 = 0, v3 = 0;
   for (const [x, y] of pts) {
-    const u = (x - cx) * ax + (y - cy) * ay;
-    u2 += u * u; u3 += u ** 3;
+    const dx = x - cx, dy = y - cy;
+    const u = dx * ax + dy * ay;
+    const v = -dx * ay + dy * ax; // minor-axis projection
+    u2 += u * u; u3 += u ** 3; v2 += v * v; v3 += v ** 3;
   }
-  u2 /= area; u3 /= area;
+  u2 /= area; u3 /= area; v2 /= area; v3 /= area;
   const skew = u2 > 1e-9 ? u3 / u2 ** 1.5 : 0;
+  const skewMinor = v2 > 1e-9 ? v3 / v2 ** 1.5 : 0;
+  const trace = mu20 + mu02;
+  const disc = Math.sqrt((mu20 - mu02) ** 2 + 4 * mu11 ** 2);
+  const aspect = Math.sqrt((trace + disc) / Math.max(1e-9, trace - disc));
   return {
     pts, area, x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1,
-    cx, cy, hu, angleDeg, skew,
+    cx, cy, hu, angleDeg, skew, skewMinor, aspect,
   };
 }
-function components(mask: Uint8Array, w: number, h: number, minArea: number): Component[] {
-  const seen = new Uint8Array(w * h); const out: Component[] = [];
+interface RawComponent {
+  idx: number[]; area: number; x: number; y: number; w: number; h: number;
+}
+/** Connected components as flat pixel indices (no per-pixel tuple
+ *  allocation — the MSER sweep floods whole masks 22x and tuple churn
+ *  dominated match_symbol latency on 512x512 photos). Components larger
+ *  than maxArea are still flooded (to mark seen) but their indices are
+ *  dropped, so callers that would discard them anyway pay no storage. */
+function componentIndices(
+  mask: Uint8Array, w: number, h: number, minArea: number, maxArea = Infinity,
+): RawComponent[] {
+  const seen = new Uint8Array(w * h); const out: RawComponent[] = [];
   for (let start = 0; start < w * h; start++) {
     if (!mask[start] || seen[start]) continue;
-    const stack = [start]; seen[start] = 1; const pts: Array<[number, number]> = [];
+    const stack = [start]; seen[start] = 1;
+    let idx: number[] = []; let area = 0;
+    let minX = w, minY = h, maxX = -1, maxY = -1;
     while (stack.length) {
-      const i = stack.pop() as number; const x = i % w, y = Math.floor(i / w);
-      pts.push([x, y]);
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const nx = x + dx, ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-        const j = ny * w + nx;
+      const i = stack.pop() as number;
+      const y = (i / w) | 0, x = i - y * w;
+      area++;
+      if (area <= maxArea) idx.push(i); else if (idx.length) idx = [];
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      const xLo = x > 0, xHi = x < w - 1, yLo = y > 0, yHi = y < h - 1;
+      // 8-neighbourhood via flat offsets (hot loop of the MSER sweep).
+      if (xLo && mask[i - 1] && !seen[i - 1]) { seen[i - 1] = 1; stack.push(i - 1); }
+      if (xHi && mask[i + 1] && !seen[i + 1]) { seen[i + 1] = 1; stack.push(i + 1); }
+      if (yLo) {
+        const j = i - w;
         if (mask[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+        if (xLo && mask[j - 1] && !seen[j - 1]) { seen[j - 1] = 1; stack.push(j - 1); }
+        if (xHi && mask[j + 1] && !seen[j + 1]) { seen[j + 1] = 1; stack.push(j + 1); }
+      }
+      if (yHi) {
+        const j = i + w;
+        if (mask[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+        if (xLo && mask[j - 1] && !seen[j - 1]) { seen[j - 1] = 1; stack.push(j - 1); }
+        if (xHi && mask[j + 1] && !seen[j + 1]) { seen[j + 1] = 1; stack.push(j + 1); }
       }
     }
-    if (pts.length < minArea) continue;
-    out.push(componentFromPts(pts));
+    if (area < minArea || area > maxArea) continue;
+    out.push({ idx, area, x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 });
   }
   return out.sort((a, b) => b.area - a.area);
+}
+function components(mask: Uint8Array, w: number, h: number, minArea: number): Component[] {
+  return componentIndices(mask, w, h, minArea)
+    .map((r) => componentFromPts(r.idx.map((i) => [i % w, Math.floor(i / w)] as [number, number])));
 }
 
 /** Chamfer distance-to-background inside a binary mask (general math,
@@ -276,11 +329,37 @@ function huDistance(a: number[], b: number[]): number {
  *  scale-normalized. Boundary pixels only, so filled and outline symbols
  *  of the same shape agree. */
 const CANON = 32;
+/** Boundary pts of a component via a local occupancy grid (array
+ *  indexing, not a hash set — set construction dominated scoring on
+ *  photo candidates). Boundary = no neighbour at distance 1..4 in
+ *  some direction; the distance range matters for sparse half-res
+ *  MSER pts (spacing 2): with distance-1 only, every interior pt
+ *  counted as boundary and filled windows canonicalized as solid
+ *  blobs, not outlines. Strided to ~cap samples. */
+function boundaryPts(comp: Component, cap: number): Array<[number, number]> {
+  const grid = new Uint8Array(comp.w * comp.h);
+  for (const [x, y] of comp.pts) grid[(y - comp.y) * comp.w + (x - comp.x)] = 1;
+  const ptStride = Math.max(1, Math.floor(comp.pts.length / cap));
+  const edges: Array<[number, number]> = [];
+  for (let k = 0; k < comp.pts.length; k += ptStride) {
+    const [x, y] = comp.pts[k];
+    const lx = x - comp.x, ly = y - comp.y;
+    let interior = true;
+    for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
+      let found = false;
+      for (let d = 1; d <= 4 && !found; d++) {
+        const nx = lx + dx * d, ny = ly + dy * d;
+        if (nx >= 0 && ny >= 0 && nx < comp.w && ny < comp.h && grid[ny * comp.w + nx])
+          found = true;
+      }
+      if (!found) { interior = false; break; }
+    }
+    if (!interior) edges.push(comp.pts[k]);
+  }
+  return edges;
+}
 function canonicalEdges(comp: Component, extraDeg: number): Uint8Array {
-  const inSet = new Set(comp.pts.map(([x, y]) => x * 4096 + y));
-  const edges = comp.pts.filter(([x, y]) =>
-    !inSet.has((x - 1) * 4096 + y) || !inSet.has((x + 1) * 4096 + y)
-    || !inSet.has(x * 4096 + y - 1) || !inSet.has(x * 4096 + y + 1));
+  const edges = boundaryPts(comp, 2000);
   const theta = -(comp.angleDeg + extraDeg) * Math.PI / 180;
   const cos = Math.cos(theta), sin = Math.sin(theta);
   // Extent (not sqrt(area)) normalization, anisotropic per PCA axis: a
@@ -333,20 +412,25 @@ function distanceTransform(grid: Uint8Array): Float64Array {
   }
   return d;
 }
-function chamferAndNcc(a: Uint8Array, b: Uint8Array): { chamfer: number; ncc: number } {
-  const dtB = distanceTransform(b), dtA = distanceTransform(a);
-  let sumA = 0, cntA = 0, sumB = 0, cntB = 0;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i]) { sumA += dtB[i]; cntA++; }
-    if (b[i]) { sumB += dtA[i]; cntB++; }
+/** Symmetric chamfer + binary NCC of a candidate canonical edge map
+ *  against the template. The template distance transform and edge count
+ *  are precomputed ONCE by the caller (recomputing them per candidate
+ *  was pure waste); only the candidate DT is built here. NCC of binary
+ *  maps reduces to counts: (inter·N − cntA·cntB) /
+ *  sqrt(cntA(N−cntA)·cntB(N−cntB)). */
+function chamferAndNcc(
+  tCanon: Uint8Array, tDt: Float64Array, tCount: number, cand: Uint8Array,
+): { chamfer: number; ncc: number } {
+  const dtCand = distanceTransform(cand);
+  let sumT = 0, sumC = 0, cntC = 0, inter = 0;
+  for (let i = 0; i < cand.length; i++) {
+    if (tCanon[i]) sumT += dtCand[i];
+    if (cand[i]) { sumC += tDt[i]; cntC++; if (tCanon[i]) inter++; }
   }
-  const chamfer = cntA && cntB ? (sumA / cntA + sumB / cntB) / 2 : Infinity;
-  const ma = cntA / a.length, mb = cntB / b.length;
-  let cov = 0, va = 0, vb = 0;
-  for (let i = 0; i < a.length; i++) {
-    cov += (a[i] - ma) * (b[i] - mb); va += (a[i] - ma) ** 2; vb += (b[i] - mb) ** 2;
-  }
-  const ncc = va > 0 && vb > 0 ? cov / Math.sqrt(va * vb) : 0;
+  const chamfer = tCount && cntC ? (sumT / tCount + sumC / cntC) / 2 : Infinity;
+  const n = cand.length;
+  const denom = Math.sqrt(tCount * (n - tCount) * cntC * (n - cntC));
+  const ncc = denom > 0 ? (inter * n - tCount * cntC) / denom : 0;
   return { chamfer, ncc };
 }
 
@@ -418,14 +502,22 @@ export function matchSymbol(
   const minArea = Math.max(4, Math.floor(opts.minArea ?? 8));
   const maxScaleRatio = opts.maxScaleRatio ?? 4;
   if (!Number.isFinite(maxScaleRatio) || maxScaleRatio < 1) halt('match_symbol maxScaleRatio must be >= 1');
-  const { mask } = foregroundMask(img);
+  const { mask, lum: imgLum } = foregroundMask(img);
   const comps = components(mask, img.width, img.height, minArea);
   // Touching symbols merge into one component: for components much larger
   // than the template (or elongated and oversized), watershed sub-
   // components become extra candidates; the original is kept too and NMS
   // arbitrates. Peak separation ~ sqrt(templateArea)/2.
-  const candidates: Array<{ comp: Component; split: boolean }> =
-    comps.map((comp) => ({ comp, split: false }));
+  // Candidate provenance matters for the border-contrast salience gate:
+  // Otsu/watershed candidates come from the minority foreground mask
+  // (flat scans, ink symbols) and are exempt; MSER/trace candidates are
+  // level-set/color regions of a photo, where low-contrast texture tiles
+  // (brick/mortar) otherwise flood the detector as false rectangles.
+  type CandSource = 'otsu' | 'watershed' | 'mser' | 'trace';
+  const candidates: Array<{
+    comp: Component; split: boolean; source: CandSource; radiusRatio?: number;
+  }> =
+    comps.map((comp) => ({ comp, split: false, source: 'otsu' as const }));
   let watershedCandidates = 0;
   const compMaxDist = (c: Component): number => {
     const m = new Uint8Array(c.w * c.h);
@@ -448,7 +540,7 @@ export function matchSymbol(
       const radiusRatio = compMaxDist(sub)
         / Math.max(0.5, tMaxDist * Math.sqrt(sub.area / tComp.area));
       if (radiusRatio < 0.35 || radiusRatio > 2) continue;
-      candidates.push({ comp: sub, split: true });
+      candidates.push({ comp: sub, split: true, source: 'watershed', radiusRatio });
       watershedCandidates++;
     }
   }
@@ -460,8 +552,11 @@ export function matchSymbol(
   // large photos keeps this bounded; coordinates map back x2.
   let mserCandidates = 0;
   {
-    const lum = luminanceField(img);
-    const step = Math.max(img.width, img.height) > 512 ? 2 : 1;
+    const lum = imgLum; // already computed for the Otsu mask
+    // Half-resolution sweep at >=512px: full-res level-set flooding was
+    // the dominant cost on 512x512 photos; candidate coordinates map
+    // back x2 and canonical scoring is scale-normalized anyway.
+    const step = Math.max(img.width, img.height) >= 512 ? 2 : 1;
     const sw = Math.ceil(img.width / step), sh = Math.ceil(img.height / step);
     const small = new Float64Array(sw * sh);
     for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++)
@@ -473,7 +568,10 @@ export function matchSymbol(
       for (let t = 0; t < 256; t++) { acc += hist[t]; if (acc >= small.length * q) return t; }
       return 255;
     };
-    const seenBox = new Map<string, { comp: Component; stable: number }>();
+    // Raw indices until dedupe: identical boxes recur at many thresholds
+    // and building full Components (Hu moments over every pixel) for
+    // each recurrence was the other dominant cost.
+    const seenBox = new Map<string, { raw: RawComponent; stable: number }>();
     const existing = candidates.map((c) => c.comp);
     const overlapsExisting = (c: Component) => existing.some((e) => {
       const ix = Math.max(0, Math.min(c.x + c.w, e.x + e.w) - Math.max(c.x, e.x));
@@ -481,29 +579,45 @@ export function matchSymbol(
       const inter = ix * iy;
       return inter / Math.max(1, c.w * c.h + e.w * e.h - inter) > 0.85;
     });
-    for (const q of [0.08, 0.16, 0.24, 0.32, 0.4, 0.5, 0.6, 0.68, 0.76, 0.84, 0.92]) {
-      const t = quantile(q);
+    // Distinct thresholds only: quantized/synthetic photos repeat the
+    // same quantile level many times, and re-flooding identical masks
+    // only inflates stability counts uniformly.
+    const thresholds = [...new Set(
+      [0.08, 0.16, 0.24, 0.32, 0.4, 0.5, 0.6, 0.68, 0.76, 0.84, 0.92].map(quantile))];
+    for (const t of thresholds) {
       for (const dark of [true, false]) {
         const mask = new Uint8Array(sw * sh);
         for (let i = 0; i < small.length; i++) mask[i] = (small[i] <= t) === dark ? 1 : 0;
-        for (const c of components(mask, sw, sh, Math.max(4, Math.floor(minArea / (step * step))))) {
-          if (c.area > 0.2 * sw * sh || c.w < 3 || c.h < 3) continue;
+        const raws = componentIndices(
+          mask, sw, sh,
+          Math.max(4, Math.floor(minArea / (step * step))),
+          Math.floor(0.2 * sw * sh));
+        for (const c of raws) {
+          if (c.w < 3 || c.h < 3) continue;
           const key = `${c.x},${c.y},${c.w},${c.h}`;
           const prev = seenBox.get(key);
           if (prev) { prev.stable++; continue; }
-          seenBox.set(key, { comp: c, stable: 1 });
+          seenBox.set(key, { raw: c, stable: 1 });
         }
       }
     }
     const mser = [...seenBox.values()]
-      .sort((a, b) => b.stable - a.stable || b.comp.area - a.comp.area)
+      .sort((a, b) => b.stable - a.stable || b.raw.area - a.raw.area)
       .slice(0, 300);
-    for (const { comp: c } of mser) {
-      const pts = step === 1 ? c.pts
-        : c.pts.map(([x, y]) => [x * step, y * step] as [number, number]);
-      const comp = step === 1 ? c : componentFromPts(pts);
-      if (overlapsExisting(comp)) continue;
-      candidates.push({ comp, split: false });
+    for (const { raw } of mser) {
+      // Scale + overlap prefilter on the bbox before building the full
+      // Component (Hu moments over every pt of large merged regions).
+      const bbox = {
+        x: raw.x * step, y: raw.y * step,
+        w: (raw.w - 1) * step + 1, h: (raw.h - 1) * step + 1,
+      };
+      const scale = Math.sqrt((bbox.w / Math.max(1, tComp.w)) * (bbox.h / Math.max(1, tComp.h)));
+      if (scale < 1 / maxScaleRatio || scale > maxScaleRatio) continue;
+      if (overlapsExisting(bbox as Component)) continue;
+      const pts = raw.idx.map((i) =>
+        [(i % sw) * step, Math.floor(i / sw) * step] as [number, number]);
+      const comp = componentFromPts(pts);
+      candidates.push({ comp, split: false, source: 'mser' });
       existing.push(comp);
       mserCandidates++;
     }
@@ -515,20 +629,43 @@ export function matchSymbol(
   // these complement rather than replace MSER/Otsu candidates.
   let traceCandidates = 0;
   try {
+    // Trace at half resolution on large photos (the tracer's own grid
+    // is coarse anyway); node geometry is scaled back to image coords.
+    const tStep = Math.max(img.width, img.height) > 256 ? 2 : 1;
+    const tw = Math.ceil(img.width / tStep), th = Math.ceil(img.height / tStep);
+    let traceRgba: Uint8Array;
+    if (tStep === 1) {
+      traceRgba = new Uint8Array(img.rgba);
+    } else {
+      traceRgba = new Uint8Array(tw * th * 4);
+      for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) {
+        const si = (Math.min(img.height - 1, y * tStep) * img.width
+          + Math.min(img.width - 1, x * tStep)) * 4;
+        const di = (y * tw + x) * 4;
+        traceRgba[di] = img.rgba[si]; traceRgba[di + 1] = img.rgba[si + 1];
+        traceRgba[di + 2] = img.rgba[si + 2]; traceRgba[di + 3] = img.rgba[si + 3];
+      }
+    }
     const { scene } = parseRasterImageToSvg(
-      new Uint8Array(img.rgba), img.width, img.height, { maxColors: 9, maxNodes: 64 });
+      traceRgba, tw, th, { maxColors: 9, maxNodes: 64 });
+    const sx = img.width / tw, sy = img.height / th;
     const existingBoxes = candidates.map((c) => c.comp);
     for (const node of scene.nodes) {
       if (node.role === 'background') continue;
-      const b = node.bbox;
+      const b = {
+        x: node.bbox.x * sx, y: node.bbox.y * sy,
+        width: node.bbox.width * sx, height: node.bbox.height * sy,
+      };
       if (b.width < 4 || b.height < 4 || b.width * b.height > 0.25 * img.width * img.height) continue;
+      const bScale = Math.sqrt((b.width / Math.max(1, tComp.w)) * (b.height / Math.max(1, tComp.h)));
+      if (bScale < 1 / maxScaleRatio || bScale > maxScaleRatio) continue;
       const step = Math.max(1, Math.floor(Math.max(b.width, b.height) / 72));
       const pts: Array<[number, number]> = [];
       let poly: Array<[number, number]> | null = null;
       if (node.d) {
         const nums = node.d.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
         poly = [];
-        for (let i = 0; i + 1 < nums.length; i += 2) poly.push([nums[i], nums[i + 1]]);
+        for (let i = 0; i + 1 < nums.length; i += 2) poly.push([nums[i] * sx, nums[i + 1] * sy]);
         if (poly.length < 3) poly = null;
       }
       const inPoly = (x: number, y: number) => {
@@ -558,7 +695,7 @@ export function matchSymbol(
         return inter / Math.max(1, comp.w * comp.h + e.w * e.h - inter) > 0.85;
       });
       if (dup) continue;
-      candidates.push({ comp, split: false });
+      candidates.push({ comp, split: false, source: 'trace' });
       existingBoxes.push(comp);
       traceCandidates++;
     }
@@ -578,19 +715,150 @@ export function matchSymbol(
     return hit / 4;
   };
   const tCorner = cornerScore(tCanon);
+  // Template distance transform + edge count, computed once for all
+  // candidates (was recomputed inside chamferAndNcc per candidate).
+  const tDt = distanceTransform(tCanon);
+  let tEdgeCount = 0;
+  for (const v of tCanon) tEdgeCount += v;
+  // Strong-edge contrast reference for the MSER/trace salience gate:
+  // 99.95th percentile of neighbour RGB contrast (RMS per channel).
+  // A real photo symbol/window boundary carries a meaningful fraction
+  // of the image's strongest edges; brick/mortar texture tiles sit far
+  // below it. Computed lazily, only when photo candidates exist.
+  let contrastBar = 0;
+  if (candidates.some((c) => c.source === 'mser' || c.source === 'trace')) {
+    // Histogram of squared RMS contrast in 256-wide bins (no per-sample
+    // sqrt over ~0.5M neighbour pairs); bin b ~ contrast sqrt(b*256).
+    const hist = new Array(256).fill(0);
+    let samples = 0;
+    const rgba = img.rgba;
+    const binOf = (i: number, j: number) => {
+      const dr = rgba[i * 4] - rgba[j * 4];
+      const dg = rgba[i * 4 + 1] - rgba[j * 4 + 1];
+      const db = rgba[i * 4 + 2] - rgba[j * 4 + 2];
+      return Math.min(255, ((dr * dr + dg * dg + db * db) / 768) | 0);
+    };
+    // Half sampling, but never skip a neighbour pair boundary:
+    // right-diffs on every other row (all x), down-diffs on every
+    // other column (all y). Sampling (even,odd) pairs only would
+    // miss every strong edge sitting on an even coordinate.
+    for (let y = 0; y < img.height; y += 2) for (let x = 0; x + 1 < img.width; x++) {
+      const i = y * img.width + x;
+      hist[binOf(i, i + 1)]++; samples++;
+    }
+    for (let x = 0; x < img.width; x += 2) for (let y = 0; y + 1 < img.height; y++) {
+      const i = y * img.width + x;
+      hist[binOf(i, i + img.width)]++; samples++;
+    }
+    let acc = 0, strongRef = 0;
+    for (let t = 0; t < 256; t++) {
+      acc += hist[t];
+      if (acc >= samples * 0.9995) { strongRef = Math.sqrt(t * 256); break; }
+    }
+    contrastBar = Math.max(3, 0.28 * strongRef);
+  }
+  // Mean RGB contrast across a ±2px radial halo around the candidate
+  // perimeter (inside sample toward the centroid, outside sample away
+  // from it). Boundary points are pts with no neighbour at distance
+  // 1..4 in some direction (sparse MSER/trace grids included).
+  const haloContrast = (comp: Component): number => {
+    const boundary = boundaryPts(comp, 1500);
+    const stride = Math.max(1, Math.floor(boundary.length / 400));
+    let sum = 0, count = 0;
+    for (let k = 0; k < boundary.length; k += stride) {
+      const [x, y] = boundary[k];
+      const dx = x - comp.cx, dy = y - comp.cy;
+      const len = Math.hypot(dx, dy);
+      if (len < 1) continue;
+      const ux = dx / len, uy = dy / len;
+      const ix = Math.round(x - ux * 2), iy = Math.round(y - uy * 2);
+      const ox = Math.round(x + ux * 2), oy = Math.round(y + uy * 2);
+      if (ix < 0 || iy < 0 || ix >= img.width || iy >= img.height
+        || ox < 0 || oy < 0 || ox >= img.width || oy >= img.height) continue;
+      const a = (iy * img.width + ix) * 4, b = (oy * img.width + ox) * 4;
+      sum += Math.sqrt(((img.rgba[a] - img.rgba[b]) ** 2
+        + (img.rgba[a + 1] - img.rgba[b + 1]) ** 2
+        + (img.rgba[a + 2] - img.rgba[b + 2]) ** 2) / 3);
+      count++;
+    }
+    return count ? sum / count : 0;
+  };
+  // Cheap bbox-perimeter contrast for rect-like candidates (pts reach
+  // >=3 bbox corners): their bbox perimeter is their shape perimeter,
+  // so a low bbox halo already proves low salience without building
+  // the boundary set — this is what rejects brick tiles fast. Shapes
+  // that do not reach the corners (circles, door swing) skip the
+  // quick check and get the full perimeter halo.
+  const bboxHaloContrast = (comp: Component): number | null => {
+    const corners: Array<[number, number]> = [
+      [comp.x, comp.y], [comp.x + comp.w - 1, comp.y],
+      [comp.x, comp.y + comp.h - 1], [comp.x + comp.w - 1, comp.y + comp.h - 1],
+    ];
+    const reached = [false, false, false, false];
+    const cornerStride = Math.max(1, Math.floor(comp.pts.length / 128));
+    for (let k = 0; k < comp.pts.length; k += cornerStride) {
+      const [x, y] = comp.pts[k];
+      for (let c = 0; c < 4; c++)
+        if (!reached[c] && Math.abs(x - corners[c][0]) <= 4 && Math.abs(y - corners[c][1]) <= 4)
+          reached[c] = true;
+      if (reached.every(Boolean)) break;
+    }
+    if (reached.filter(Boolean).length < 3) return null;
+    let sum = 0, count = 0;
+    const sample = (x: number, y: number, nx: number, ny: number) => {
+      const ix = Math.round(x - nx * 2), iy = Math.round(y - ny * 2);
+      const ox = Math.round(x + nx * 2), oy = Math.round(y + ny * 2);
+      if (ix < 0 || iy < 0 || ix >= img.width || iy >= img.height
+        || ox < 0 || oy < 0 || ox >= img.width || oy >= img.height) return;
+      const a = (iy * img.width + ix) * 4, b = (oy * img.width + ox) * 4;
+      sum += Math.sqrt(((img.rgba[a] - img.rgba[b]) ** 2
+        + (img.rgba[a + 1] - img.rgba[b + 1]) ** 2
+        + (img.rgba[a + 2] - img.rgba[b + 2]) ** 2) / 3);
+      count++;
+    };
+    const strideX = Math.max(1, Math.floor(comp.w / 24));
+    const strideY = Math.max(1, Math.floor(comp.h / 24));
+    for (let x = comp.x; x < comp.x + comp.w; x += strideX) {
+      sample(x, comp.y, 0, -1);
+      sample(x, comp.y + comp.h - 1, 0, 1);
+    }
+    for (let y = comp.y; y < comp.y + comp.h; y += strideY) {
+      sample(comp.x, y, -1, 0);
+      sample(comp.x + comp.w - 1, y, 1, 0);
+    }
+    return count ? sum / count : null;
+  };
   const scored: SymbolDetection[] = [];
   let considered = 0;
-  for (const { comp, split } of candidates) {
+  for (const { comp, split, source, radiusRatio } of candidates) {
     const scale = Math.sqrt((comp.w / Math.max(1, tComp.w)) * (comp.h / Math.max(1, tComp.h)));
     if (scale < 1 / maxScaleRatio || scale > maxScaleRatio) continue;
     considered++;
+    // Cheap prefilters before canonical rasterization. Aspect cap is
+    // generous (2.6x): anisotropic canonical normalization deliberately
+    // tolerates filled-window vs outline-template aspect differences,
+    // so this only kills extreme texture strips. Hu cap is likewise
+    // near the capped-log maximum (10.5; a true filled cross scores
+    // ~9) — it rejects only shapes unrelated on every invariant.
+    const aspectFactor = Math.max(comp.aspect / tComp.aspect, tComp.aspect / comp.aspect);
+    if (aspectFactor > 2.6) continue;
     const huDist = huDistance(tComp.hu, comp.hu);
+    if (huDist > 10.25) continue;
+    // Border-contrast salience for photo candidates (Otsu/watershed
+    // exempt: flat scans / ink symbols).
+    if (source === 'mser' || source === 'trace') {
+      const quick = bboxHaloContrast(comp);
+      if (quick !== null && quick < contrastBar) continue;
+      if (haloContrast(comp) < contrastBar) continue;
+    }
     // PCA orientation has 180° sign ambiguity; try both, keep the better.
-    let best = { chamfer: Infinity, ncc: -1, corner: 0 };
+    let best = { chamfer: Infinity, ncc: -1, corner: 0, extra: 0 };
+    const chamferByExtra = [Infinity, Infinity];
     for (const extra of [0, 180]) {
       const cand = canonicalEdges(comp, extra);
-      const r = chamferAndNcc(tCanon, cand);
-      if (r.chamfer < best.chamfer) best = { ...r, corner: cornerScore(cand) };
+      const r = chamferAndNcc(tCanon, tDt, tEdgeCount, cand);
+      chamferByExtra[extra === 0 ? 0 : 1] = r.chamfer;
+      if (r.chamfer < best.chamfer) best = { ...r, corner: cornerScore(cand), extra };
     }
     const chamferScore = Math.exp(-best.chamfer / 2.5);
     const nccScore = clamp01((best.ncc + 1) / 2);
@@ -599,19 +867,46 @@ export function matchSymbol(
       * (1 - 0.35 * Math.abs(best.corner - tCorner));
     if (score < threshold) continue;
     // Watershed fragments can score on chamfer alone; a real split
-    // symbol must also correlate with the template edge map.
-    if (split && best.ncc < 0.5) continue;
-    // PCA axis is modulo 180°. If both shapes are axis-asymmetric, the
-    // skewness sign along the represented axis tells whether the true
-    // rotation is the modulo-180° value or that value flipped by 180°:
-    // same sign -> axis direction agrees with the template's, opposite
-    // sign -> the represented axis points against the shape's direction.
-    let angle = comp.angleDeg - tComp.angleDeg;
-    while (angle > 90) angle -= 180;
-    while (angle <= -90) angle += 180;
+    // symbol must also correlate with the template edge map. Fat
+    // filled crosses vs a thinner cross template correlate only ~0.47
+    // (thickness mismatch) yet chamfer tightly, so a tight chamfer
+    // with moderate NCC also keeps the split candidate — but only
+    // when its inscribed radius is template-like (radiusRatio<=1.35):
+    // a fragment sliced from a fat distractor blob (rect/circle) is
+    // far thicker than the template at its area-implied scale
+    // (measured 1.48 vs 1.25 for the true split crosses).
+    if (split && best.ncc < 0.5
+      && !(best.chamfer <= 2.2 && best.ncc >= 0.35 && (radiusRatio ?? 1) <= 1.35)) continue;
+    // PCA axis is modulo 180°. Resolve the flip, strongest evidence
+    // first: (1) canonical chamfer at extra 0 vs 180 — extra=180
+    // winning by a clear margin means the represented axis points
+    // against the shape; (2) primary-axis skewness sign comparison;
+    // (3) minor-axis skewness sign comparison (door swing: primary
+    // skew ~0, minor skew significant). Same sign -> axis direction
+    // agrees with the template's, opposite -> flipped by 180°.
+    // Raw axis-direction difference in (-180,180]: the flip evidence
+    // above is relative to the represented axis directions, so it must
+    // be applied to the raw difference, NOT to the modulo-180 value —
+    // normalizing first double-counts the flip when the raw difference
+    // crosses ±90° (door at ±90° reported ∓94° before this fix).
+    let rawDiff = comp.angleDeg - tComp.angleDeg;
+    while (rawDiff > 180) rawDiff -= 360;
+    while (rawDiff <= -180) rawDiff += 360;
     const SKEW_MIN = 0.08;
-    const angleAmbiguous = Math.abs(tComp.skew) < SKEW_MIN || Math.abs(comp.skew) < SKEW_MIN;
-    if (!angleAmbiguous && Math.sign(comp.skew) !== Math.sign(tComp.skew)) angle += 180;
+    let flip: boolean | null = null;
+    if (Math.abs(chamferByExtra[0] - chamferByExtra[1]) > 0.35) {
+      flip = best.extra === 180;
+    } else if (Math.abs(tComp.skew) >= SKEW_MIN && Math.abs(comp.skew) >= SKEW_MIN) {
+      flip = Math.sign(comp.skew) !== Math.sign(tComp.skew);
+    } else if (Math.abs(tComp.skewMinor) >= SKEW_MIN && Math.abs(comp.skewMinor) >= SKEW_MIN) {
+      flip = Math.sign(comp.skewMinor) !== Math.sign(tComp.skewMinor);
+    }
+    const angleAmbiguous = flip === null;
+    let angle = flip === null ? rawDiff : rawDiff + (flip ? 180 : 0);
+    if (angleAmbiguous) { // modulo 180 into (-90,90]
+      while (angle > 90) angle -= 180;
+      while (angle <= -90) angle += 180;
+    }
     while (angle > 180) angle -= 360;
     while (angle <= -180) angle += 360;
     scored.push({
@@ -650,7 +945,9 @@ export function matchSymbol(
       + 'touching symbols are watershed-split from distance-transform peaks when the merged '
       + 'component is oversized vs the template (unequal-scale touching symbols whose peak '
       + 'distance is <72% of the largest may still merge); angle is full (-180,180] via '
-      + 'principal-axis skewness for asymmetric symbols, modulo 180° (angleAmbiguous) otherwise. '
+      + 'canonical-chamfer 0/180 comparison and principal/minor-axis skewness for asymmetric '
+      + 'symbols, modulo 180° (angleAmbiguous) otherwise; MSER/trace photo candidates must '
+      + 'clear a border-contrast salience bar (28% of strong-edge contrast). '
       + 'verified: false.',
   };
 }
@@ -786,6 +1083,19 @@ export function estimateLight(bgIn: VisionImage): LightEstimate {
     lights = lights
       .map((l) => ({ dir: l.dir, weight: round(l.weight / wTotal) }))
       .sort((a, b) => b.weight - a.weight);
+    // Symmetric periodic texture (grid/triangular pattern) leaves
+    // several near-uniform peaks whose gradients cancel globally:
+    // net directional coherence |mean(gx,gy)| / mean(|g|) ~ 0. That is
+    // texture, not 2-3 real lights — collapse to the default overhead
+    // light. Genuine multi-light scenes have unequal weights (the
+    // two-light case is ~0.64/0.36) and/or coherent net gradient.
+    if (lights.length >= 2 && mag > 0) {
+      const coherence = Math.hypot(gx, gy) / mag; // counts cancel
+      const wMax = Math.max(...lights.map((l) => l.weight));
+      const wMin = Math.min(...lights.map((l) => l.weight));
+      if (wMax <= 1.35 * wMin && coherence < 0.08)
+        lights = [{ dir: [0, -1], weight: 1 }];
+    }
   }
   gx /= Math.max(1, count); gy /= Math.max(1, count);
   const gl = Math.hypot(gx, gy);
@@ -801,12 +1111,19 @@ export function estimateLight(bgIn: VisionImage): LightEstimate {
   for (const v of lum) lumHist[Math.max(0, Math.min(255, Math.round(v)))]++;
   let cut = 255, acc = 0;
   for (let t = 0; t < 256; t++) { acc += lumHist[t]; if (acc >= lum.length * 0.75) { cut = t; break; } }
-  const tint = [0, 0, 0]; let tc = 0, lumSum = 0;
+  const tint = [0, 0, 0]; const meanRgb = [0, 0, 0];
+  let tc = 0, lumSum = 0;
   for (let i = 0; i < lum.length; i++) {
     lumSum += lum[i];
-    if (lum[i] >= cut) { tint[0] += bg.rgba[i * 4]; tint[1] += bg.rgba[i * 4 + 1]; tint[2] += bg.rgba[i * 4 + 2]; tc++; }
+    meanRgb[0] += bg.rgba[i * 4]; meanRgb[1] += bg.rgba[i * 4 + 1]; meanRgb[2] += bg.rgba[i * 4 + 2];
+    // cut-0.5: a flat image's luminance (e.g. 159.9999 for RGB 160)
+    // can sit just below its own rounded histogram cut, which used to
+    // select zero pixels and report a black ambient tint.
+    if (lum[i] >= cut - 0.5) { tint[0] += bg.rgba[i * 4]; tint[1] += bg.rgba[i * 4 + 1]; tint[2] += bg.rgba[i * 4 + 2]; tc++; }
   }
-  const tintRgb = tint.map((v) => clamp255(v / Math.max(1, tc))) as [number, number, number];
+  const tintRgb = (tc > 0
+    ? tint.map((v) => clamp255(v / tc))
+    : meanRgb.map((v) => clamp255(v / Math.max(1, lum.length)))) as [number, number, number];
   const hex = `#${tintRgb.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
   return {
     estimatedLightDir, lights, gradientMagnitude: round(mag / Math.max(1, count), 3),

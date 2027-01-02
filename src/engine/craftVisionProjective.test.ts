@@ -10,8 +10,8 @@ import {
   createCraftVisionState, executeCraftVisionCommand, ssim, type VisionImage,
 } from './craftVision';
 import {
-  alignVision, cellDescriptorDistance, deltaE2000, describeCorners, detectCorners,
-  diffVision, homographyFromPoints, measureVision,
+  alignVision, cellDescriptorDistance, deltaE2000, describeCorners, detectBorderQuad,
+  detectCorners, diffVision, homographyFromPoints, measureVision,
   rectifyVision, rgbToLab, warpPerspective, type Pt,
 } from './craftVisionProjective';
 import { crc32 } from './craftSynthesizers';
@@ -202,7 +202,7 @@ test('smoke: solid3d.blueprint artifact inline; registry/planner/MCP wiring EN+A
   const names = CRAFT_TOOL_REGISTRY.map((t) => t.name);
   for (const n of ['vision.rectify', 'vision.measure', 'vision.align', 'vision.diff', 'solid3d.blueprint'])
     assert.ok(names.includes(n), `registry has ${n}`);
-  assert.equal(names.length, 68);
+  assert.equal(names.length, 71);
   const mcp = listMcpTools(CRAFT_TOOL_REGISTRY, { compact: true }).map((t) => t.name);
   for (const n of ['vision_rectify', 'vision_measure', 'vision_align', 'vision_diff', 'solid3d_blueprint'])
     assert.ok(mcp.includes(n), `compact MCP has ${n}`);
@@ -300,4 +300,37 @@ test('smoke: rectify HALTs on full-frame scene (no document); diff black border 
     `no border-strip regions: ${JSON.stringify(diff.regions)}`);
   assert.ok(Math.abs(diff.regions[0].centroid[0] - 135) < 8
     && Math.abs(diff.regions[0].centroid[1] - 95) < 8, 'box located');
+});
+
+test('regression: facade window-cluster hull HALTs on min edge support; inset document passes', () => {
+  // Disconnected interior windows: their convex hull scores well on
+  // mean perimeter support (0.51) but its top/bottom edges cross only
+  // the window tops with unsupported gaps between them
+  // (min edge support ~0.43 < 0.45) — not a document border.
+  const w = 320, h = 240;
+  const rgba = new Array(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++)
+    rgba.splice((y * w + x) * 4, 4, 175, 165, 150, 255);
+  for (const wy of [40, 140]) for (const wx of [40, 140, 240])
+    for (let y = wy; y < wy + 44; y++) for (let x = wx; x < wx + 32; x++)
+      rgba.splice((y * w + x) * 4, 4, 35, 43, 55, 255);
+  const facade: VisionImage = { width: w, height: h, rgba };
+  assert.throws(() => detectBorderQuad(facade),
+    /no confident document border.*min edge support 0\.4/);
+
+  // Inset document with a continuous border still detects.
+  const dw = 240, dh = 180;
+  const docRgba = new Array(dw * dh * 4);
+  for (let y = 0; y < dh; y++) for (let x = 0; x < dw; x++) {
+    let v = 30;
+    if (x >= 50 && x < 190 && y >= 35 && y < 150) v = 240;
+    if (x >= 65 && x < 175 && y % 14 >= 6 && y % 14 < 9 && y > 45 && y < 140) v = 60;
+    docRgba.splice((y * dw + x) * 4, 4, v, v, v, 255);
+  }
+  const det = detectBorderQuad({ width: dw, height: dh, rgba: docRgba });
+  const gt: Pt[] = [[50, 35], [190, 35], [190, 150], [50, 150]];
+  det.quad.forEach((p, i) => {
+    assert.ok(Math.hypot(p[0] - gt[i][0], p[1] - gt[i][1]) <= 3,
+      `corner ${i} ${p} vs ${gt[i]}`);
+  });
 });

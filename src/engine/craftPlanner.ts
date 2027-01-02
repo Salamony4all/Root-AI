@@ -519,17 +519,26 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
       return { title: `Export ${fmt.toUpperCase()}`, pillar: 'HANDS', command: `${cmd} format=${fmt}`, rationale: 'Explicit export clause routed to the matching export tool' };
     }
   }
-  if (/\b(?:match|find|detect|count)\b[\s\S]*\b(?:symbols?|door symbols?|templates?)\b|\b(?:symbol matching|template matching)\b/i.test(cn) || /(?:طابق الرمز|ابحث عن رمز|اكتشف الرموز|عد الرموز)/.test(cn)) {
-    const sym = /\bdoor\b|باب/.test(cn) ? 'door' : /\bcircle\b|دائرة/.test(cn) ? 'circle'
+  // Arabic (on cn, أإآ->ا ئ->ي ى->ي): "طابق رمز باب" is symbol matching,
+  // not cross-file verification — the symbol noun (رمز/باب/...) must be
+  // present, so bare "طابق الملفات" still falls through to craft.verify.
+  if (/\b(?:match|find|detect|count)\b[\s\S]*\b(?:symbols?|door symbols?|templates?)\b|\b(?:symbol matching|template matching)\b/i.test(cn) || /(?:طابق|مطابقة)[\s\S]*(?:رمز|باب|دايرة|مستطيل|صليب)|(?:ابحث عن رمز|اكتشف الرموز|عد الرموز)/.test(cn)) {
+    const sym = /\bdoor\b|باب/.test(cn) ? 'door' : /\bcircle\b|دايرة|دائرة/.test(cn) ? 'circle'
       : /\bcross\b|صليب/.test(cn) ? 'cross' : /\brect(?:angle)?\b|مستطيل/.test(cn) ? 'rect' : '';
     return { title: 'Match symbol (Hu/Chamfer/NCC)', pillar: 'EYES',
       command: sym ? `vision.match_symbol symbol=${sym}` : 'vision.match_symbol',
       rationale: 'Scale/rotation-invariant Hu I1..I7 + Chamfer + NCC + NMS, annotated SVG, verified: false' };
   }
-  if (/\b(?:composite|place|put|insert)\b[\s\S]*\b(?:3d|solid|model|object)\b[\s\S]*\b(?:photo|image|background)\b|\bphoto[- ]?3d\b/i.test(cn) || /(?:ركب|دمج|ضع)[\s\S]*(?:ثلاثي|مجسم|نموذج)[\s\S]*(?:صورة|خلفية)/.test(cn))
+  // Arabic: "اركب مجسم" / "ادمج ثلاثي" name the compositing verb +
+  // 3D object without mentioning the photo, so the صورة/خلفية tail is
+  // optional on cn (this rule precedes the solid3d مجسم rule below).
+  if (/\b(?:composite|place|put|insert)\b[\s\S]*\b(?:3d|solid|model|object)\b[\s\S]*\b(?:photo|image|background)\b|\bphoto[- ]?3d\b/i.test(cn) || /(?:اركب|ركب|ادمج|دمج|ضع)[\s\S]*(?:ثلاثي|مجسم|نموذج)/.test(cn))
     return { title: 'Composite 3D object on photo', pillar: 'HANDS', command: 'vision.composite_3d poisson=true',
       rationale: 'Inverse-lighting estimate + PBR render + geometry matte + contact shadow + Poisson harmonization' };
-  if (/\b(?:auto[- ]?fix|self[- ]?heal|heal|fix)\b[\s\S]*\b(?:image|photo|render|contrast|exposure)\b|\b(?:improve|fix)\b[\s\S]*\bcontrast\b/i.test(cn) || /(?:اصلاح تلقايي|حسن التباين|عالج الصورة)/.test(cn))
+  // Arabic on cn: إصلاح->اصلاح, تلقائي/تلقائيا->تلقايي/تلقاييا, so
+  // "اصلح الصورة تلقائيا" and "إصلاح تلقائي" both carry (اصلح|اصلاح)
+  // plus تلقايي in either order.
+  if (/\b(?:auto[- ]?fix|self[- ]?heal|heal|fix)\b[\s\S]*\b(?:image|photo|render|contrast|exposure)\b|\b(?:improve|fix)\b[\s\S]*\bcontrast\b/i.test(cn) || /(?:اصلح|اصلاح)[\s\S]*تلقايي|تلقايي[\s\S]*(?:اصلح|اصلاح)|(?:حسن التباين|عالج الصورة)/.test(cn))
     return { title: 'Autonomous visual self-healing', pillar: 'HANDS', command: 'vision.auto_fix maxIters=4',
       rationale: 'Audit->repair->re-audit loop, monotonic objective rollback, before/after metrics, verified: false' };
   // 0. ArtCraft tracks: code / motion / visual / CAD / journal (EN + AR)
@@ -554,6 +563,12 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
     return { title: 'Create 3D PBR scene', pillar: 'HANDS', command: `scene3d.create spec="${escapeQuoted(c)}"`, rationale: 'Scene3DIR CPU PBR ray/path tracing, PNG/APNG/OBJ/glTF' };
   if (/\b(?:detect|find|extract)\b[\s\S]*\blines?\b|\bline\s*(?:detection|segments?)\b|\b(?:edline|hough)\b/i.test(cn) || /(?:اكتشف الخطوط|استخرج الخطوط|كشف الخطوط)/.test(cn))
     return { title: 'Detect lines (EDLine + Hough)', pillar: 'EYES', command: 'vision.lines', rationale: 'Color-gradient edge chains + TLS validation + probabilistic Hough/RANSAC, verified: false' };
+  if (/\b(?:undistort|lens\s*(?:distortion|correction)|barrel\s*distortion|plumb[- ]?line)\b/i.test(cn) || /(?:تشوه العدسة|ازالة تشوه|إزالة تشوه|تقويم العدسة)/.test(cn))
+    return { title: 'Undistort lens (plumb-line division model)', pillar: 'HANDS', command: 'vision.undistort auto=true', rationale: 'Fitzgibbon division model, auto lambda by ED-chain straightness, RMSE before/after, verified: false' };
+  if (/\b(?:calibrate\s*(?:the\s*)?(?:camera|3d)|camera\s*calibration|vanishing\s*points?|focal\s*length)\b/i.test(cn) || /(?:معايرة الكاميرا|نقاط التلاشي|البعد البؤري)/.test(cn))
+    return { title: 'Calibrate 3D camera (vanishing points)', pillar: 'EYES', command: 'vision.calibrate_3d', rationale: 'Manhattan VP RANSAC -> IAC focal/K/R/FOV + cross-ratio height metrology, verified: false' };
+  if (/\b(?:fourier[- ]?mellin|fft\s*align|align\s*(?:by\s*)?fft|phase\s*correlation)\b/i.test(cn) || /(?:محاذاة فورييه|ارتباط الطور)/.test(cn))
+    return { title: 'Align images (Fourier-Mellin FFT)', pillar: 'HANDS', command: 'vision.align_fft compare=previous', rationale: 'Log-polar phase correlation rotation/scale/translation for periodic/low-corner images, peak SNR reported' };
   if (/\b(?:rectify|deskew|unwarp|perspective\s*(?:correct|rectif)|straighten)\b/i.test(cn) || /(?:تصحيح المنظور|إزالة الانحراف|تقويم الصورة)/.test(cn))
     return { title: 'Rectify perspective (DLT homography)', pillar: 'HANDS', command: 'vision.rectify', rationale: 'Explicit/auto quad DLT + bilinear warp, condition + reprojection RMSE, verified: false' };
   if (/\b(?:measure|metrology|real[- ]world (?:length|size|area)|how (?:long|wide|tall|big))\b/i.test(cn) || /(?:قياس|قِس|الطول الحقيقي|المساحة الحقيقية)/.test(cn))

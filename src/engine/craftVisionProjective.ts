@@ -392,15 +392,27 @@ export function detectBorderQuad(img: VisionImage): { quad: Pt[]; method: string
     }
   } catch { /* trace is one candidate source among several */ }
 
-  // Score every candidate on perimeter evidence; keep the best.
+  // Score every candidate on perimeter evidence. Prefer the best
+  // candidate whose EVERY edge has continuous support
+  // (minEdgeSupportFrac >= 0.45): a window-cluster hull can outscore a
+  // real document on mean support while one of its edges crosses only
+  // disconnected window tops, and it must not block the valid quad.
   let winner: Candidate | null = null;
   let winnerMetrics: QuadMetrics | null = null;
+  let fallback: Candidate | null = null;
+  let fallbackMetrics: QuadMetrics | null = null;
   for (const cand of candidates) {
     const metrics = scoreQuadCandidate(cand.quad, img, gradRef);
-    if (metrics !== null && (winnerMetrics === null || metrics.score > winnerMetrics.score)) {
+    if (metrics === null) continue;
+    if (fallbackMetrics === null || metrics.score > fallbackMetrics.score) {
+      fallback = cand; fallbackMetrics = metrics;
+    }
+    if (metrics.minEdgeSupportFrac >= 0.45
+      && (winnerMetrics === null || metrics.score > winnerMetrics.score)) {
       winner = cand; winnerMetrics = metrics;
     }
   }
+  if (!winner) { winner = fallback; winnerMetrics = fallbackMetrics; }
   // Confidence gate (real-photo curriculum: bank facade / desk / screenshot
   // have no document, yet hull candidates scored 0.31-0.70). A document
   // border must be *visible inside the frame*: corners glued to the frame
@@ -409,11 +421,13 @@ export function detectBorderQuad(img: VisionImage): { quad: Pt[]; method: string
   // texture crossings. Refusing (HALT) beats rectifying a building;
   // explicit quad= remains available for frame-filling documents.
   if (!winner || !winnerMetrics || winnerMetrics.score < 0.12
-    || winnerMetrics.supportFrac < 0.45 || winnerMetrics.frameTouchCorners >= 3
+    || winnerMetrics.supportFrac < 0.45 || winnerMetrics.minEdgeSupportFrac < 0.45
+    || winnerMetrics.frameTouchCorners >= 3
     || winnerMetrics.framePerimeterFrac > 0.35)
     return halt('auto quad detection: no confident document border '
       + `(best score ${winnerMetrics ? round(winnerMetrics.score, 3) : 0}, `
       + `support ${winnerMetrics ? round(winnerMetrics.supportFrac, 3) : 0}, `
+      + `min edge support ${winnerMetrics ? round(winnerMetrics.minEdgeSupportFrac, 3) : 0}, `
       + `frame-touch corners ${winnerMetrics?.frameTouchCorners ?? 0}) — pass quad= explicitly`);
   return {
     quad: winner.quad,
@@ -433,6 +447,12 @@ function quadAreaAbs(quad: Pt[]): number {
 /** Perimeter-evidence score in ~[0,1]; null when area is implausible. */
 interface QuadMetrics {
   score: number; supportFrac: number;
+  /** Weakest single edge's continuous-support fraction. A document
+   *  border supports all four edges; a hull wrapping disconnected
+   *  interior rectangles (facade windows) has edges that cross only
+   *  the window tops/sides with unsupported gaps between them, even
+   *  when its mean perimeter support looks strong. */
+  minEdgeSupportFrac: number;
   frameTouchCorners: number; framePerimeterFrac: number;
 }
 function scoreQuadCandidate(
@@ -467,6 +487,10 @@ function scoreQuadCandidate(
     return best;
   };
   const support: number[] = [];
+  // Per-edge continuous support, counted against the same bar used for
+  // the whole-perimeter supportFrac below.
+  const supportBar = Math.max(10, 0.3 * gradRef);
+  const edgeSupported = [0, 0, 0, 0], edgeSamples = [0, 0, 0, 0];
   let frameSamples = 0, perimeterSamples = 0;
   const signedVec = [0, 0, 0]; let absSum = 0, contrastCount = 0;
   for (let e = 0; e < 4; e++) {
@@ -491,7 +515,11 @@ function scoreQuadCandidate(
         const g = colorGradNormal(px + nx * k, py + ny * k, nx, ny);
         if (g !== null && (gBest === null || g > gBest)) gBest = g;
       }
-      if (gBest !== null) support.push(gBest);
+      if (gBest !== null) {
+        support.push(gBest);
+        edgeSamples[e]++;
+        if (gBest > supportBar) edgeSupported[e]++;
+      }
       perimeterSamples++;
       const fm = Math.max(3, 0.02 * Math.min(w, h));
       if (px <= fm || py <= fm || px >= w - 1 - fm || py >= h - 1 - fm) frameSamples++;
@@ -538,14 +566,15 @@ function scoreQuadCandidate(
   const score = (0.55 * edgeNorm + 0.45 * contrastNorm) * areaScore * (0.7 + 0.3 * Math.sqrt(areaFrac));
   // Continuous-support fraction: share of perimeter samples whose normal
   // gradient clears a modest absolute+relative bar.
-  const supportBar = Math.max(10, 0.3 * gradRef);
   const supportFrac = support.filter((g) => g > supportBar).length / Math.max(1, support.length);
+  const minEdgeSupportFrac = Math.min(
+    ...edgeSupported.map((s, e) => s / Math.max(1, edgeSamples[e])));
   const frameMargin = Math.max(4, 0.02 * Math.min(w, h));
   const frameTouchCorners = quad.filter(([x, y]) =>
     x <= frameMargin || y <= frameMargin
     || x >= w - 1 - frameMargin || y >= h - 1 - frameMargin).length;
   return {
-    score, supportFrac, frameTouchCorners,
+    score, supportFrac, minEdgeSupportFrac, frameTouchCorners,
     framePerimeterFrac: frameSamples / Math.max(1, perimeterSamples),
   };
 }
