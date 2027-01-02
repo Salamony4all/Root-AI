@@ -64,7 +64,63 @@ import { getArabicSlabBaseSnapshot } from '../engine/arabicAutonomousRuleLearner
 import { compileLearnedRulesToOperators } from '../engine/executableRuleComposer';
 import { getCompleteArabicCanonInventory } from '../engine/arabicCompleteAlgebraEngine';
 import type { SituationWorldState } from '../engine/situationEngine';
+import { runUnifiedCapabilitiesBenchmark } from '../engine/frontierBenchmark';
 import { CriticalBalancePanel } from './CriticalBalancePanel';
+
+// Drop 5: unified capabilities benchmark result (shape per frontierBenchmark;
+// normalized defensively so minor field-name drift still renders).
+interface UnifiedBenchmarkCase {
+  id: string;
+  title: string;
+  passed: boolean;
+  durationMs: number;
+  detail: string;
+  proofHash: string;
+  exactMathVerified?: boolean;
+}
+interface UnifiedBenchmarkResult {
+  totalCases: number;
+  passedCases: number;
+  passRate: number;
+  hallucinations: number;
+  totalDurationMs: number;
+  bundleSha256: string;
+  cases: UnifiedBenchmarkCase[];
+}
+
+function normalizeUnifiedBenchmark(raw: unknown): UnifiedBenchmarkResult {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const num = (v: unknown, fallback = 0) =>
+    typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  const cases: UnifiedBenchmarkCase[] = (Array.isArray(r.cases) ? r.cases : []).map(
+    (c, i) => {
+      const o = (c ?? {}) as Record<string, unknown>;
+      return {
+        id: str(o.id) || `case-${i + 1}`,
+        title: str(o.title) || str(o.name) || str(o.id) || `Case ${i + 1}`,
+        passed: o.passed === true,
+        durationMs: num(o.durationMs),
+        detail: str(o.detail) || str(o.output) || str(o.mizanOutput) || str(o.summary),
+        proofHash: str(o.proofHash) || str(o.proofSha256),
+        exactMathVerified: o.exactMathVerified === true,
+      };
+    }
+  );
+  const totalCases = num(r.totalCases, cases.length);
+  const passedCases = num(r.passedCases, cases.filter((c) => c.passed).length);
+  const rawRate = num(r.passRate, totalCases > 0 ? passedCases / totalCases : 0);
+  return {
+    totalCases,
+    passedCases,
+    // Accept either a 0–1 fraction or a 0–100 percentage.
+    passRate: rawRate > 1 ? rawRate / 100 : rawRate,
+    hallucinations: num(r.hallucinations),
+    totalDurationMs: num(r.totalDurationMs),
+    bundleSha256: str(r.bundleSha256),
+    cases,
+  };
+}
 import type { DrawerSection } from './MinimalHeader';
 
 function BidiText({ text }: { text: string }) {
@@ -182,6 +238,9 @@ export function TestsKbDrawer({
   const [goldenReport, setGoldenReport] = useState<GoldenRegressionReport | null>(null);
   const [fstReport, setFstReport] = useState<FstRoundTripReport | null>(null);
   const [stressReport, setStressReport] = useState<BottleneckStressReport | null>(null);
+  const [unifiedBenchmark, setUnifiedBenchmark] = useState<UnifiedBenchmarkResult | null>(null);
+  const [runningUnifiedBenchmark, setRunningUnifiedBenchmark] = useState(false);
+  const [unifiedBenchmarkError, setUnifiedBenchmarkError] = useState<string | null>(null);
   const [runningTests, setRunningTests] = useState(false);
   const [runningStress, setRunningStress] = useState(false);
   const [runningSleep, setRunningSleep] = useState(false);
@@ -282,6 +341,19 @@ export function TestsKbDrawer({
     void navigator.clipboard?.writeText(exportDomainPackJson(packId)).catch(() => {});
     setCopiedPackId(packId);
     window.setTimeout(() => setCopiedPackId(null), 1600);
+  };
+
+  const handleRunUnifiedBenchmark = async () => {
+    setRunningUnifiedBenchmark(true);
+    setUnifiedBenchmarkError(null);
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    try {
+      setUnifiedBenchmark(normalizeUnifiedBenchmark(await runUnifiedCapabilitiesBenchmark()));
+    } catch (e) {
+      setUnifiedBenchmarkError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRunningUnifiedBenchmark(false);
+    }
   };
 
   const handleRunStressSuite = async () => {
@@ -888,6 +960,93 @@ export function TestsKbDrawer({
             </div>
           ) : section === 'tests' ? (
             <div className="space-y-4">
+              {/* Drop 5: Unified Capabilities Benchmark (10 cases) */}
+              <div
+                data-testid="unified-benchmark"
+                className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-950/60"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <Sparkles className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Unified Capabilities Benchmark
+                        {unifiedBenchmark
+                          ? ` (${unifiedBenchmark.passedCases}/${unifiedBenchmark.totalCases} PASS · ${(unifiedBenchmark.passRate * 100).toFixed(0)}%)`
+                          : ' (10 cases)'}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      {unifiedBenchmarkError
+                        ? `Benchmark failed: ${unifiedBenchmarkError}`
+                        : unifiedBenchmark
+                          ? `${unifiedBenchmark.totalDurationMs.toFixed(1)} ms · hallucinations ${unifiedBenchmark.hallucinations} · bundle SHA-256 ${unifiedBenchmark.bundleSha256.slice(0, 14)}… · verified: false`
+                          : 'EN/AR LP · CPM · Nest2D · truss · stability · cross-modal · MizanIR bridge · MUTASHABIH · cyclic DAG HALT — authored smoke, not sealed; verified: false'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={runningUnifiedBenchmark}
+                    onClick={() => void handleRunUnifiedBenchmark()}
+                    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    {runningUnifiedBenchmark ? 'Running…' : 'Run Unified Benchmark (10 cases)'}
+                  </button>
+                </div>
+
+                {unifiedBenchmark && unifiedBenchmark.cases.length > 0 && (
+                  <div className="mt-3 overflow-x-auto rounded-lg border border-slate-200/80 dark:border-slate-800">
+                    <table className="w-full text-left text-[11px]">
+                      <thead>
+                        <tr className="border-b border-slate-200/80 font-mono text-[10px] text-slate-400 dark:border-slate-800 dark:text-slate-500">
+                          <th className="px-2.5 py-1.5 font-medium">Case</th>
+                          <th className="px-2.5 py-1.5 font-medium">Result</th>
+                          <th className="px-2.5 py-1.5 font-medium">Detail</th>
+                          <th className="px-2.5 py-1.5 text-right font-medium">ms</th>
+                          <th className="px-2.5 py-1.5 font-medium">Proof</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/80">
+                        {unifiedBenchmark.cases.map((c) => (
+                          <tr key={c.id}>
+                            <td className="px-2.5 py-1.5">
+                              <span className="font-mono text-[10px] text-slate-400">{c.id}</span>{' '}
+                              <span className="font-medium text-slate-900 dark:text-slate-100">
+                                <BidiText text={c.title} />
+                              </span>
+                            </td>
+                            <td className="px-2.5 py-1.5">
+                              {c.exactMathVerified && (
+                                <span className="mr-1 font-mono text-[9px] text-emerald-600 dark:text-emerald-400" title="exactMathVerified">exact✓</span>
+                              )}
+                              {c.passed ? (
+                                <span className="inline-flex items-center gap-1 font-mono text-emerald-700 dark:text-emerald-400">
+                                  <CheckCircle2 className="h-3.5 w-3.5" /> PASS
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 font-mono text-rose-700 dark:text-rose-400">
+                                  <XCircle className="h-3.5 w-3.5" /> FAIL
+                                </span>
+                              )}
+                            </td>
+                            <td className="max-w-[16rem] truncate px-2.5 py-1.5 font-mono text-slate-600 dark:text-slate-300" title={c.detail}>
+                              {c.detail}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                              {c.durationMs.toFixed(1)}
+                            </td>
+                            <td className="px-2.5 py-1.5 font-mono text-slate-400">
+                              {c.proofHash ? `${c.proofHash.slice(0, 8)}…` : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
               {/* Golden Suite Header */}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-900/60">
                 <div>

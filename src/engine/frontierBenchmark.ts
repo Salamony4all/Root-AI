@@ -10,6 +10,17 @@ import { DEFAULT_LEXICON } from './lexicon';
 import { canonicalStringify, ProofCache, runVerificationPipeline, sha256Hex } from './proof';
 import { runSymbolicQA } from './synthesizer';
 import { runProofAudit } from './tools';
+import { normalizeToMizanIR } from './irNormalizer';
+import { executeUnifiedSpineIR } from './unifiedSpine';
+import { solveLpExact, solveNest2d } from './craftSolvers';
+import { simulateStability, simulateTruss2d } from './craftSim';
+import {
+  auditCrossModal, compilePerceptionToSoilAtoms, craftLinkGraph,
+  createCraftLinkState, sha256HexSync,
+} from './craftBrainBridge';
+import { compileSoilClaims, mizanIrToSoilAtoms, type SoilAtom } from './soilIr';
+import { analyzeTabayyun } from './tabayyun';
+import { createCraftSolidState, executeCraftSolidCommand } from './craftSolid3d';
 
 export type BenchmarkCategory =
   | 'DEEP_MULTI_HOP'
@@ -412,6 +423,589 @@ export async function runFrontierBenchmarkSuite(): Promise<FrontierBenchmarkSuit
     averageLatencyMs: totalDurationMs / Math.max(1, cases.length),
     hallucinations: 0,
     bundleSha256,
+    cases,
+  };
+}
+
+// ============================================================================
+// Drop 5 — Unified capabilities benchmark.
+//
+// Ten LIVE deterministic cases over the existing engines only
+// (irNormalizer -> unifiedSpine, craftSolvers, craftSim,
+// craftBrainBridge audit/craftLink, soilIr MizanIR<->SoilAtom bridge,
+// tabayyun). Zero LLM, zero Math.random: every output, latency and the
+// bundle SHA-256 are computed on each run. Authored benchmark cases
+// with hand-derived oracles — a regression/capability smoke, NOT sealed
+// held-out validation. Epistemic separation is preserved throughout:
+// exactMathVerified tags only the exact certificate sub-check; every
+// case (and the suite) stays verified:false — Mohamed verifies.
+// ============================================================================
+
+export interface UnifiedCapabilityCaseResult {
+  id: string;
+  title: string;
+  mechanism: string;
+  output: string;
+  passed: boolean;
+  /** Wall-clock latency of this case on this run (ms). */
+  durationMs: number;
+  latencyMs: number;
+  proofHash: string;
+  exactMathVerified: boolean;
+  verified: false;
+  traceSteps: string[];
+}
+
+export interface UnifiedCapabilitiesBenchmarkResult {
+  runAt: string;
+  totalCases: number;
+  passedCases: number;
+  /** passedCases / totalCases, computed live. */
+  passRate: number;
+  totalDurationMs: number;
+  averageLatencyMs: number;
+  /** Per-case latencies (ms), in case order. */
+  latenciesMs: number[];
+  /** Cases claiming verified:true or lacking a SHA-256 proof seal. */
+  hallucinations: number;
+  /** SHA-256 over case ids/pass/proof hashes/outputs (latency-free,
+   *  so reproducible across runs when the engines agree). */
+  bundleSha256: string;
+  verified: false;
+  cases: UnifiedCapabilityCaseResult[];
+}
+
+interface UnifiedCaseOutcome {
+  passed: boolean;
+  output: string;
+  proofHash: string;
+  exactMathVerified: boolean;
+  traceSteps: string[];
+}
+
+export async function runUnifiedCapabilitiesBenchmark():
+  Promise<UnifiedCapabilitiesBenchmarkResult> {
+  const suiteStart = performance.now();
+  const cases: UnifiedCapabilityCaseResult[] = [];
+
+  const runCase = async (
+    id: string, title: string, mechanism: string,
+    fn: () => Promise<UnifiedCaseOutcome> | UnifiedCaseOutcome,
+  ): Promise<void> => {
+    const t0 = performance.now();
+    let outcome: UnifiedCaseOutcome;
+    try {
+      outcome = await fn();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      outcome = {
+        passed: false,
+        output: `ERROR: ${message}`,
+        proofHash: sha256HexSync(JSON.stringify({ id, error: message })),
+        exactMathVerified: false,
+        traceSteps: [`case threw: ${message}`],
+      };
+    }
+    const durationMs = Math.max(0.01, performance.now() - t0);
+    cases.push({
+      id, title, mechanism,
+      output: outcome.output,
+      passed: outcome.passed,
+      durationMs, latencyMs: durationMs,
+      proofHash: outcome.proofHash,
+      exactMathVerified: outcome.exactMathVerified,
+      verified: false,
+      traceSteps: outcome.traceSteps,
+    });
+  };
+
+  const spine = async (text: string) => {
+    const ir = normalizeToMizanIR(text, DEFAULT_LEXICON);
+    if (!ir) throw new Error(`no MizanIR for: ${text.slice(0, 60)}`);
+    const res = await executeUnifiedSpineIR({
+      ir, facts: [], rules: [], corpus: DEFAULT_LEXICON,
+    });
+    if (!res) throw new Error(`no spine result for ${ir.kind}`);
+    return { ir, res };
+  };
+  const atomsUnverified = (atoms: readonly SoilAtom[] | undefined): boolean =>
+    (atoms ?? []).every((a) => a.verified === false);
+
+  // 1. EN LP, mixed <= / >= / == constraints, exact strong duality.
+  await runCase(
+    'unified-en-lp-mixed-duality',
+    'EN LP mixed-of duality (<=, >=, ==)',
+    'craftSolvers.solveLpExact BigInt simplex + primal/dual certificate',
+    () => {
+      const r = solveLpExact({
+        sense: 'max',
+        variables: ['chair', 'table'],
+        objective: { chair: 5, table: 4 },
+        constraints: [
+          { name: 'wood', coeffs: { chair: 2, table: 1 }, op: '<=', rhs: 14 },
+          { name: 'labor', coeffs: { chair: 1, table: 1 }, op: '<=', rhs: 10 },
+          { name: 'contract', coeffs: { chair: 1, table: 1 }, op: '>=', rhs: 6 },
+          { name: 'batch', coeffs: { chair: 1, table: -1 }, op: '==', rhs: -2 },
+        ],
+      });
+      const cert = r.certificate;
+      const passed = r.status === 'OPTIMAL'
+        && r.variables?.chair === '4' && r.variables?.table === '6'
+        && r.objective === '44'
+        && cert?.primalFeasible === true && cert?.dualFeasible === true
+        && cert?.strongDualityExact === true
+        && cert.primalObjective === cert.dualObjective
+        && r.exactMathVerified && r.verified === false;
+      return {
+        passed,
+        output: `${r.status} chair=${r.variables?.chair} table=${r.variables?.table} `
+          + `objective=${r.objective} c^Tx=b^Ty=${cert?.dualObjective} verified: false`,
+        proofHash: r.proofSha256,
+        exactMathVerified: r.exactMathVerified,
+        traceSteps: [
+          `mixed ops: wood<=14, labor<=10, contract>=6, batch chair-table==-2`,
+          `shadow prices: ${JSON.stringify(r.shadowPrices ?? {})}`,
+          `primal feasible=${cert?.primalFeasible} dual feasible=${cert?.dualFeasible} `
+            + `strong duality exact=${cert?.strongDualityExact}`,
+        ],
+      };
+    },
+  );
+
+  // 2. AR LP: multi-word idafa item names + bare singular unit (=1).
+  await runCase(
+    'unified-ar-lp-multiword-bare-singular',
+    'AR LP bare singular + multi-word items (صندوق تمر / علبة عسل)',
+    'irNormalizer.extractLpIR structural grammar -> unifiedSpine -> solveLpExact',
+    async () => {
+      const { ir, res } = await spine(
+        'كل صندوق تمر يربح ١٠٠ ويحتاج ساعتين تغليف وساعة تخزين. '
+        + 'كل علبة عسل تربح ٧٠ وتحتاج ساعة تغليف وساعتين تخزين. '
+        + 'المتاح ١٢ ساعة تغليف و١٢ ساعة تخزين. عظم الربح.');
+      const items = ir.kind === 'LP_OPTIMIZE' ? ir.items.map((i) => i.name) : [];
+      const passed = ir.kind === 'LP_OPTIMIZE'
+        && items.join('|') === 'صندوق تمر|علبة عسل'
+        && ir.missingQuantities.length === 0
+        && res.status === 'DEDUCED'
+        && res.answer.includes('صندوق تمر = 4')
+        && res.answer.includes('علبة عسل = 4')
+        && res.answer.includes('= 680')
+        && res.exactMathVerified === true && res.verified === false
+        && atomsUnverified(res.perceivedAtoms);
+      return {
+        passed,
+        output: res.answer,
+        proofHash: res.proofHash,
+        exactMathVerified: res.exactMathVerified === true,
+        traceSteps: [
+          `IR items: ${items.join(', ')} (multi-word, no whitelist)`,
+          'bare singular ساعة = 1 (تخزين for صندوق تمر, تغليف for علبة عسل)',
+          ...res.proofSteps,
+        ],
+      };
+    },
+  );
+
+  // 3. CPM overdue: TAARUD + Furqan + Gantt SVG through the spine/audit.
+  await runCase(
+    'unified-cpm-overdue-taarud-furqan-svg',
+    'CPM overdue TAARUD + Furqan + SVG',
+    'unifiedSpine CPM_SCHEDULE + auditCrossModal/Tabayyun deadline algebra',
+    async () => {
+      const { ir, res } = await spine(
+        'Task A takes 3 days. Task B takes 2 days after A. '
+        + 'Task C takes 4 days after A and B. The deadline is 8 days.');
+      // Deadline as a second-source SoilAtom so Tabayyun (not just the
+      // constraint checker) derives the numeric TAARUD + Furqan question.
+      const deadline = ir.kind === 'CPM_SCHEDULE' ? ir.deadline : undefined;
+      const unit = ir.kind === 'CPM_SCHEDULE' ? ir.unit : 'day';
+      const deadlineAtoms = deadline
+        ? compileSoilClaims(
+          [`The makespan of project is ${deadline} ${unit}`],
+          'contract-deadline', 'USER')
+        : [];
+      const audit = auditCrossModal({
+        atoms: [...(res.perceivedAtoms ?? []), ...deadlineAtoms],
+      });
+      const furqan = audit.tabayyun.taarud[0]?.furqan;
+      const passed = ir.kind === 'CPM_SCHEDULE'
+        && res.answer.includes('makespan = 9')
+        && res.answer.includes('TAARUD')
+        && audit.verdict === 'TAARUD'
+        && Boolean(furqan?.questionEn) && Boolean(furqan?.questionAr)
+        && (res.svgArtifact ?? '').includes('<svg')
+        && res.verified === false && audit.verified === false
+        && atomsUnverified(audit.atoms);
+      return {
+        passed,
+        output: `${res.answer} Furqan: ${furqan?.questionEn ?? 'missing'}`,
+        proofHash: sha256HexSync(JSON.stringify({
+          spine: res.proofHash, audit: audit.proofSha256,
+          taarud: audit.tabayyun.taarud.map((c) => c.detail),
+        })),
+        exactMathVerified: res.exactMathVerified === true,
+        traceSteps: [
+          ...res.proofSteps,
+          `audit verdict ${audit.verdict}, taarud=${audit.tabayyun.counts.taarud}`,
+          `Furqan (ar): ${furqan?.questionAr ?? 'missing'}`,
+          `Gantt SVG bytes: ${(res.svgArtifact ?? '').length}`,
+        ],
+      };
+    },
+  );
+
+  // 4. Nest2D exact BigInt certificate + cut-plan SVG.
+  await runCase(
+    'unified-nest2d-bigint-proof-svg',
+    'Nest2D BigInt proof + SVG',
+    'craftSolvers.solveNest2d deterministic MaxRects + exact certificate',
+    () => {
+      const r = solveNest2d({
+        sheet: { width: 2400, height: 1200, kerf: 4 },
+        parts: [
+          { id: 'shelf', width: 1000, height: 500, qty: 4, allowRotate: true },
+          { id: 'door', width: 800, height: 400, qty: 2, allowRotate: true },
+        ],
+      });
+      const cert = r.certificate;
+      const passed = r.status === 'OK' && r.sheets === 2
+        && r.placements.length === 6
+        && r.utilization === '11/24'
+        && cert.noOverlap && cert.contained && cert.countOk && cert.exact
+        && r.cutPlanSvg.includes('<svg')
+        && r.exactMathVerified && r.verified === false;
+      return {
+        passed,
+        output: `${r.sheets} sheets, utilization ${r.utilization} `
+          + `(${r.utilizationPercent}%), partArea=${r.partArea}, waste=${r.wasteArea}, `
+          + 'BigInt certificate exact, verified: false',
+        proofHash: r.proofSha256,
+        exactMathVerified: r.exactMathVerified,
+        traceSteps: [
+          `heuristic ${r.heuristic}, placements ${r.placements.length}/6`,
+          `certificate noOverlap=${cert.noOverlap} contained=${cert.contained} `
+            + `countOk=${cert.countOk} exact=${cert.exact}`,
+          `cut-plan SVG bytes: ${r.cutPlanSvg.length}`,
+        ],
+      };
+    },
+  );
+
+  // 5. Truss2D equilibrium residual + closed-form member forces.
+  await runCase(
+    'unified-truss2d-residual-closed-form',
+    'Truss2D residual + closed-form',
+    'craftSim.simulateTruss2d direct stiffness + equilibrium certificate',
+    () => {
+      const r = simulateTruss2d({
+        nodes: [
+          { id: 'A', x: 0, y: 0, fixX: true, fixY: true },
+          { id: 'B', x: 1000, y: 0, fixY: true },
+          { id: 'C', x: 500, y: 1000, fy: -10000 },
+        ],
+        members: [
+          { id: 'AC', from: 'A', to: 'C', E: 200000, A: 100, yieldStressMPa: 250 },
+          { id: 'BC', from: 'B', to: 'C', E: 200000, A: 100, yieldStressMPa: 250 },
+          { id: 'AB', from: 'A', to: 'B', E: 200000, A: 100, yieldStressMPa: 250 },
+        ],
+      });
+      const node = (id: string) => r.nodes.find((n) => n.id === id);
+      const member = (id: string) => r.members.find((m) => m.id === id);
+      // Closed form: symmetric 10 kN apex load -> Ay=By=5 kN,
+      // diagonals -10000/(2 sinθ), chord +2500 N tension.
+      const expectedDiag = -10000 / (2 * (1000 / Math.hypot(500, 1000)));
+      const close = (a: number | undefined, b: number) =>
+        a !== undefined && Math.abs(a - b) < 1e-6;
+      const passed = r.status === 'OK'
+        && close(node('A')?.ry, 5000) && close(node('B')?.ry, 5000)
+        && close(node('A')?.rx, 0)
+        && close(member('AC')?.forceN, expectedDiag)
+        && close(member('BC')?.forceN, expectedDiag)
+        && close(member('AB')?.forceN, 2500)
+        && r.equilibrium.ok && r.equilibrium.maxResidual < 1e-6
+        && r.structuralSafe && r.exactMathVerified && r.verified === false;
+      return {
+        passed,
+        output: `Ay=${node('A')?.ry} By=${node('B')?.ry} AC=${member('AC')?.forceN} `
+          + `AB=${member('AB')?.forceN} maxResidual=${r.equilibrium.maxResidual} `
+          + 'verified: false',
+        proofHash: r.proofSha256,
+        exactMathVerified: r.exactMathVerified,
+        traceSteps: [
+          `closed-form diagonal ${expectedDiag} N vs computed ${member('AC')?.forceN} N`,
+          `equilibrium sumFx=${r.equilibrium.sumFx} sumFy=${r.equilibrium.sumFy} `
+            + `sumM=${r.equilibrium.sumM}`,
+          `maxStress=${r.maxStressMPa} MPa, maxDeflection=${r.maxDeflectionMm} mm`,
+        ],
+      };
+    },
+  );
+
+  // 6. Stability safety factor < 1 (unstable) + open-mesh HALT.
+  await runCase(
+    'unified-stability-sf-open-mesh-halt',
+    'Stability SF<1 + open-mesh HALT',
+    'craftSim.simulateStability watertight CG integration + SoilAtom polarity',
+    () => {
+      const solid = executeCraftSolidCommand(
+        'solid3d.pipe', { spec: 'box(100,100,100)' }, createCraftSolidState());
+      const mesh = solid.state.doc?.mesh;
+      if (!mesh) throw new Error('box(100,100,100) produced no mesh');
+      const loaded = simulateStability({
+        mesh, lateralForce: { forceN: 10, heightMm: 100 },
+      });
+      const open = simulateStability({
+        mesh: { vertices: mesh.vertices, faces: mesh.faces.slice(0, -1) },
+      });
+      const atoms = compilePerceptionToSoilAtoms({
+        visionResults: [{ tool: 'sim.stability', source: 'benchmark', result: loaded }],
+      }).atoms;
+      const stableAtom = atoms.find((a) => a.predicate === 'stable');
+      const passed = loaded.status === 'OK'
+        && loaded.marginMm > 0
+        && loaded.safetyFactor !== null && loaded.safetyFactor < 1
+        && loaded.stable === false
+        && stableAtom?.polarity === 'NEGATIVE' && stableAtom?.verified === false
+        && open.status === 'HALT' && /watertight/i.test(open.haltReason ?? '')
+        && loaded.verified === false && open.verified === false;
+      return {
+        passed,
+        output: `margin=${loaded.marginMm}mm SF=${loaded.safetyFactor} stable=${loaded.stable}; `
+          + `open mesh HALT: ${open.haltReason ?? ''} verified: false`,
+        proofHash: sha256HexSync(JSON.stringify({
+          loaded: loaded.proofSha256, open: open.proofSha256,
+        })),
+        exactMathVerified: loaded.exactMathVerified,
+        traceSteps: [
+          `CG=${loaded.cgMm.join(',')} mass=${loaded.massKg}kg watertight=${loaded.watertight}`,
+          `stable atom polarity=${stableAtom?.polarity} (SF<1 must not read stable)`,
+          `open-mesh exactMathVerified=${open.exactMathVerified}`,
+        ],
+      };
+    },
+  );
+
+  // 7. Cross-modal: uncertainty interval abstains; exact count mismatch.
+  await runCase(
+    'unified-cross-modal-uncertainty-exact-count',
+    'Cross-Modal uncertainty + exact integer mismatch',
+    'craftBrainBridge.auditCrossModal interval algebra + discrete-count Tabayyun',
+    () => {
+      const calibrate = {
+        tool: 'vision.calibrate_3d', source: 'facade.png',
+        result: {
+          verified: false, focalPx: 812,
+          height: { refMm: 2000, heightMm: 4228, uncertaintyMm: 62 },
+        },
+      };
+      const inside = auditCrossModal({
+        visionResults: [calibrate],
+        constraints: [{ entity: 'building', attr: 'height', op: '<=', value: 4.25, unit: 'm' }],
+      });
+      const counts = auditCrossModal({
+        textClaims: ['door count is 100'],
+        visionResults: [{
+          tool: 'vision.match_symbol', source: 'plan.png', label: 'door',
+          result: { verified: false, count: 101, detections: [] },
+        }],
+      });
+      const passed = inside.verdict === 'MUTASHABIH'
+        && inside.constraintChecks[0]?.verdict === 'INDETERMINATE'
+        && counts.verdict === 'TAARUD'
+        && counts.tabayyun.taarud.some((c) => c.detail.includes('delta 1'))
+        && counts.exactMathVerified === false
+        && inside.verified === false && counts.verified === false
+        && atomsUnverified(inside.atoms) && atomsUnverified(counts.atoms);
+      return {
+        passed,
+        output: `uncertainty: ${inside.verdict}/${inside.constraintChecks[0]?.verdict}; `
+          + `count 100 vs 101: ${counts.verdict} (delta 1, never forgiven) verified: false`,
+        proofHash: sha256HexSync(JSON.stringify({
+          inside: inside.proofSha256, counts: counts.proofSha256,
+        })),
+        // The exact-count sub-check correctly REFUSED to certify.
+        exactMathVerified: false,
+        traceSteps: [
+          inside.constraintChecks[0]?.detail ?? 'no constraint check',
+          ...counts.tabayyun.taarud.map((c) => c.detail),
+          `Furqan: ${counts.tabayyun.taarud[0]?.furqan.questionEn ?? 'missing'}`,
+        ],
+      };
+    },
+  );
+
+  // 8. MizanIR <-> SoilAtom bridge + conflicting read-through HALT.
+  await runCase(
+    'unified-mizanir-soilatom-bridge-conflict-halt',
+    'MizanIR<->SoilAtom bridge + conflict HALT',
+    'soilIr.mizanIrToSoilAtoms + unifiedSpine perceived read-through',
+    async () => {
+      const factIr = normalizeToMizanIR(
+        'The height of the mast is 14.5 m.', DEFAULT_LEXICON);
+      const clashIr = normalizeToMizanIR(
+        'The height of the mast is 12 m.', DEFAULT_LEXICON);
+      const queryIr = normalizeToMizanIR(
+        'What is the height of the mast?', DEFAULT_LEXICON);
+      if (!factIr || !clashIr || !queryIr)
+        throw new Error('bridge fixture IR missing');
+      const belief = mizanIrToSoilAtoms(factIr);
+      const clash = mizanIrToSoilAtoms(clashIr, { source: 'second-survey' });
+      const tab = analyzeTabayyun([...belief, ...clash]);
+      const res = await executeUnifiedSpineIR({
+        ir: queryIr, facts: [], rules: [], corpus: DEFAULT_LEXICON,
+        perceivedAtoms: [...belief, ...clash],
+      });
+      const passed = factIr.kind === 'ATTR_FACT' && queryIr.kind === 'ATTR_QUERY'
+        && belief.length === 1 && belief[0].predicate === 'height'
+        && belief[0].args[0] === 'mast' && belief[0].attr?.value === 14.5
+        && belief[0].verified === false
+        && tab.counts.taarud >= 1 && tab.verified === false
+        && res?.status === 'HALT' && /TAARUD/.test(res.answer)
+        && res.verified === false && res.certificate === undefined;
+      return {
+        passed,
+        output: `bridge atom height(mast)=${belief[0]?.attr?.value}${belief[0]?.attr?.unit} `
+          + `verified: false; conflict read-through: ${res?.status} ${res?.answer ?? ''}`,
+        // Atom ids are process-sequential; seal content, not ids, so the
+        // bundle hash reproduces across runs.
+        proofHash: sha256HexSync(JSON.stringify({
+          atoms: [...belief, ...clash].map((a) => ({
+            predicate: a.predicate, args: a.args, attr: a.attr,
+            tier: a.provenance.tier, source: a.provenance.source,
+          })),
+          taarud: tab.taarud.map((c) => c.detail),
+          status: res?.status,
+        })),
+        exactMathVerified: false,
+        traceSteps: [
+          `projection tier=${belief[0]?.provenance.tier} source=${belief[0]?.provenance.source}`,
+          ...tab.taarud.map((c) => `TAARUD ${c.detail}`),
+          'no certificate minted for perceived conflict',
+        ],
+      };
+    },
+  );
+
+  // 9. Missing quantity: MUTASHABIH abstention naming what is missing.
+  await runCase(
+    'unified-missing-quantity-mutashabih',
+    'Missing-quantity MUTASHABIH',
+    'irNormalizer missingQuantities -> unifiedSpine abstention (no guessing)',
+    async () => {
+      const { ir, res } = await spine(
+        'Each loaf earns $4 profit and uses 2 kg flour. '
+        + 'Each cake earns $6 profit and uses 1 kg flour. Maximize profit.');
+      const passed = ir.kind === 'LP_OPTIMIZE'
+        && ir.missingQuantities.includes('cap for resource flour')
+        && res.status === 'HALT'
+        && res.answer.includes('MUTASHABIH')
+        && res.answer.includes('cap for resource flour')
+        && res.exactMathVerified === false && res.verified === false
+        && (res.perceivedAtoms?.length ?? 0) === 0;
+      return {
+        passed,
+        output: res.answer,
+        proofHash: res.proofHash,
+        exactMathVerified: false,
+        traceSteps: [
+          `missingQuantities: ${ir.kind === 'LP_OPTIMIZE' ? ir.missingQuantities.join('; ') : 'n/a'}`,
+          'no optimum fabricated, no perceived atoms emitted',
+        ],
+      };
+    },
+  );
+
+  // 10. Cyclic DAG rollback (craft.link) + cyclic CPM HALT (spine).
+  await runCase(
+    'unified-cyclic-dag-rollback-cyclic-cpm-halt',
+    'Cyclic DAG rollback + cyclic CPM HALT',
+    'craftBrainBridge.craftLinkGraph journal + unifiedSpine CPM cycle HALT',
+    async () => {
+      let journal = createCraftLinkState();
+      const add = (from: string, to: string) => {
+        const r = craftLinkGraph(journal, { op: 'add_link', from, to });
+        journal = r.journal;
+        return r;
+      };
+      const linked = add('blueprint', 'solid').ok && add('solid', 'audit').ok;
+      const propagated = craftLinkGraph(journal, {
+        op: 'propagate',
+        compute: {
+          blueprint: () => ({ doors: 6 }),
+          solid: () => ({ watertight: true }),
+          audit: () => ({ verdict: 'MUHKAM' }),
+        },
+      });
+      journal = propagated.journal;
+      const snapshot = journal.present;
+      const cyclic = craftLinkGraph(journal, {
+        op: 'add_link', from: 'audit', to: 'blueprint',
+      });
+      const rolledBack = craftLinkGraph(journal, {
+        op: 'propagate', haltOnTaarud: true,
+        compute: {
+          blueprint: () => ({ doors: 9 }),
+          solid: () => ({ watertight: false }),
+          audit: () => ({ verdict: 'TAARUD' }),
+        },
+      });
+      const { res } = await spine(
+        'Task A takes 3 days after B. Task B takes 2 days after A.');
+      const passed = linked && propagated.ok
+        && propagated.order?.join('>') === 'blueprint>solid>audit'
+        && !cyclic.ok && /cyclic link graph/.test(cyclic.halt ?? '')
+        && cyclic.journal.present === snapshot
+        && !rolledBack.ok && /rolled back/.test(rolledBack.halt ?? '')
+        && rolledBack.journal.present === snapshot
+        && (rolledBack.workspace.nodes.blueprint.value as { doors: number }).doors === 6
+        && res.status === 'HALT' && /cycle/i.test(res.answer)
+        && cyclic.verified === false && rolledBack.verified === false
+        && res.verified === false;
+      return {
+        passed,
+        output: `DAG cycle HALT (zero mutation), propagate rolled back to snapshot; `
+          + `CPM: ${res.answer}`,
+        proofHash: sha256HexSync(JSON.stringify({
+          cycle: cyclic.cycle, cyclicHalt: cyclic.halt,
+          rollbackHalt: rolledBack.halt, cpm: res.proofHash,
+        })),
+        exactMathVerified: false,
+        traceSteps: [
+          `propagate order: ${(propagated.order ?? []).join(' -> ')}`,
+          `cycle: ${(cyclic.cycle ?? []).join(' -> ')}`,
+          `rollback halt: ${rolledBack.halt ?? ''}`,
+        ],
+      };
+    },
+  );
+
+  const totalDurationMs = Math.max(0.1, performance.now() - suiteStart);
+  const passedCases = cases.filter((c) => c.passed).length;
+  const hallucinations = cases.filter(
+    (c) => c.verified !== false || !/^[0-9a-f]{64}$/.test(c.proofHash),
+  ).length;
+  const bundleSha256 = await sha256Hex(
+    canonicalStringify({
+      suite: 'mizan_unified_capabilities_benchmark_v1',
+      totalCases: cases.length,
+      passedCases,
+      hallucinations,
+      caseHashes: cases.map((c) => ({
+        id: c.id, passed: c.passed, proofHash: c.proofHash, output: c.output,
+      })),
+    }),
+  );
+  return {
+    runAt: new Date().toISOString(),
+    totalCases: cases.length,
+    passedCases,
+    passRate: cases.length ? passedCases / cases.length : 0,
+    totalDurationMs,
+    averageLatencyMs: totalDurationMs / Math.max(1, cases.length),
+    latenciesMs: cases.map((c) => c.latencyMs),
+    hallucinations,
+    bundleSha256,
+    verified: false,
     cases,
   };
 }

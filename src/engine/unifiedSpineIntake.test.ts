@@ -15,6 +15,9 @@ import { planNaturalLanguageCraftGoal } from './craftPlanner';
 import { CRAFT_TOOL_REGISTRY } from './craftRuntime';
 import { listMcpTools } from './craftMcpBridge';
 import { executeCraftSolidCommand, createCraftSolidState } from './craftSolid3d';
+import { createInitialDiscourseState, processDialogueTurn } from './dialogue';
+import { DEFAULT_HORN_RULES } from './generalReasoner';
+import { ProofCache } from './proof';
 
 const run = async (text: string) => {
   const ir = normalizeToMizanIR(text, DEFAULT_LEXICON);
@@ -165,4 +168,65 @@ test('incomplete problems abstain MUTASHABIH naming the missing quantity', async
 test('tool freeze: registry and MCP stay at 80', () => {
   assert.equal(CRAFT_TOOL_REGISTRY.length, 80);
   assert.equal(listMcpTools(CRAFT_TOOL_REGISTRY).length, 80);
+});
+
+test('AR LP multi-word idafa item names alongside single-word, bare singular = 1', async () => {
+  // Multi-word items (صندوق تمر / علبة عسل) with bare singular ساعة = 1.
+  const multi = await run(
+    'كل صندوق تمر يربح ١٠٠ ويحتاج ساعتين تغليف وساعة تخزين. '
+    + 'كل علبة عسل تربح ٧٠ وتحتاج ساعة تغليف وساعتين تخزين. '
+    + 'المتاح ١٢ ساعة تغليف و١٢ ساعة تخزين. عظم الربح.');
+  assert.equal(multi.ir.kind, 'LP_OPTIMIZE');
+  if (multi.ir.kind === 'LP_OPTIMIZE') {
+    assert.deepEqual(multi.ir.items.map((i) => i.name), ['صندوق تمر', 'علبة عسل']);
+    assert.deepEqual(multi.ir.items.map((i) => i.objective), ['100', '70']);
+    assert.deepEqual(multi.ir.missingQuantities, []);
+    // Bare singular consumption amounts are exactly 1, duals exactly 2.
+    assert.deepEqual(
+      multi.ir.consumption.map((c) => `${c.item}:${c.resource}=${c.amount}`).sort(),
+      [
+        'صندوق تمر:تخزين=1', 'صندوق تمر:تغليف=2',
+        'علبة عسل:تخزين=2', 'علبة عسل:تغليف=1',
+      ].sort());
+  }
+  assert.equal(multi.res.status, 'DEDUCED');
+  assert.match(multi.res.answer, /صندوق تمر = 4/);
+  assert.match(multi.res.answer, /علبة عسل = 4/);
+  assert.match(multi.res.answer, /= 680/);
+  assert.equal(multi.res.exactMathVerified, true);
+  assert.equal(multi.res.verified, false);
+
+  // Single-word and multi-word (incl. unseen 3-word) names in one problem:
+  // names are read structurally, never from a whitelist.
+  const mixedIr = normalizeToMizanIR(
+    'كل باب يربح 50 ويحتاج 3 ساعات خشب وساعتين تجميع. '
+    + 'كل كيس قهوة عربية يربح 30 ويحتاج ساعة خشب وساعة تجميع. '
+    + 'المتاح 120 ساعة خشب و90 ساعة تجميع. عظم الربح.',
+    DEFAULT_LEXICON);
+  assert.ok(mixedIr && mixedIr.kind === 'LP_OPTIMIZE');
+  assert.deepEqual(mixedIr.items.map((i) => i.name), ['باب', 'كيس قهوة عربية']);
+  assert.deepEqual(mixedIr.missingQuantities, []);
+});
+
+test('Drop 5: dialogue surfaces spine Gantt SVG as workspace CraftArtifact', async () => {
+  const res = await processDialogueTurn({
+    userInput: 'Task A takes 3 days. Task B takes 2 days after A. '
+      + 'Task C takes 4 days after A and B. The deadline is 8 days.',
+    state: createInitialDiscourseState(),
+    facts: [], rules: DEFAULT_HORN_RULES, corpus: DEFAULT_LEXICON,
+    proofCache: new ProofCache(),
+    onCommitVerifiedRun: () => ({ committedFact: undefined, duplicate: false, updatedFacts: [] }),
+  });
+  const art = res.assistantMessage.craftArtifact;
+  assert.ok(art, 'craftArtifact attached');
+  assert.equal(art.mimeType, 'image/svg+xml');
+  assert.equal(art.toolOrigin, 'solve.cpm');
+  assert.equal(art.inspection.metadata.exactMathVerified, true);
+  assert.equal(art.inspection.metadata.verified, false);
+  assert.ok(String(art.inspection.metadata.proofHash).length >= 12);
+  assert.ok(Buffer.from(art.base64Data, 'base64').toString('utf8').includes('<svg'));
+  const ws = res.nextState.craftWorkspace;
+  assert.ok(ws?.artifacts.some((a) => a.id === art.id), 'registered in spineWs');
+  assert.ok((ws?.perceivedAtoms?.length ?? 0) >= 2, 'atoms persisted');
+  assert.ok(ws!.perceivedAtoms!.every((a) => a.verified === false));
 });

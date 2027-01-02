@@ -81,27 +81,30 @@ interface EmptySuggestion {
   readonly isArabic?: boolean;
 }
 
+// Drop 5: bilingual EN/AR solver/audit starters (exact catalog commands)
+// plus two classics. Solver growth stays verified:false — Mohamed verifies.
 const EMPTY_SUGGESTIONS: readonly EmptySuggestion[] = [
   {
-    id: 'sug-coding-banking',
-    label: 'Compile Banking system (multi-entity)',
-    prompt: `Entity Account: balance:number[0..100000], status:enum[open,frozen]
-Entity Order: buyer:ref[Account], total:number[1..10000], status:enum[pending,paid,shipped]
-Action transfer(from: Account, to: Account, amount: number): when from.status == open and to.status == open and from.balance >= amount and amount > 0 then from.balance -= amount, to.balance += amount
-Action pay(order: Order, acc: Account): when order.status == pending and acc.status == open and acc.balance >= order.total then acc.balance -= order.total, order.status = paid
-Action ship(order: Order): when order.status == paid then order.status = shipped
-Forbidden noFrozenTransfer: never transfer when from.status == frozen`,
+    id: 'sug-solve-lp',
+    label: 'Exact LP · بَرْمَجَةٌ خَطِّيَّةٌ دَقِيقَة',
+    prompt: 'كل صندوق تمر يربح ١٠٠ ويحتاج ساعتين تغليف وساعة تخزين. كل علبة عسل تربح ٧٠ وتحتاج ساعة تغليف وساعتين تخزين. المتاح ١٢ ساعة تغليف و١٢ ساعة تخزين. عظم الربح.',
+    isArabic: true,
   },
   {
-    id: 'sug-coding-arabic',
-    label: 'بناء نظام محفظة وطلبات (عربي خالص)',
-    prompt: `محفظة لها رصيد رقم من 0 إلى 1000
-محفظة لها حالة واحدة من مفتوحة أو مجمدة
-طلب له مبلغ رقم من 1 إلى 500
-طلب يشير إلى محفظة باسم مالك
-نقل(من: محفظة, إلى: محفظة, مقدار: رقم) يتطلب من.حالة == مفتوحة و إلى.حالة == مفتوحة و من.رصيد >= مقدار و مقدار > 0 ثم من.رصيد -= مقدار، إلى.رصيد += مقدار
-ممنوع نقل عندما من.حالة == مجمدة`,
+    id: 'sug-solve-cpm',
+    label: 'CPM Gantt · الْمَسَارُ الْحَرِج',
+    prompt: 'Task A takes 3 days. Task B takes 2 days after A. Task C takes 4 days after A and B. The deadline is 8 days.',
+  },
+  {
+    id: 'sug-solve-nest2d',
+    label: 'Nest2D cut-plan · تَعْشِيشُ الْأَلْوَاح',
+    prompt: 'لوح 2400×1200 مم وسمك المنشار 4 مم. نحتاج 4 أرفف بمقاس 1000×500 مم و2 أبواب بمقاس 800×400 مم.',
     isArabic: true,
+  },
+  {
+    id: 'sug-tabayyun',
+    label: 'Tabayyun audit · التَّبَيُّن وَالْفُرْقَان',
+    prompt: 'Source A says the wall height is 4.2 m and slab area is 25 m^2. Source B says the wall height is 4200 mm and slab area is 20000000 mm^2. Are they consistent?',
   },
   {
     id: 'sug-root-seed',
@@ -112,18 +115,6 @@ Forbidden noFrozenTransfer: never transfer when from.status == frozen`,
     id: 'sug-why-soil',
     label: 'Why does ice float on water?',
     prompt: 'Why does ice float on water?',
-  },
-  {
-    id: 'sug-long-arabic',
-    label: 'Long Arabic → partial proof',
-    prompt:
-      'أعلنت الشركة اليوم عن أرباح قياسية في السوق المحلية وقال المدير إن النمو سيستمر خلال العام المقبل رغم التحديات الاقتصادية الكبيرة',
-  },
-  {
-    id: 'sug-arabic',
-    label: 'استنتج القوانين الجبرية العربية',
-    prompt: 'استنتج القوانين: علّم المعلم الطالب. تعلّم الطالب. درّب القائد الجندي. تدرّب الجندي.',
-    isArabic: true,
   },
 ];
 
@@ -198,6 +189,35 @@ export function MinimalChatView({
     discourseState.mode === 'AWAITING_FACT' && discourseState.pendingClarification
       ? 'Reply to clarify…'
       : 'Message Mīzān…';
+
+  // Drop 5: workspace memory strip — only when perceived atoms / artifacts
+  // exist in the craft workspace; never shown on a fresh empty workspace.
+  const craftWs = discourseState.craftWorkspace;
+  const perceivedAtomCount = craftWs?.perceivedAtoms?.length ?? 0;
+  const artifactCount = craftWs?.artifacts.length ?? 0;
+  const workspaceStrip =
+    perceivedAtomCount > 0 || artifactCount > 0 ? (
+      <div
+        data-testid="craft-workspace-strip"
+        className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-2xl border border-slate-200/90 bg-slate-50/80 px-3.5 py-2 font-mono text-[11px] tabular-nums text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300"
+      >
+        <span className="font-semibold text-slate-700 dark:text-slate-200">
+          Workspace memory · ذَاكِرَةُ الْعَمَل
+        </span>
+        <span>{perceivedAtomCount} perceived atom(s)</span>
+        <span>{artifactCount} artifact(s)</span>
+        {craftWs?.lastAudit?.verdict && <span>last audit: {craftWs.lastAudit.verdict}</span>}
+        <span className="text-slate-400 dark:text-slate-500">verified: false</span>
+        <button
+          type="button"
+          disabled={sending}
+          onClick={() => void submitPrompt('/craft audit.cross_modal')}
+          className="ml-auto inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-emerald-700 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300"
+        >
+          Cross-Modal Audit · التَّبَيُّن
+        </button>
+      </div>
+    ) : null;
 
   const composerElement = (
     <form
@@ -311,6 +331,7 @@ export function MinimalChatView({
             </h1>
           </div>
 
+          {workspaceStrip}
           {composerElement}
 
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
@@ -918,7 +939,7 @@ export function MinimalChatView({
 
       {/* Minimal Bottom Composer Dock */}
       <div className="bg-gradient-to-t from-white via-white to-white/80 pb-4 pt-2 dark:from-[#0B1120] dark:via-[#0B1120] dark:to-[#0B1120]/80">
-        <div className="mx-auto max-w-3xl px-4 sm:px-6">{composerElement}</div>
+        <div className="mx-auto max-w-3xl px-4 sm:px-6">{workspaceStrip}{composerElement}</div>
       </div>
 
       {onAdaptExistingRepo && (

@@ -10550,9 +10550,36 @@ async function processDialogueTurnCore(
         const boundedFailedKeys = Array.from(failedGapSet).slice(-MAX_FAILED_GAP_CACHE_ENTRIES);
         // Spine-intake solver/Tabayyun atoms persist for Turn-2 brain-loop
         // reasoning (verified:false; never VerifiedFactStore).
-        const spineWs = nextState.craftWorkspace ?? createEmptyCraftWorkspace();
+        let spineWs = nextState.craftWorkspace ?? createEmptyCraftWorkspace();
         if (activeSpineRes.perceivedAtoms?.length) {
           appendPerceivedAtoms(spineWs, activeSpineRes.perceivedAtoms);
+        }
+        // Drop 5: surface spine SVG (Gantt / cut-plan) as a real workspace
+        // CraftArtifact so it renders inline; exact-math certificate is
+        // separated from verified:false growth in inspection metadata.
+        let spineArtifact: CraftArtifact | undefined;
+        if (activeSpineRes.svgArtifact) {
+          const toolOrigin = canonicalIR.kind === 'CPM_SCHEDULE' ? 'solve.cpm'
+            : canonicalIR.kind === 'NEST_2D' ? 'solve.nest2d' : 'unified-spine';
+          const ingestedSvg = await ingestFileIntoCraftWorkspace(
+            spineWs,
+            canonicalIR.kind === 'CPM_SCHEDULE' ? 'spine-cpm-gantt.svg' : 'spine-nest2d-cutplan.svg',
+            new TextEncoder().encode(activeSpineRes.svgArtifact),
+            toolOrigin,
+          );
+          spineWs = ingestedSvg.workspace;
+          spineArtifact = ingestedSvg.artifact;
+          spineArtifact.inspection.metadata = {
+            ...spineArtifact.inspection.metadata,
+            exactMathVerified: activeSpineRes.exactMathVerified ?? false,
+            verified: false,
+            proofHash: finalProofHash,
+            spineKind: canonicalIR.kind,
+            perceivedAtomCount: activeSpineRes.perceivedAtoms?.length ?? 0,
+            ...Object.fromEntries((activeSpineRes.perceivedAtoms ?? [])
+              .filter((a) => a.attr).slice(0, 8)
+              .map((a) => [a.attr!.name, `${a.attr!.value} ${a.attr!.unit}`])),
+          };
         }
         nextState = {
           ...nextState,
@@ -10629,6 +10656,7 @@ async function processDialogueTurnCore(
             thinkingTrace: trace,
             durationMs: ms,
             timestamp: Date.now(),
+            ...(spineArtifact ? { craftArtifact: spineArtifact } : {}),
           },
           nextState,
         };

@@ -36,6 +36,194 @@ function escapeQuotedArg(value: string): string {
   return value.replace(/"/g, "'").replace(/\r?\n/g, ' ').trim();
 }
 
+// ---------------------------------------------------------------------------
+// Drop 5: compact Epistemic & Solver Certificate strip.
+// Driven by toolOrigin + inspection.metadata (flat witness keys win when
+// present); falls back to the structured perception result / JSON artifact
+// body, which is where solver certificates actually live today. Rendering is
+// plain React text only — previews stay on the safe Blob <img> path above.
+// ---------------------------------------------------------------------------
+
+type CertRec = Record<string, unknown>;
+
+const isCertRec = (v: unknown): v is CertRec =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+const certRec = (v: unknown): CertRec => (isCertRec(v) ? v : {});
+
+function certPick(rec: CertRec, keys: readonly string[]): unknown {
+  for (const k of keys) if (rec[k] !== undefined && rec[k] !== null && rec[k] !== '') return rec[k];
+  return undefined;
+}
+
+function certBool(v: unknown): boolean | undefined {
+  if (typeof v === 'boolean') return v;
+  if (v === 'true') return true;
+  if (v === 'false') return false;
+  return undefined;
+}
+
+function certStr(v: unknown): string | undefined {
+  if (typeof v === 'string') return v.trim() ? v : undefined;
+  if (typeof v === 'boolean') return String(v);
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    if (v !== 0 && Math.abs(v) < 1e-4) return v.toExponential(2);
+    return String(Math.round(v * 1e6) / 1e6);
+  }
+  if (Array.isArray(v) && v.length > 0) return v.map((x) => String(x)).join(' → ');
+  return undefined;
+}
+
+export interface SolverCertificate {
+  /** Epistemic class label: exact BigInt math vs perceived/growth material. */
+  epistemic: string;
+  exactMathVerified?: boolean;
+  status?: string;
+  witnesses: Array<{ label: string; value: string; arabic?: boolean }>;
+  proofSha256?: string;
+}
+
+const CERTIFICATE_TOOLS = /^(solve\.|sim\.|audit\.cross_modal$|craft\.link$)/;
+
+export function solverCertificateOf(artifact: CraftArtifact): SolverCertificate | null {
+  const tool = artifact.toolOrigin ?? '';
+  if (!CERTIFICATE_TOOLS.test(tool)) return null;
+
+  // JSON artifact body (solve-*.json / audit-cross-modal.json / craft-link.json)
+  let jsonBody: CertRec = {};
+  if (
+    artifact.base64Data &&
+    artifact.byteLength < 512 * 1024 &&
+    (artifact.mimeType === 'application/json' || /\.json$/i.test(artifact.fileName))
+  ) {
+    try {
+      jsonBody = certRec(JSON.parse(new TextDecoder().decode(base64ToBytes(artifact.base64Data))));
+    } catch {
+      jsonBody = {};
+    }
+  }
+  // inspection.metadata is authoritative for flat keys; nested certificate
+  // objects survive from the perception result / JSON body underneath it.
+  const src: CertRec = {
+    ...jsonBody,
+    ...certRec(artifact.perception?.result),
+    ...(artifact.inspection.metadata as CertRec),
+  };
+  const cert = certRec(src.certificate);
+  const exactMathVerified = certBool(certPick(src, ['exactMathVerified', 'exact_math_verified']));
+  const status = certStr(certPick(src, ['status', 'verdict']));
+  const witnesses: SolverCertificate['witnesses'] = [];
+  const add = (label: string, value: unknown, arabic = false) => {
+    const s = certStr(value);
+    if (s !== undefined) witnesses.push({ label, value: s, arabic });
+  };
+
+  let epistemic: string;
+  if (tool.startsWith('solve.')) {
+    epistemic = 'Exact Math (BigInt rationals)';
+    if (tool === 'solve.lp') {
+      add('objective', src.objective);
+      const primal = certStr(certPick(cert, ['primalObjective']) ?? src.primalObjective);
+      const dual = certStr(certPick(cert, ['dualObjective']) ?? src.dualObjective);
+      const duality = certBool(certPick(cert, ['strongDualityExact']) ?? src.strongDualityExact);
+      if (primal || dual || duality !== undefined) {
+        witnesses.push({
+          label: 'strong duality cᵀx = bᵀy',
+          value: `${primal ?? '?'} = ${dual ?? '?'}${duality !== undefined ? ` (${duality ? 'exact ✓' : 'FAILED'})` : ''}`,
+        });
+      }
+      add('witness / ray', src.witness ?? (isCertRec(src.ray) ? JSON.stringify(src.ray) : src.ray));
+      add('iterations', src.iterations);
+    } else if (tool === 'solve.cpm') {
+      const unit = certStr(src.unit);
+      add('makespan', src.makespan !== undefined ? `${certStr(src.makespan)}${unit ? ` ${unit}` : ''}` : undefined);
+      add('critical path', certPick(src, ['criticalPath', 'critical_path']));
+      const dl = certRec(src.deadlineCheck);
+      if (dl.slack !== undefined) add('deadline slack', `${certStr(dl.slack)} (${certStr(dl.status) ?? ''})`);
+      add('cycle', src.cycle);
+    } else if (tool === 'solve.nest2d') {
+      const pct = certStr(src.utilizationPercent);
+      add('utilization', src.utilization !== undefined ? `${certStr(src.utilization)}${pct ? ` (${pct}%)` : ''}` : undefined);
+      add('sheets', src.sheets);
+      add('waste area', src.wasteArea);
+      const parts = (['noOverlap', 'contained', 'countOk'] as const)
+        .map((k) => (certBool(cert[k]) !== undefined ? `${k}=${certBool(cert[k]) ? '✓' : '✗'}` : null))
+        .filter(Boolean);
+      if (parts.length) witnesses.push({ label: 'zero-overlap cert', value: parts.join(' · ') });
+    }
+  } else if (tool.startsWith('sim.')) {
+    // Float simulation over a perceived/built solid — not BigInt proof.
+    epistemic = 'Numeric simulation · Growth/Perceived';
+    if (tool === 'sim.stability') {
+      add('stable', src.stable);
+      add('safety factor (SF)', certPick(src, ['safetyFactor', 'safety_factor', 'sf']));
+      add('tipping margin', src.marginMm !== undefined ? `${certStr(src.marginMm)} mm` : undefined);
+      add('critical tilt', src.criticalTiltDeg !== undefined ? `${certStr(src.criticalTiltDeg)}°` : undefined);
+    } else if (tool === 'sim.truss2d') {
+      const eq = certRec(src.equilibrium);
+      add('equilibrium residual', certPick(eq, ['maxResidual']) ?? certPick(src, ['maxResidual', 'residual']));
+      if (certBool(eq.ok) !== undefined) add('equilibrium ok', certBool(eq.ok));
+      add('max stress', src.maxStressMPa !== undefined ? `${certStr(src.maxStressMPa)} MPa` : undefined);
+      add('structural safe', src.structuralSafe);
+    }
+  } else if (tool === 'audit.cross_modal') {
+    epistemic = 'Exact BigInt deltas over Perceived atoms';
+    const verdict =
+      certStr(src.verdict) ??
+      artifact.fileName.match(/audit-cross-modal-(muhkam|mutashabih|taarud|halt)/i)?.[1]?.toUpperCase();
+    const badge: Record<string, string> = {
+      MUHKAM: 'مُحْكَم MUHKAM', MUTASHABIH: 'مُتَشَابِه MUTASHABIH',
+      TAARUD: 'تَعَارُض TAARUD', HALT: 'تَوَقُّف HALT',
+    };
+    if (verdict) witnesses.push({ label: 'Tabayyun verdict', value: badge[verdict] ?? verdict, arabic: true });
+    const counts = certRec(certRec(src.tabayyun).counts ?? src.counts);
+    if (counts.muhkam !== undefined) {
+      witnesses.push({
+        label: 'counts',
+        value: `muhkam ${certStr(counts.muhkam)} · mutashabih ${certStr(counts.mutashabih)} · taarud ${certStr(counts.taarud)}`,
+      });
+    }
+    const taarud = (Array.isArray(src.taarud) ? src.taarud : certRec(src.tabayyun).taarud) as unknown;
+    const furqan = certRec(certRec(Array.isArray(taarud) ? taarud[0] : undefined).furqan);
+    add('الْفُرْقَان', furqan.questionAr, true);
+    add('Furqan', furqan.questionEn);
+    if (!furqan.questionAr && artifact.base64Data && artifact.byteLength < 512 * 1024
+      && artifact.mimeType === 'image/svg+xml') {
+      // Scorecard SVG carries no structured result; lift its <text> lines
+      // as plain text (rendered via React text, never injected as markup).
+      try {
+        const svg = new TextDecoder().decode(base64ToBytes(artifact.base64Data));
+        const lines = [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) =>
+          m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
+        const ar = lines.find((l) => l.includes('الْفُرْقَان'));
+        const en = lines.find((l) => l.startsWith('Furqan:'));
+        if (counts.muhkam === undefined) add('counts', lines.find((l) => l.startsWith('atoms ')));
+        add('الْفُرْقَان', ar?.replace(/^الْفُرْقَان:\s*/, ''), true);
+        add('Furqan', en?.replace(/^Furqan:\s*/, ''));
+      } catch { /* strip still shows verdict */ }
+    }
+  } else {
+    // craft.link — deterministic reactive DAG, still growth until verified.
+    epistemic = 'Deterministic link DAG · Growth/Perceived';
+    add('ok', src.ok);
+    add('recomputed order', src.order);
+    const ws = certRec(src.workspace);
+    if (isCertRec(ws.nodes)) add('nodes', Object.keys(ws.nodes).join(', '));
+    if (Array.isArray(ws.edges)) {
+      add('edges', ws.edges.map((e) => `${certStr(certRec(e).from)}→${certStr(certRec(e).to)}`).join(', '));
+    }
+    add('cycle', src.cycle);
+  }
+  add('HALT', src.haltReason ?? src.halt);
+
+  return {
+    epistemic,
+    exactMathVerified,
+    status,
+    witnesses: witnesses.slice(0, 6),
+    proofSha256: certStr(certPick(src, ['proofSha256', 'proofHash'])),
+  };
+}
+
 export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardProps) {
   const { inspection } = artifact;
   const [selectedFromHex, setSelectedFromHex] = useState<string | null>(null);
@@ -126,6 +314,7 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
               ? FileCode2
               : FileText;
 
+  const certificate = useMemo(() => solverCertificateOf(artifact), [artifact]);
   const metaEntries = Object.entries(inspection.metadata).slice(0, 6);
   const svgTextNodes = useMemo(
     () => (artifact.svgScene ? artifact.svgScene.nodes.filter((n) => n.tag === 'text' && n.text !== undefined) : []),
@@ -187,7 +376,55 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
         </div>
       </div>
 
-      {/* Visual / Audio / Video preview surface */}
+      {/* Drop 5: compact Epistemic & Solver Certificate strip */}
+      {certificate && (
+        <div
+          data-testid="epistemic-certificate-strip"
+          className="border-b border-slate-200/80 bg-slate-50/70 px-3.5 py-2 font-mono text-[11px] tabular-nums dark:border-slate-800 dark:bg-slate-950/40"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-slate-700 dark:text-slate-200">
+              Epistemic &amp; Solver Certificate
+            </span>
+            <span className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
+              {certificate.epistemic}
+            </span>
+            <span
+              className={`rounded border px-1.5 py-0.5 ${
+                certificate.exactMathVerified
+                  ? 'border-emerald-300 text-emerald-800 dark:border-emerald-800 dark:text-emerald-300'
+                  : 'border-amber-300 text-amber-800 dark:border-amber-800 dark:text-amber-300'
+              }`}
+            >
+              exactMathVerified: {certificate.exactMathVerified === undefined ? 'not in metadata' : String(certificate.exactMathVerified)}
+            </span>
+            {/* Growth/perceived material is never VERIFIED — Mohamed verifies. */}
+            <span className="rounded border border-slate-300 px-1.5 py-0.5 text-slate-600 dark:border-slate-700 dark:text-slate-300">
+              verified: false
+            </span>
+            {certificate.status && <span className="text-slate-500 dark:text-slate-400">{certificate.status}</span>}
+            {certificate.proofSha256 && (
+              <span className="text-slate-400 dark:text-slate-500">proof {certificate.proofSha256.slice(0, 12)}…</span>
+            )}
+          </div>
+          {certificate.witnesses.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-slate-600 dark:text-slate-300">
+              {certificate.witnesses.map((w) => (
+                <span key={w.label} className="min-w-0">
+                  <span className="text-slate-400 dark:text-slate-500">{w.label}: </span>
+                  {w.arabic ? (
+                    <span dir="rtl" lang="ar" className="font-arabic text-[13px]">{w.value}</span>
+                  ) : (
+                    <span className="break-words">{w.value}</span>
+                  )}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Visual / Audio / Video preview surface (safe Blob <img> only) */}
       {showImgPreview && blobUrl && (
         <div className="flex flex-col items-center justify-center border-b border-slate-200/80 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
           <img
@@ -512,24 +749,7 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
         </div>
       )}
 
-      {/* Drop 3 eyes<->brain: cross-modal audit verdict + link actions */}
-      {artifact.toolOrigin === 'audit.cross_modal' && (() => {
-        const verdict = artifact.fileName.match(/audit-cross-modal-(muhkam|mutashabih|taarud|halt)/i)?.[1]?.toUpperCase();
-        const badge: Record<string, string> = {
-          MUHKAM: 'مُحْكَم MUHKAM', MUTASHABIH: 'مُتَشَابِه MUTASHABIH',
-          TAARUD: 'تَعَارُض TAARUD', HALT: 'تَوَقُّف HALT',
-        };
-        return verdict ? (
-          <div data-testid="cross-modal-verdict" className="border-t border-slate-100 px-3.5 py-2 font-mono text-[11px] dark:border-slate-800">
-            <span className="rounded border border-slate-300 px-1.5 py-0.5 font-semibold dark:border-slate-600">
-              {badge[verdict]}
-            </span>
-            <span className="ml-2 text-slate-500 dark:text-slate-400">
-              exact BigInt deltas + الْفُرْقَان in scorecard · verified: false
-            </span>
-          </div>
-        ) : null;
-      })()}
+      {/* Drop 3 eyes<->brain link actions (verdict now in certificate strip) */}
       {onRunCommand && (
         <div data-testid="brain-actions" className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 px-3.5 py-2 font-mono text-[11px] dark:border-slate-800">
           <span className="text-slate-500 dark:text-slate-400">Eyes↔Brain (verified: false):</span>

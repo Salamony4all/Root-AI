@@ -1813,8 +1813,11 @@ function extractLpIR(raw: string, language: IRLanguage): IRLpOptimizeNode | null
   for (const sent of spineSentences(s)) {
     const enItem = sent.match(new RegExp(
       String.raw`^(?:each|every)\s+([a-z][a-z ]*?)\s+(?:earns?|makes?|gives?|yields?|costs?|profits?)\s+\$?${NUM}(?:\s*(?:dollars?|usd|profit|cost))?\s*(?:and\s+)?(?:uses?|needs?|requires?|consumes?)\s+(.+)$`, 'i'));
+    // Arabic item name = bare singular or multi-word idafa noun phrase
+    // (كل باب / كل صندوق تمر / كل علبة عسل): 1–4 Arabic words, read
+    // structurally up to the objective verb — no item-name whitelist.
     const arItem = sent.match(new RegExp(
-      String.raw`^كل\s+(\S+)\s+(?:يربح|تربح|يكسب|تكسب|يكلف|تكلف)\s+${NUM}(?:\s*(?:ريال|دولار|ربح))?\s*(?:و)?(?:يحتاج|تحتاج|يستهلك|تستهلك)\s+(.+)$`));
+      String.raw`^كل\s+([\u0621-\u064A\u066E-\u06D3]+(?:\s+[\u0621-\u064A\u066E-\u06D3]+){0,3}?)\s+(?:يربح|تربح|يكسب|تكسب|يكلف|تكلف)\s+${NUM}(?:\s*(?:ريال|دولار|ربح))?\s*(?:و)?(?:يحتاج|تحتاج|يستهلك|تستهلك)\s+(.+)$`));
     const itemMatch = enItem ?? arItem;
     if (itemMatch) {
       const name = canonResourceName(itemMatch[1]);

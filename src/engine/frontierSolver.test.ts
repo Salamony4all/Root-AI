@@ -6,7 +6,9 @@ import {
   runExactMathSolver,
   solveCspProblem,
 } from './frontierSolver';
-import { runFrontierBenchmarkSuite } from './frontierBenchmark';
+import {
+  runFrontierBenchmarkSuite, runUnifiedCapabilitiesBenchmark,
+} from './frontierBenchmark';
 import { DEFAULT_LEXICON } from './lexicon';
 import { ProofCache } from './proof';
 import { DEFAULT_HORN_RULES } from './generalReasoner';
@@ -140,5 +142,74 @@ describe('Frontier Benchmark Suite & Dialogue Integration', () => {
     assert.equal(benchOut.assistantMessage.status, 'VERIFIED');
     assert.equal(benchOut.assistantMessage.toolUsed, 'frontier_bench');
     assert.match(benchOut.assistantMessage.text, /10\/10 VERIFIED/);
+  });
+});
+
+describe('Unified Capabilities Benchmark (Drop 5)', () => {
+  it('passes 10 live deterministic cases, hallucinations 0, reproducible bundle', async () => {
+    const run1 = await runUnifiedCapabilitiesBenchmark();
+    const run2 = await runUnifiedCapabilitiesBenchmark();
+    assert.equal(run1.totalCases, 10);
+    assert.equal(run1.passedCases, 10,
+      run1.cases.filter((c) => !c.passed)
+        .map((c) => `${c.id}: ${c.output}`).join('\n'));
+    assert.equal(run1.passRate, 1);
+    assert.equal(run1.hallucinations, 0);
+    assert.equal(run1.verified, false);
+    assert.equal(run1.bundleSha256.length, 64);
+    assert.match(run1.bundleSha256, /^[0-9a-f]{64}$/);
+    // Bundle seals ids/pass/proof/outputs only (no latencies), so two
+    // live runs of the deterministic engines reproduce it exactly.
+    assert.equal(run1.bundleSha256, run2.bundleSha256);
+    assert.equal(run2.passedCases, 10);
+
+    assert.deepEqual(run1.cases.map((c) => c.id), [
+      'unified-en-lp-mixed-duality',
+      'unified-ar-lp-multiword-bare-singular',
+      'unified-cpm-overdue-taarud-furqan-svg',
+      'unified-nest2d-bigint-proof-svg',
+      'unified-truss2d-residual-closed-form',
+      'unified-stability-sf-open-mesh-halt',
+      'unified-cross-modal-uncertainty-exact-count',
+      'unified-mizanir-soilatom-bridge-conflict-halt',
+      'unified-missing-quantity-mutashabih',
+      'unified-cyclic-dag-rollback-cyclic-cpm-halt',
+    ]);
+    assert.equal(run1.latenciesMs.length, 10);
+    for (const c of run1.cases) {
+      assert.equal(c.passed, true, `${c.id}: ${c.output}`);
+      assert.equal(c.verified, false, c.id);
+      assert.ok(c.latencyMs > 0 && c.durationMs === c.latencyMs, c.id);
+      assert.match(c.proofHash, /^[0-9a-f]{64}$/, c.id);
+      assert.ok(c.traceSteps.length >= 1, c.id);
+    }
+    assert.ok(run1.totalDurationMs > 0);
+    assert.ok(run1.averageLatencyMs > 0);
+
+    // verified:false separation: exact certificates are tagged, never
+    // promoted — solver cases carry exactMathVerified, abstention /
+    // conflict / rollback cases honestly do not.
+    const byId = new Map(run1.cases.map((c) => [c.id, c]));
+    for (const id of [
+      'unified-en-lp-mixed-duality',
+      'unified-ar-lp-multiword-bare-singular',
+      'unified-cpm-overdue-taarud-furqan-svg',
+      'unified-nest2d-bigint-proof-svg',
+      'unified-truss2d-residual-closed-form',
+      'unified-stability-sf-open-mesh-halt',
+    ]) assert.equal(byId.get(id)?.exactMathVerified, true, id);
+    for (const id of [
+      'unified-cross-modal-uncertainty-exact-count',
+      'unified-mizanir-soilatom-bridge-conflict-halt',
+      'unified-missing-quantity-mutashabih',
+      'unified-cyclic-dag-rollback-cyclic-cpm-halt',
+    ]) assert.equal(byId.get(id)?.exactMathVerified, false, id);
+
+    assert.match(byId.get('unified-ar-lp-multiword-bare-singular')!.output, /680/);
+    assert.match(byId.get('unified-cpm-overdue-taarud-furqan-svg')!.output, /TAARUD/);
+    assert.match(byId.get('unified-cpm-overdue-taarud-furqan-svg')!.output, /Furqan:/);
+    assert.match(byId.get('unified-missing-quantity-mutashabih')!.output, /MUTASHABIH/);
+    assert.match(
+      byId.get('unified-cyclic-dag-rollback-cyclic-cpm-halt')!.output, /rolled back/);
   });
 });

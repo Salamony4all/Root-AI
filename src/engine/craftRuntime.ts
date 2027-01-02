@@ -1861,6 +1861,34 @@ export async function executeCraftCommand(
         const ing = await ingestFileIntoCraftWorkspace(ws, a.fileName, a.bytes, cmd, rgba);
         ws = { ...ing.workspace, craftArtState: workspace.craftArtState, craftCodeState: workspace.craftCodeState, craftScene3dState: workspace.craftScene3dState, craftVisionState: workspace.craftVisionState, craftPdfState: workspace.craftPdfState, craftSolidState: workspace.craftSolidState, craftBrainState: workspace.craftBrainState, craftLastTrack: workspace.craftLastTrack, perceivedAtoms: workspace.perceivedAtoms, lastAudit: workspace.lastAudit };
         last = ing.artifact;
+        // Drop 5: certificate witnesses for solver/sim/audit artifacts so
+        // the card can separate Exact Math (BigInt) from verified:false growth.
+        if (/^(solve\.|sim\.|audit\.cross_modal|craft\.link)/.test(cmd) && report && typeof report === 'object') {
+          const r = report as Record<string, unknown>;
+          const pick = (k: string) => (typeof r[k] === 'string' || typeof r[k] === 'number' || typeof r[k] === 'boolean' ? r[k] as string|number|boolean : undefined);
+          const cert = (r.certificate ?? {}) as Record<string, unknown>;
+          last.inspection.metadata = {
+            ...last.inspection.metadata,
+            exactMathVerified: pick('exactMathVerified') ?? cert.strongDualityExact === true,
+            verified: false,
+            ...(pick('proofSha256') !== undefined ? { proofHash: pick('proofSha256')! } : {}),
+            ...(pick('objective') !== undefined ? { objective: pick('objective')! } : {}),
+            ...(cert.dualObjective !== undefined ? { dualObjective: String(cert.dualObjective), strongDualityExact: cert.strongDualityExact === true } : {}),
+            ...(pick('makespan') !== undefined ? { makespan: pick('makespan')! } : {}),
+            ...(Array.isArray(r.criticalPath) ? { criticalPath: (r.criticalPath as unknown[]).join(' -> ') } : {}),
+            ...(pick('utilization') !== undefined ? { utilization: pick('utilization')! } : {}),
+            ...(pick('safetyFactor') !== undefined ? { safetyFactor: pick('safetyFactor')! } : {}),
+            ...(pick('stable') !== undefined ? { stable: pick('stable')! } : {}),
+            ...(pick('verdict') !== undefined ? { verdict: pick('verdict')! } : {}),
+          };
+          const eq = r.equilibrium as Record<string, unknown> | undefined;
+          if (eq && typeof eq.maxResidual === 'number')
+            last.inspection.metadata.equilibriumResidual = eq.maxResidual;
+          const taarud = (r.taarud as Array<Record<string, unknown>> | undefined)?.[0];
+          const furqan = taarud?.furqan as Record<string, unknown> | undefined;
+          if (furqan?.questionAr) last.inspection.metadata.furqanAr = String(furqan.questionAr);
+          if (furqan?.questionEn) last.inspection.metadata.furqanEn = String(furqan.questionEn);
+        }
       }
       if (perception) {
         if (last) last.perception = perception;
