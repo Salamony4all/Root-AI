@@ -914,8 +914,6 @@ export default function App() {
             messageCount={chatMessages.length}
             corpus={corpus}
             ontology={ontology}
-            facts={facts}
-            rules={rules}
             installedSkills={discourseState.installedSkills ?? []}
             learnedSkills={learnedSkills}
             webSearchEnabled={autoResearchEnabled}

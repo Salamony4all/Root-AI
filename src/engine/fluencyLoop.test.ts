@@ -68,7 +68,7 @@ test('FLU-01: Fluency loop critiques raw concept telemetry and converges to flue
   // Output must be clean prose with zero telemetry leakage and authentic Arabic root woven in
   assert.doesNotMatch(res.finalText, /Web Seed Grown|Verified Arabic Core IR|\[F1\]/);
   assert.match(res.finalText, /Wind is the natural movement of air/i);
-  assert.match(res.finalText, /ر-ي-ح/);
+  assert.doesNotMatch(res.finalText, /[\u0600-\u06FF]/);
 });
 
 test('FLU-02: Relational bridge fluency loop converts raw bridge telemetry into cohesive answer-first prose', async () => {
@@ -112,10 +112,7 @@ test('FLU-02: Relational bridge fluency loop converts raw bridge telemetry into 
   assert.ok(res.trace.finalScore >= 92, `Expected >= 92/100, got ${res.trace.finalScore}`);
   assert.doesNotMatch(res.finalText, /Grown new seed|↔/);
   assert.match(res.finalText, /^Man and woman connect through love/i);
-  assert.match(res.finalText, /human hierarchy/i);
-  assert.match(res.finalText, /ر-ج-ل/);
-  assert.match(res.finalText, /ح-ب-ب/);
-  assert.match(res.finalText, /م-ر-أ/);
+  assert.doesNotMatch(res.finalText, /[\u0600-\u06FF]/);
 });
 
 test('FLU-03: Direct text critique loop fixes a/an mismatch, repeated subjects via anaphora, connectives, and punctuation', () => {

@@ -596,6 +596,59 @@ async function startServer() {
     }
   );
 
+  // 4b. Search public GitHub repositories for declarative agent skills (never installs)
+  app.post(
+    '/api/github/search-skills',
+    security.requireSessionAndOrigin,
+    heavyApiLimiter,
+    async (req, res) => {
+      const rawQuery = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
+      const query = rawQuery.replace(/[^\p{L}\p{N} _+.#-]/gu, ' ').replace(/\s+/g, ' ').slice(0, 80).trim();
+      if (query.length < 2) {
+        res.status(400).json({ ok: false, error: 'Provide a skill search query.' });
+        return;
+      }
+      const ghQuery = `${query} skill in:name,description,readme`;
+      const out = await fetchAllowlistedGithubUrl(
+        `https://api.github.com/search/repositories?q=${encodeURIComponent(ghQuery)}&sort=stars&order=desc&per_page=8`
+      );
+      if (!out.ok) {
+        res.status(out.httpStatus >= 400 ? out.httpStatus : 502).json({
+          ok: false,
+          error: out.error ?? 'GitHub skill search failed.',
+          httpStatus: out.httpStatus,
+        });
+        return;
+      }
+      try {
+        const parsed = JSON.parse(out.bodyText) as { items?: unknown[] };
+        const candidates = (Array.isArray(parsed.items) ? parsed.items : []).flatMap((item) => {
+          if (!item || typeof item !== 'object') return [];
+          const r = item as Record<string, unknown>;
+          const fullName = typeof r.full_name === 'string' ? r.full_name : '';
+          if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fullName)) return [];
+          return [{
+            fullName,
+            description: typeof r.description === 'string' ? r.description.slice(0, 240) : '',
+            stars: typeof r.stargazers_count === 'number' ? r.stargazers_count : 0,
+            htmlUrl: `https://github.com/${fullName}`,
+            defaultBranch: typeof r.default_branch === 'string' ? r.default_branch : 'main',
+            topics: Array.isArray(r.topics) ? r.topics.filter((t): t is string => typeof t === 'string').slice(0, 8) : [],
+          }];
+        });
+        res.json({
+          ok: true,
+          query,
+          candidates,
+          fetchedAt: new Date().toISOString(),
+          sourceSha256: computeServerSha256(JSON.stringify({ query, candidates: candidates.map((c) => c.fullName) })),
+        });
+      } catch {
+        res.status(502).json({ ok: false, error: 'Malformed GitHub skill search response.' });
+      }
+    }
+  );
+
   // 5. Fetch a Specific Source/Config/Skill File from a Connected GitHub Repo
   app.post(
     '/api/github/fetch-file',

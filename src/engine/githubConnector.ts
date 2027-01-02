@@ -137,7 +137,20 @@ export interface ConnectedGithubContext {
   connectedAt: string;
 }
 
+export interface GithubSkillSearchCandidate {
+  fullName: string;
+  description: string;
+  stars: number;
+  htmlUrl: string;
+  defaultBranch: string;
+  topics: string[];
+}
+export type GithubSkillSearchApiResponse =
+  | { ok: true; query: string; candidates: GithubSkillSearchCandidate[]; fetchedAt: string; sourceSha256: string }
+  | { ok: false; error: string; httpStatus?: number };
+
 export type ParsedGithubIntent =
+  | { kind: 'SEARCH_SKILLS'; query: string }
   | { kind: 'CONNECT'; target: string }
   | { kind: 'AUDIT_FILE'; filePath: string; owner?: string; repo?: string; ref?: string }
   | { kind: 'STATUS' };
@@ -154,6 +167,14 @@ export function parseGithubConnectorIntent(
 ): ParsedGithubIntent | null {
   const trimmed = rawInput.trim();
   if (!trimmed) return null;
+
+  const skillSearch =
+    trimmed.match(/^\/(?:skill-search|search-skills|find-skill)\s+(.+)$/i) ??
+    trimmed.match(/^(?:please\s+)?(?:search|find|look for)(?:\s+for)?\s+(?:an?\s+)?(?:agent\s+)?skill(?:s)?(?:\s+for)?\s+(.+)$/i) ??
+    trimmed.match(/^(?:ابحث|دور)\s+(?:عن\s+)?مهارة(?:\s+لـ?|\s+في)?\s*(.+)$/);
+  if (skillSearch?.[1]?.trim()) {
+    return { kind: 'SEARCH_SKILLS', query: skillSearch[1].trim().replace(/[.!?؟]+$/, '') };
+  }
 
   // 1. Explicit `/github-audit <path>` or `/gh-audit <path>`
   const ghAuditSlash = trimmed.match(/^\/(?:github-audit|gh-audit|github-file|gh-file)\s+(.+)$/i);
@@ -184,7 +205,7 @@ export function parseGithubConnectorIntent(
   }
 
   // `/skill-install https://github.com/...` or `/install-skill https://...`
-  const skillUrlSlash = trimmed.match(/^\/(?:skill-install|install-skill)\s+(https?:\/\/(?:www\.)?(?:github\.com|raw\.githubusercontent\.com)\/\S+)$/i);
+  const skillUrlSlash = trimmed.match(/^\/(?:skill-install|install-skill)\s+((?:https?:\/\/(?:www\.)?(?:github\.com|raw\.githubusercontent\.com)\/\S+)|(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))$/i);
   if (skillUrlSlash && skillUrlSlash[1]) {
     return { kind: 'CONNECT', target: skillUrlSlash[1].trim() };
   }
@@ -351,5 +372,19 @@ export async function fetchGithubRepoFile(params: {
       ok: false,
       error: err instanceof Error ? err.message : 'Unable to fetch GitHub file.',
     };
+  }
+}
+
+/** Search public GitHub repositories for declarative agent skills. Search never installs. */
+export async function fetchGithubSkillSearch(query: string): Promise<GithubSkillSearchApiResponse> {
+  try {
+    const res = await mizanApiFetch('/api/github/search-skills', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: query.trim() }),
+    });
+    return (await res.json()) as GithubSkillSearchApiResponse;
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to search GitHub skills.' };
   }
 }

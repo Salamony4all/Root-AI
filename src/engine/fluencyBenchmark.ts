@@ -206,9 +206,9 @@ export async function runFluencyBenchmarkSuite(
     const checks: string[] = [];
     const okFirstPerson = /^Yes, I can process information/i.test(txt);
     const okNoBoilerplate = !/across your active knowledge graph|ج-ر-ئ/i.test(txt);
-    const okRoots = txt.includes('ع-ل-ج') && txt.includes('ع-ل-م');
+    const okRoots = !/[\u0600-\u06FF]/.test(txt);
     if (okFirstPerson) checks.push('Direct first-person answer');
-    if (okRoots) checks.push('Verified Arabic roots (ع-ل-ج, ع-ل-م)');
+    if (okRoots) checks.push('English-only surface');
     if (okNoBoilerplate) checks.push('Zero boilerplate or broken root');
     const passed = okFirstPerson && okNoBoilerplate && okRoots && fScore >= 92;
     items.push({
@@ -293,7 +293,7 @@ export async function runFluencyBenchmarkSuite(
     const txt = out.assistantMessage.text;
     const fScore = out.assistantMessage.thinkingTrace?.fluencyLoop?.finalScore ?? 0;
     const okDef = /Wind is the natural movement of air/i.test(txt);
-    const okRoot = txt.includes('ر-ي-ح');
+    const okRoot = !/[\u0600-\u06FF]/.test(txt);
     const okClean = !/Web Seed Grown|within Mīzān's ontology|\[F\d+\]/i.test(txt);
     const passed = okDef && okRoot && okClean && fScore >= 92;
     items.push({
@@ -307,7 +307,7 @@ export async function runFluencyBenchmarkSuite(
       durationMs: ms,
       checks: [
         ...(okDef ? ['Answer-first grounded definition'] : []),
-        ...(okRoot ? ['Classical Arabic root (ر-ي-ح)'] : []),
+        ...(okRoot ? ['English-only surface'] : []),
         ...(okClean ? ['Zero telemetry or boilerplate'] : []),
       ],
       failureReason: passed ? undefined : 'Expected clean concept synthesis >= 92',
@@ -325,7 +325,7 @@ export async function runFluencyBenchmarkSuite(
     const fScore = out.assistantMessage.thinkingTrace?.fluencyLoop?.finalScore ?? 0;
     const okLead = /^Man and woman connect through love/i.test(txt);
     const okNoStutter = !/love—love/i.test(txt);
-    const okRoots = txt.includes('ر-ج-ل') && txt.includes('م-ر-أ') && txt.includes('ح-ب-ب');
+    const okRoots = !/[\u0600-\u06FF]/.test(txt);
     const passed = okLead && okNoStutter && okRoots && fScore >= 92;
     items.push({
       id: 'FB-05',
@@ -339,7 +339,7 @@ export async function runFluencyBenchmarkSuite(
       checks: [
         ...(okLead ? ['Answer-first relational prose'] : []),
         ...(okNoStutter ? ['Zero appositive stutter'] : []),
-        ...(okRoots ? ['All 3 Arabic roots integrated'] : []),
+        ...(okRoots ? ['English-only surface'] : []),
       ],
       failureReason: passed ? undefined : 'Expected fluent relational synthesis >= 92',
     });
@@ -387,7 +387,7 @@ export async function runFluencyBenchmarkSuite(
         'STYLE_ELEVATE_ELABORATION'
       )
     );
-    const passed7 = fScore7 >= 92 && txt7.includes('ح-د-د') && (elevatedApplied || txt7.length >= 120);
+    const passed7 = fScore7 >= 92 && !/[\u0600-\u06FF]/.test(txt7) && (elevatedApplied || txt7.length >= 120);
     items.push({
       id: 'FB-07',
       dimension: 'SELF_REFINEMENT',
@@ -399,7 +399,7 @@ export async function runFluencyBenchmarkSuite(
       durationMs: ms7,
       checks: [
         ...(elevatedApplied ? ['STYLE_ELEVATE_ELABORATION applied'] : []),
-        'Preserved Arabic root (ح-د-د) with zero regression',
+        'English-only surface with zero regression',
       ],
       failureReason: passed7 ? undefined : 'Expected elevated self-refinement >= 92',
     });

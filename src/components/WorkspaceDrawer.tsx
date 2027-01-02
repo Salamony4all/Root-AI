@@ -2,9 +2,7 @@ import { useEffect, useState } from 'react';
 import { Download, Play, Trash2, Upload, X } from 'lucide-react';
 import type { ArabicOntologyPack } from '../engine/arabicOntology';
 import { runGoldenRegressionSuite } from '../engine/coverageRunner';
-import type { VerifiedFact } from '../engine/factStore';
 import { runUnifiedCapabilitiesBenchmark } from '../engine/frontierBenchmark';
-import type { HornRule } from '../engine/generalReasoner';
 import type { LearnedLambdaSkill } from '../engine/lambdaLogicCore';
 import type { LexiconCorpus } from '../engine/lexicon';
 import {
@@ -12,7 +10,7 @@ import {
   type InstalledMarkdownSkill,
 } from '../engine/skillMdAdapter';
 
-type WorkspaceTab = 'session' | 'benchmarks' | 'knowledge';
+type WorkspaceTab = 'session' | 'benchmarks' | 'skills';
 
 interface BenchmarkRow {
   id: string;
@@ -37,8 +35,6 @@ export interface WorkspaceDrawerProps {
   messageCount: number;
   corpus: LexiconCorpus;
   ontology: ArabicOntologyPack;
-  facts: VerifiedFact[];
-  rules: HornRule[];
   installedSkills: InstalledMarkdownSkill[];
   learnedSkills: readonly LearnedLambdaSkill[];
   webSearchEnabled: boolean;
@@ -130,8 +126,6 @@ export function WorkspaceDrawer({
   messageCount,
   corpus,
   ontology,
-  facts,
-  rules,
   installedSkills,
   learnedSkills,
   webSearchEnabled,
@@ -160,7 +154,6 @@ export function WorkspaceDrawer({
 
   if (!open) return null;
 
-  const activeRuleCount = rules.filter((r) => r.enabled).length;
   const activeSkillCount =
     installedSkills.filter((s) => s.enabled).length + learnedSkills.length;
 
@@ -279,8 +272,8 @@ export function WorkspaceDrawer({
           <button type="button" role="tab" aria-selected={tab === 'benchmarks'} onClick={() => setTab('benchmarks')} className={tabClass(tab === 'benchmarks')}>
             Benchmarks
           </button>
-          <button type="button" role="tab" aria-selected={tab === 'knowledge'} onClick={() => setTab('knowledge')} className={tabClass(tab === 'knowledge')}>
-            Knowledge
+          <button type="button" role="tab" aria-selected={tab === 'skills'} onClick={() => setTab('skills')} className={tabClass(tab === 'skills')}>
+            Skills
           </button>
         </div>
 
@@ -289,9 +282,6 @@ export function WorkspaceDrawer({
             <div className="space-y-6">
               <section aria-label="Session counts">
                 <CountRow label="Messages" value={messageCount} />
-                <CountRow label="Verified facts" value={facts.length} />
-                <CountRow label="Active rules" value={activeRuleCount} />
-                <CountRow label="Rules" value={rules.length} />
                 <CountRow label="Active skills" value={activeSkillCount} />
                 <CountRow label="Installed skills" value={installedSkills.length} />
                 <CountRow label="Learned skills" value={learnedSkills.length} />
@@ -377,114 +367,47 @@ export function WorkspaceDrawer({
             </div>
           )}
 
-          {tab === 'knowledge' && (
+          {tab === 'skills' && (
             <div className="space-y-6">
-              <section aria-label="Verified facts">
+              <section aria-label="Skills">
                 <h3 className="mb-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Verified facts ({facts.length})
-                </h3>
-                {facts.length === 0 ? (
-                  <p className="text-sm text-slate-500 dark:text-slate-400">No verified facts yet.</p>
-                ) : (
-                  <ul className="space-y-2">
-                    {facts.map((fact) => (
-                      <li key={fact.id} className="text-sm">
-                        <span dir="auto" className="break-words text-slate-800 dark:text-slate-200">
-                          {fact.sentence}
-                        </span>
-                        <span className="block break-all font-mono text-[11px] text-slate-400 dark:text-slate-500">
-                          proof {fact.proofHash.slice(0, 16)}...
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-
-              <section aria-label="Rules and skills">
-                <h3 className="mb-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Rules ({activeRuleCount} active of {rules.length})
-                </h3>
-                <ul className="space-y-1">
-                  {rules.slice(0, 50).map((rule) => (
-                    <li key={rule.id} className="flex items-baseline justify-between gap-3 text-sm">
-                      <span dir="auto" className="min-w-0 break-words text-slate-700 dark:text-slate-300">
-                        {rule.name}
-                      </span>
-                      <span className="shrink-0 text-xs text-slate-400 dark:text-slate-500">
-                        {rule.enabled ? 'enabled' : 'disabled'}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-                {rules.length > 50 && (
-                  <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
-                    Showing first 50 rules.
-                  </p>
-                )}
-
-                <h3 className="mb-2 mt-5 text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Skills ({activeSkillCount} active)
                 </h3>
+                <p className="mb-3 text-sm text-slate-500 dark:text-slate-400">
+                  Uploaded SKILL.md and .mdc files are compiled into declarative directives and guards. Skill code is never executed.
+                </p>
                 {installedSkills.length === 0 && learnedSkills.length === 0 ? (
-                  <p className="text-sm text-slate-500 dark:text-slate-400">No skills installed.</p>
+                  <p className="text-sm text-slate-500 dark:text-slate-400">No skills installed. Search in chat with /skill-search &lt;topic&gt;, then explicitly install a candidate.</p>
                 ) : (
                   <ul className="space-y-1">
                     {installedSkills.map((skill) => (
                       <li key={skill.id} className="flex items-baseline justify-between gap-3 text-sm">
-                        <span dir="auto" className="min-w-0 break-words text-slate-700 dark:text-slate-300">
-                          {skill.name}
-                        </span>
-                        <span className="shrink-0 text-xs text-slate-400 dark:text-slate-500">
-                          {skill.enabled ? 'enabled' : 'disabled'}
-                        </span>
+                        <span dir="auto" className="min-w-0 break-words text-slate-700 dark:text-slate-300">{skill.name}</span>
+                        <span className="shrink-0 text-xs text-slate-400 dark:text-slate-500">{skill.enabled ? 'enabled' : 'disabled'}</span>
                       </li>
                     ))}
                     {learnedSkills.map((skill) => (
                       <li key={skill.id} className="flex items-baseline justify-between gap-3 text-sm">
-                        <span dir="auto" className="min-w-0 break-words text-slate-700 dark:text-slate-300">
-                          {skill.name}
-                        </span>
-                        <span className="shrink-0 text-xs text-slate-400 dark:text-slate-500">
-                          learned
-                        </span>
+                        <span dir="auto" className="min-w-0 break-words text-slate-700 dark:text-slate-300">{skill.name}</span>
+                        <span className="shrink-0 text-xs text-slate-400 dark:text-slate-500">learned</span>
                       </li>
                     ))}
                   </ul>
                 )}
               </section>
-
               <section aria-label="Skill and state actions" className="space-y-3">
                 <div className="flex flex-wrap gap-2">
                   <label className={`${actionClass} cursor-pointer focus-within:ring-2 focus-within:ring-slate-400`}>
                     <Upload className="h-3.5 w-3.5" aria-hidden="true" />
                     Upload skill (.md)
-                    <input
-                      type="file"
-                      multiple
-                      accept=".md,.mdc,text/markdown"
-                      className="sr-only"
-                      onChange={(e) => {
-                        void uploadSkills(e.target.files);
-                        e.target.value = '';
-                      }}
-                    />
+                    <input type="file" multiple accept=".md,.mdc,text/markdown" className="sr-only" onChange={(e) => { void uploadSkills(e.target.files); e.target.value = ''; }} />
                   </label>
-                  <button
-                    type="button"
-                    disabled={exporting}
-                    onClick={() => void exportState()}
-                    className={actionClass}
-                  >
+                  <button type="button" disabled={exporting} onClick={() => void exportState()} className={actionClass}>
                     <Download className="h-3.5 w-3.5" aria-hidden="true" />
                     {exporting ? 'Exporting...' : 'Export state JSON'}
                   </button>
                 </div>
-                {skillStatus && (
-                  <p role="status" className="break-words text-sm text-slate-600 dark:text-slate-300">
-                    {skillStatus}
-                  </p>
-                )}
+                {skillStatus && <p role="status" className="break-words text-sm text-slate-600 dark:text-slate-300">{skillStatus}</p>}
               </section>
             </div>
           )}

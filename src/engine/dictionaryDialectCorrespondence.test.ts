@@ -285,7 +285,7 @@ test('GROW-01: Universal any-word seed ("What is iron?") grows through Arabic Co
   const recallRes = await runMizan('What is iron?', state);
   assert.equal(recallRes.status, 'VERIFIED');
   assert.match(recallRes.answer, /iron/i);
-  assert.match(recallRes.answer, /ح-د-د/);
+  assert.doesNotMatch(recallRes.answer, /[\u0600-\u06FF]/);
   assert.ok(
     (recallRes.trace?.step4RootExpansionAndDeduction.datalogSteps ?? []).some((s: string) =>
       /Recalled grown Arabic Core seed/i.test(s)

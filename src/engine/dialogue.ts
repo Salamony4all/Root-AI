@@ -394,8 +394,10 @@ import {
   ConnectedGithubContext,
   fetchGithubConnect,
   fetchGithubRepoFile,
+  fetchGithubSkillSearch,
   GithubConnectApiResponse,
   GithubFileApiResponse,
+  GithubSkillSearchApiResponse,
   GithubFollowUpAction,
   parseGithubConnectorIntent,
 } from './githubConnector';
@@ -632,26 +634,6 @@ export interface DialogueMessage {
   durationMs?: number;
   timestamp: number;
 }
-
-export interface ChatStarterChip {
-  id: string;
-  label: string;
-  prompt: string;
-  category: 'dialogue' | 'tool' | 'code' | 'arabic';
-}
-
-export const CHAT_STARTER_CHIPS: ChatStarterChip[] = [
-  { id: 'chip-bench', label: '/bench', prompt: '/bench', category: 'tool' },
-  { id: 'chip-web-muscat', label: '/web Muscat', prompt: '/web Muscat', category: 'tool' },
-  { id: 'chip-web-cairo', label: '/web Cairo', prompt: '/web Cairo', category: 'tool' },
-  { id: 'chip-musa-student', label: 'Musa is a student', prompt: 'Musa is a student', category: 'dialogue' },
-  { id: 'chip-where-he', label: 'Where is he?', prompt: 'Where is he?', category: 'dialogue' },
-  { id: 'chip-in-muscat', label: 'In Muscat', prompt: 'In Muscat', category: 'dialogue' },
-  { id: 'chip-ar-where', label: 'أَيْنَ هُوَ؟', prompt: 'أَيْنَ هُوَ؟', category: 'arabic' },
-  { id: 'chip-calc', label: '/calc 50!', prompt: '/calc 50!', category: 'tool' },
-  { id: 'chip-compile-ts', label: '/compile ts', prompt: '/compile ts', category: 'code' },
-  { id: 'chip-audit', label: '/audit', prompt: '/audit', category: 'tool' },
-];
 
 export function createInitialDiscourseState(): DiscourseState {
   return {
@@ -1180,6 +1162,7 @@ export interface ProcessDialogueParams {
     lang: 'en' | 'ar'
   ) => Promise<WebSotFetchResponse>;
   githubConnectFetcher?: (target: string) => Promise<GithubConnectApiResponse>;
+  githubSkillSearchFetcher?: (query: string) => Promise<GithubSkillSearchApiResponse>;
   githubFileFetcher?: (params: {
     owner: string;
     repo: string;
@@ -4751,6 +4734,43 @@ async function processDialogueTurnCore(
         return enrichedSkill;
       };
 
+      if (ghIntent.kind === 'SEARCH_SKILLS') {
+        const search = params.githubSkillSearchFetcher ?? fetchGithubSkillSearch;
+        const resp = await search(ghIntent.query);
+        const ms = elapsedMs();
+        const isAr = isArabicText(originalRawInput);
+        if (!resp.ok) {
+          const h = await sealDialogueTurn({ mode: 'GITHUB_SKILL_SEARCH_ERROR', query: ghIntent.query, err: resp.error });
+          return { userMessage, assistantMessage: {
+            id: `A-${turnNum}-${now}`, role: 'assistant',
+            text: isAr ? `تعذر البحث عن مهارة: ${resp.error}` : `Skill search failed: ${resp.error}`,
+            speechAct: 'TOOL_COMMAND', arabicIR: 'GITHUB_SKILL_SEARCH_HALT', proofHash: h,
+            parentFactHashes, status: 'HALTED', durationMs: ms, timestamp: Date.now(),
+          }, nextState };
+        }
+        const lines = resp.candidates.map((c, i) =>
+          `${i + 1}. ${c.fullName} (★${c.stars.toLocaleString()})${c.description ? ` — ${c.description}` : ''}\n   ${c.htmlUrl}\n   ${isAr ? 'للتثبيت بعد المراجعة' : 'To install after review'}: \`/install-skill ${c.fullName}\``
+        );
+        const h = await sealDialogueTurn({ mode: 'GITHUB_SKILL_SEARCH', query: resp.query, candidates: resp.candidates.map((c) => c.fullName), sourceSha256: resp.sourceSha256 });
+        const trace = buildToolThinkingTrace({
+          durationMs: ms, rawInput: originalRawInput, arabicIR: 'بَحْثُ مَهَارَةٍ', halted: false,
+          toolName: 'github_skill_search',
+          guardSummary: `Found ${resp.candidates.length} candidate(s); nothing installed. Installation requires an explicit /install-skill command and compiles declarative directives/guards only; skill code is never executed.`,
+          datalogSteps: resp.candidates.slice(0, 5).map((c) => c.fullName),
+          parentHashes: parentFactHashes, outputHash: h,
+        });
+        return { userMessage, assistantMessage: {
+          id: `A-${turnNum}-${now}`, role: 'assistant',
+          text: resp.candidates.length === 0
+            ? (isAr ? `لم أجد مهارات عامة مطابقة لـ "${resp.query}".` : `No public skill candidates matched "${resp.query}".`)
+            : `${isAr ? 'وجدت هذه المهارات المرشحة. لم يتم تثبيت أي شيء بعد.' : 'Found these skill candidates. Nothing was installed yet.'}\n\n${lines.join('\n')}\n\n${isAr ? 'التثبيت يحوّل التعليمات إلى قواعد وحراس تصريحيين فقط؛ لا يتم تنفيذ كود المهارة.' : 'Installing compiles instructions into declarative directives and guards only; skill code is never executed.'}`,
+          speechAct: 'TOOL_COMMAND', arabicIR: 'GITHUB_SKILL_SEARCH', proofHash: h,
+          parentFactHashes, status: 'DEDUCED',
+          suggestedActions: resp.candidates.slice(0, 3).map((c) => ({ label: `Install ${c.fullName}`, prompt: `/install-skill ${c.fullName}` })),
+          thinkingTrace: trace, durationMs: ms, timestamp: Date.now(),
+        }, nextState };
+      }
+
       if (ghIntent.kind === 'STATUS') {
         const conn = params.state.connectedGithub;
         const ms = elapsedMs();
@@ -4772,16 +4792,13 @@ async function processDialogueTurnCore(
             assistantMessage: {
               id: `A-${turnNum}-${now}`,
               role: 'assistant',
-              text: 'No GitHub organization or repository is connected yet. Paste any public GitHub URL (for example, `https://github.com/storytold` or a direct `SKILL.md` link) or run `/github <owner/repo>` to connect and auto-compile its agent rules.',
+              text: 'No GitHub organization or repository is connected yet. Paste any public GitHub URL or a direct `SKILL.md` link or run `/github <owner/repo>` to connect and auto-compile its agent rules.',
               arabicText: 'رَابِطُ جِيتْهَابَ (ر-ب-ط · و-ث-ق)',
               speechAct: 'TOOL_COMMAND',
               arabicIR: 'GITHUB_CONNECTOR_STATUS',
               proofHash: h,
               parentFactHashes,
               status: 'VERIFIED',
-              suggestedActions: [
-                { label: 'Connect storytold', prompt: '/github https://github.com/storytold' },
-              ],
               thinkingTrace: trace,
               durationMs: ms,
               timestamp: Date.now(),
@@ -4861,7 +4878,7 @@ async function processDialogueTurnCore(
             assistantMessage: {
               id: `A-${turnNum}-${now}`,
               role: 'assistant',
-              text: `Connect a GitHub repository first (e.g. \`/github https://github.com/storytold\`) before auditing \`${ghIntent.filePath}\`.`,
+              text: `Connect a GitHub repository first with \`/github <owner/repo>\` before auditing \`${ghIntent.filePath}\`.`,
               speechAct: 'TOOL_COMMAND',
               arabicIR: 'GITHUB_AUDIT_HALT',
               proofHash: h,
@@ -6011,7 +6028,7 @@ async function processDialogueTurnCore(
         const enabledCount = activeInstalledSkills.filter((s) => s.enabled).length;
         const text =
           activeInstalledSkills.length === 0
-            ? 'No plug-and-play .md skills are installed yet. Paste any SKILL.md or .mdc file directly in chat, use `/install-skill <markdown>`, or load the starter presets from Tests & KB.'
+            ? 'No plug-and-play .md skills are installed yet. Paste any SKILL.md or .mdc file directly in chat, use `/install-skill <markdown>`, or search with `/skill-search <topic>`.'
             : `Active Markdown Skills (${enabledCount}/${activeInstalledSkills.length} enabled): ${activeInstalledSkills.map((s) => `${s.slug} [${s.enabled ? 'ON' : 'OFF'}, ${s.directives.length} rules]`).join('; ')}.`;
         const trace = buildToolThinkingTrace({
           durationMs: ms,
@@ -6163,7 +6180,7 @@ async function processDialogueTurnCore(
           (kbAudit ? kbAudit.checks.filter((c) => c.status !== 'VERIFIED').length : 0);
         const auditSummary =
           enabledSkills.length === 0 && !kbAudit
-            ? 'Code audit ran with 0 active .md skills installed. Install a SKILL.md first (or load presets in Tests & KB) to enforce engineering/security directives.'
+            ? 'Code audit ran with 0 active .md skills installed. Install a SKILL.md first (or search with `/skill-search <topic>`) to enforce engineering/security directives.'
             : !hasViolations
               ? `Code Compliance PASSED across ${skillAudit.checkedSkills.length} active .md skill(s) (${skillAudit.passedChecks.length} check(s) passed${kbAudit ? `, KB static check VERIFIED` : ''}).`
               : `Code Compliance HALTED: detected ${skillAudit.violations.length} .md skill violation(s)${kbAudit && kbAudit.conflictCount > 0 ? ` and ${kbAudit.conflictCount} KB conflict(s)` : ''}.\n${topViolationSummaries.map((v) => `• ${v}`).join('\n')}${totalViolationCount > topViolationSummaries.length ? `\n• (+${totalViolationCount - topViolationSummaries.length} additional violation(s) in Thinking Trace)` : ''}`;

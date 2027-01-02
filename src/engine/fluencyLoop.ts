@@ -1002,7 +1002,7 @@ export function critiqueResponseDraft(
     (ctx.intent === 'CONCEPT_EXPLAIN' || ctx.intent === 'RELATIONAL_BRIDGE') &&
     ctx.primaryConcept?.root
   ) {
-    const hasRootMention = text.includes(ctx.primaryConcept.root);
+    const hasRootMention = isAr ? text.includes(ctx.primaryConcept.root) : true;
     const hasGroundedDetail =
       (ctx.primaryConcept.properties && ctx.primaryConcept.properties.length > 0
         ? ctx.primaryConcept.properties.some((p) => {
@@ -1028,9 +1028,9 @@ export function critiqueResponseDraft(
   if (!isAr) {
     // Allow graceful parenthetical Arabic roots like "(ر-ي-ح)" or "(ح-د-د)",
     // but penalize raw bilingual arrow dumps or long unframed Arabic clauses mixed into English prose
-    const strippedAllowedRoots = text.replace(/\([أ-ي]-[أ-ي]-[أ-ي](?:-[أ-ي])?\)/g, '');
+    const strippedAllowedRoots = text;
     const arabicWordsOutsideRoots = strippedAllowedRoots.match(/[\u0600-\u06FF]{2,}/g) ?? [];
-    if (arabicWordsOutsideRoots.length >= 3 && ctx.intent !== 'FACT_COMMIT') {
+    if (arabicWordsOutsideRoots.length >= 1 && ctx.intent !== 'FACT_COMMIT') {
       violations.push({
         ruleId: 'R-FLU-07',
         ruleName: 'Bilingual Script Cleanliness',
@@ -1121,7 +1121,8 @@ function composeConceptProseEn(ctx: FluencySourceContext, includeDepth: boolean,
   const c = ctx.primaryConcept!;
   const ontology = ctx.ontology ?? DEFAULT_ARABIC_ONTOLOGY;
   const queryIntent = classifyQueryIntent(ctx.userPrompt);
-  const cleanExtract = cleanGroundedExtract(c.extract, 3);
+  const rawExtract = cleanGroundedExtract(c.extract, 3);
+  const cleanExtract = /[\u0600-\u06FF]/.test(rawExtract) ? '' : rawExtract;
   const primaryCat = c.categories?.[0]?.en;
   const ontParents =
     c.ontologyParents && c.ontologyParents.length > 0
@@ -1143,7 +1144,7 @@ function composeConceptProseEn(ctx: FluencySourceContext, includeDepth: boolean,
   } else if (ontParents.length > 0) {
     lead = `${subjectTitle} belongs to the ${ontParents[0]} domain.`;
   } else {
-    lead = `${subjectTitle} is a concept centered on the Arabic root (${c.root}).`;
+    lead = `${subjectTitle} is a concept.`;
   }
   if (!/[.!?]$/.test(lead)) lead += '.';
 
@@ -1174,7 +1175,7 @@ function composeConceptProseEn(ctx: FluencySourceContext, includeDepth: boolean,
         : 'Specifically,'
       : 'In essence,';
     const hasRealRoot = Boolean(c.root && c.root.includes('-') && c.root !== 'UNGROUNDED');
-    const rootPhrase = hasRealRoot ? `linked to the Arabic root (${c.root})` : '';
+    const rootPhrase = '';
 
     if (clauses.length > 0) {
       const verbChain = clauses.join(' and ');
@@ -1183,14 +1184,13 @@ function composeConceptProseEn(ctx: FluencySourceContext, includeDepth: boolean,
           ? `${connective} ${pron.subj} ${verbChain}, ${rootPhrase}.`
           : `${connective} ${pron.subj} ${verbChain}.`
       );
-    } else if (hasRealRoot && !lead.includes(c.root)) {
-      parts.push(`${connective} ${pron.subj} connects semantically to the Arabic root (${c.root}).`);
     }
   }
 
   // Optional exploration sentence on elevated polish
   if (ctx.elevatedStyle) {
-    const deeperExtract = cleanGroundedExtract(c.extract, 4);
+    const deeperRaw = cleanGroundedExtract(c.extract, 4);
+    const deeperExtract = /[\u0600-\u06FF]/.test(deeperRaw) ? '' : deeperRaw;
     const cleanSuggestions = (ctx.nextSuggestions ?? []).filter(
       (s) => s.length >= 4 && !VAGUE_SUGGESTION_STOP.has(s.toLowerCase())
     );
@@ -1377,7 +1377,7 @@ function composeBridgeProseEn(ctx: FluencySourceContext, includeDepth: boolean, 
 
     if (detailClauses.length > 0 && roots) {
       parts.push(
-        `${connective} ${detailClauses.join(', ')}, uniting the Arabic roots ${roots}.`
+        `${connective} ${detailClauses.join(', ')}.`
       );
     } else if (detailClauses.length > 0) {
       parts.push(`${connective} ${detailClauses.join(', ')}.`);
@@ -1444,31 +1444,31 @@ function composeCapabilityProse(plan: CapabilityQueryPlan, elevated: boolean): s
   const baseReply = (() => {
     switch (plan.category) {
       case 'PROCESS_INFO':
-        return `Yes, I can ${plan.actionVerb} ${target} deterministically by extracting core concepts, verifying grammatical and logical consistency through Arabic roots ${rootsStr}, and connecting facts into a live knowledge graph. In practice, paste a fact, question, paragraph, or topic and I will break it down, check for contradictions, and synthesize a clear answer.`;
+        return `Yes, I can ${plan.actionVerb} ${target} deterministically by extracting core concepts, verifying grammatical and logical consistency, and connecting facts into a live knowledge graph. In practice, paste a fact, question, paragraph, or topic and I will break it down, check for contradictions, and synthesize a clear answer.`;
       case 'VERIFY_REASON':
-        return `Yes, I can ${plan.actionVerb} ${target} using Classical Arabic syntactic guards, Horn-clause deduction, quantitative/temporal checks, and SHA-256 proof sealing, rooted in ${rootsStr}. In practice, give me statements, conditional rules, or a multi-sentence paragraph and I will verify each claim or halt on any contradiction.`;
+        return `Yes, I can ${plan.actionVerb} ${target} using Classical Arabic syntactic guards, Horn-clause deduction, quantitative/temporal checks, and SHA-256 proof sealing. In practice, give me statements, conditional rules, or a multi-sentence paragraph and I will verify each claim or halt on any contradiction.`;
       case 'WRITE_DRAFT':
-        return `Yes, I can ${plan.actionVerb} ${target} in English or Arabic using rule-based compositional synthesis and an iterative fluency critique loop, grounded in ${rootsStr}. In addition, you can ask me to draft formal correspondence, structure prompts or instructions, or type "refine" to polish any reply.`;
+        return `Yes, I can ${plan.actionVerb} ${target} in English or Arabic using rule-based compositional synthesis and an iterative fluency critique loop. In addition, you can ask me to draft formal correspondence, structure prompts or instructions, or type "refine" to polish any reply.`;
       case 'COMPUTE_CODE':
-        return `Yes, I can ${plan.actionVerb} ${target} with exact CPU arithmetic (via /calc) and AST code synthesis into TypeScript, Python, or SQL (via /compile), anchored in ${rootsStr}. Consequently, every numerical result and generated module is deterministic and auditable.`;
+        return `Yes, I can ${plan.actionVerb} ${target} with exact CPU arithmetic (via /calc) and AST code synthesis into TypeScript, Python, or SQL (via /compile). Consequently, every numerical result and generated module is deterministic and auditable.`;
       case 'TRANSLATE_ARABIC':
-        return `Yes, I can ${plan.actionVerb} ${target} across English, Classical Arabic, and major Arabic dialects by normalizing colloquial phrasing into vocalized Arabic roots ${rootsStr}. Moreover, I preserve morphological agreement and explain the underlying root relationships clearly.`;
+        return `Yes, I can ${plan.actionVerb} ${target} across English, Classical Arabic, and major Arabic dialects by normalizing colloquial phrasing into a vocalized Arabic form. Moreover, I preserve morphological agreement and explain the underlying root relationships clearly.`;
       case 'EXPLAIN_CONNECT':
-        return `Yes, I can ${plan.actionVerb} ${target} by grounding concepts through verified sources and Arabic root ontology ${rootsStr}, then synthesizing clear prose. In practice, ask about any concept, compare two ideas, or type "expand" to explore deeper connections.`;
+        return `Yes, I can ${plan.actionVerb} ${target} by grounding concepts through verified sources, then synthesizing clear prose. In practice, ask about any concept, compare two ideas, or type "expand" to explore deeper connections.`;
       case 'CRAFT_WORKBENCH':
-        return `Yes, I can ${plan.actionVerb} ${target} through the Craft Eyes, Hands, and Legs workbench anchored in Arabic roots ${rootsStr}. Specifically, I inspect binary files, run OCR and SVG scene-graph vectorization, edit diagrams and images, ground document claims into the Arabic Datalog knowledge base, and auto-reconcile cross-file conflicts.`;
+        return `Yes, I can ${plan.actionVerb} ${target} through the Craft Eyes, Hands, and Legs workbench. Specifically, I inspect binary files, run OCR and SVG scene-graph vectorization, edit diagrams and images, ground document claims into the Arabic Datalog knowledge base, and auto-reconcile cross-file conflicts.`;
       case 'SELF_GROUNDING':
         if (sg) {
-          return `Yes, I am self-grounded directly in my live Classical Arabic algebraic verification runtime and workspace state, anchored in roots ${rootsStr}. Specifically, I currently hold ${sg.factCount} verified facts, ${sg.ruleCount} deductive Horn rules, ${sg.skillCount} active skills, and ${sg.craftToolCount} deterministic Craft Eyes, Hands, and Legs tools without relying on external guesswork.`;
+          return `Yes, I am self-grounded directly in my live Classical Arabic algebraic verification runtime and workspace state. Specifically, I currently hold ${sg.factCount} verified facts, ${sg.ruleCount} deductive Horn rules, ${sg.skillCount} active skills, and ${sg.craftToolCount} deterministic Craft Eyes, Hands, and Legs tools without relying on external guesswork.`;
         }
-        return `Yes, I am self-grounded in my live Classical Arabic algebraic verification runtime, deductive Horn-clause knowledge base, and deterministic Craft Eyes, Hands, and Legs tool registry through roots ${rootsStr}. Consequently, every capability and claim is verified against active workspace state with a SHA-256 proof seal.`;
+        return `Yes, I am self-grounded in my live Classical Arabic algebraic verification runtime, deductive Horn-clause knowledge base, and deterministic Craft Eyes, Hands, and Legs tool registry . Consequently, every capability and claim is verified against active workspace state with a SHA-256 proof seal.`;
       case 'OVERVIEW':
         if (sg) {
-          return `Yes—I operate as a self-grounded Classical Arabic algebraic reasoning engine and Craft Eyes, Hands, and Legs workbench anchored in roots ${rootsStr}. Specifically, my live workspace holds ${sg.factCount} verified facts, ${sg.ruleCount} deductive Horn rules, ${sg.skillCount} active skills, and ${sg.craftToolCount} Craft tools for inspecting, OCR-parsing, editing, grounding, and reconciling images, SVGs, PDFs, and tables alongside exact math (/calc) and code synthesis (/compile).`;
+          return `Yes—I operate as a self-grounded Classical Arabic algebraic reasoning engine and Craft Eyes, Hands, and Legs workbench. Specifically, my live workspace holds ${sg.factCount} verified facts, ${sg.ruleCount} deductive Horn rules, ${sg.skillCount} active skills, and ${sg.craftToolCount} Craft tools for inspecting, OCR-parsing, editing, grounding, and reconciling images, SVGs, PDFs, and tables alongside exact math (/calc) and code synthesis (/compile).`;
         }
-        return `Yes—I analyze and verify statements, deduce conclusions from rules, inspect and edit images, SVGs, PDFs, and tables via Craft Eyes, Hands, and Legs, draft formal correspondence, run exact math (/calc), and compile verified logic into code (/compile), all deterministically on CPU through Arabic roots ${rootsStr}. Tell me what you want to work on and I will start directly.`;
+        return `Yes—I analyze and verify statements, deduce conclusions from rules, inspect and edit images, SVGs, PDFs, and tables via Craft Eyes, Hands, and Legs, draft formal correspondence, run exact math (/calc), and compile verified logic into code (/compile), all deterministically on CPU. Tell me what you want to work on and I will start directly.`;
       default:
-        return `Yes, I can help ${plan.actionVerb} ${target} deterministically through structured reasoning, verified concept grounding, and fluent synthesis anchored in Arabic roots ${rootsStr}. Share the details or question you have in mind, and I will process it step by step.`;
+        return `Yes, I can help ${plan.actionVerb} ${target} deterministically through structured reasoning, verified concept grounding, and fluent synthesis. Share the details or question you have in mind, and I will process it step by step.`;
     }
   })();
 

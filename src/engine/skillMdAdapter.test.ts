@@ -22,7 +22,6 @@ import {
   matchRelevantSkills,
   parseMarkdownSkill,
   parseSkillRegistryCommand,
-  STARTER_MODERN_MD_SKILLS,
 } from './skillMdAdapter';
 
 const SAMPLE_CURSOR_MDC = `---
@@ -55,6 +54,97 @@ metadata:
 - [ ] All query parameters validated before persistence.
 `;
 
+/**
+ * Test-only skill fixtures (not shipped or installed by default).
+ */
+const TEST_SKILL_FIXTURES: ReadonlyArray<{
+  slug: string;
+  label: string;
+  markdown: string;
+}> = [
+  {
+    slug: 'strict-typescript-engineering',
+    label: 'Strict TypeScript Engineering',
+    markdown: `---
+name: strict-typescript-engineering
+description: >-
+  Enforces strict TypeScript domain modeling, zero implicit any types, explicit
+  input validation, parameterized queries, and paired unit tests.
+allowed-tools: [read, write, compile, test]
+globs: ["**/*.ts", "**/*.tsx"]
+tags: [typescript, engineering, api, backend, architecture, validation]
+---
+
+# Strict TypeScript Engineering Skill
+
+## Core Directives
+- NEVER use \`any\` or \`as any\` type casts in TypeScript modules.
+- NEVER use \`eval()\` or \`new Function()\` on untrusted input.
+- NEVER use \`var\` declarations; always use \`const\` or \`let\`.
+- NEVER hardcode API keys, tokens, or secrets in client or source code.
+- MUST validate all public function parameters at runtime and throw typed errors on invalid state.
+- MUST emit deterministic unit tests alongside every domain module.
+
+## Verification Checklist
+- [ ] All interfaces have explicit readonly or strict primitive/union types.
+- [ ] Zero \`console.log\` debug leftovers in production exports.
+`,
+  },
+  {
+    slug: 'secure-sql-api-adapter',
+    label: 'Secure SQL & API Adapter',
+    markdown: `---
+name: secure-sql-api-adapter
+description: >-
+  Guides safe backend REST/SQL endpoints, parameterized database queries,
+  schema constraints, and strict server-side authorization checks.
+allowed-tools: [sql, api, auth, audit]
+globs: ["**/*.sql", "**/api/**", "**/server.ts"]
+tags: [sql, database, postgres, api, rest, webhook, security, auth]
+---
+
+# Secure SQL & API Adapter Skill
+
+## Security & Data Rules
+- NEVER use string interpolation in SQL queries; always use parameterized placeholders.
+- NEVER expose raw stack traces or private tokens in API responses.
+- MUST enforce explicit CHECK constraints, PRIMARY KEYs, and NOT NULL invariants on SQL schemas.
+- MUST return structured JSON envelopes with validation status and SHA-256 audit hashes.
+
+## Verification Checklist
+- [ ] Parameterized queries and typed DTOs verified.
+- [ ] All error paths halt cleanly with structured status codes.
+`,
+  },
+  {
+    slug: 'accessible-ui-components',
+    label: 'Accessible UI Design (Anti-Slop)',
+    markdown: `---
+name: accessible-ui-components
+description: >-
+  Enforces semantic HTML buttons/inputs, WCAG contrast, keyboard focus rings,
+  clean whitespace over nested pill clutter, and zero blocking browser alerts.
+allowed-tools: [ui, react, tailwind, playwright]
+globs: ["**/*.tsx", "**/*.jsx", "**/*.css"]
+tags: [ui, design, frontend, react, component, dashboard, layout, tailwind]
+---
+
+# Accessible UI Design Skill
+
+## UI & Accessibility Contract
+- NEVER use \`window.alert\`, \`window.confirm\`, or \`window.open\` inside React UI components.
+- NEVER use \`dangerouslySetInnerHTML\` on user-controlled text.
+- MUST use native semantic controls (\`<button>\`, \`<input>\`, \`<label>\`) instead of clickable \`<div>\` nodes.
+- MUST provide \`aria-label\` on icon-only controls and \`focus-visible\` focus rings.
+
+## Verification Checklist
+- [ ] Keyboard navigation and accessible roles present on every control.
+- [ ] Zero raw HTML injection or blocking popups.
+`,
+  },
+];
+
+
 test('SMD-01: parseMarkdownSkill ingests modern Agent SKILL.md and Cursor .mdc YAML frontmatter, directives, checklists, and Arabic roots', async () => {
   const mdcSkill = await parseMarkdownSkill(SAMPLE_CURSOR_MDC, {
     corpus: DEFAULT_LEXICON,
@@ -75,11 +165,11 @@ test('SMD-01: parseMarkdownSkill ingests modern Agent SKILL.md and Cursor .mdc Y
   assert.equal(mdcSkill.sha256.length, 64);
 
   const starterSkills = await Promise.all(
-    STARTER_MODERN_MD_SKILLS.map((s) =>
+    TEST_SKILL_FIXTURES.map((s) =>
       parseMarkdownSkill(s.markdown, {
         corpus: DEFAULT_LEXICON,
         ontology: DEFAULT_ARABIC_ONTOLOGY,
-        sourceKind: 'BUILTIN',
+        sourceKind: 'USER_MD',
       })
     )
   );
@@ -91,11 +181,11 @@ test('SMD-01: parseMarkdownSkill ingests modern Agent SKILL.md and Cursor .mdc Y
 
 test('SMD-02: matchRelevantSkills and auditCodeAgainstSkills enforce directives and flag unsafe code violations', async () => {
   const installed = await Promise.all(
-    STARTER_MODERN_MD_SKILLS.map((s) =>
+    TEST_SKILL_FIXTURES.map((s) =>
       parseMarkdownSkill(s.markdown, {
         corpus: DEFAULT_LEXICON,
         ontology: DEFAULT_ARABIC_ONTOLOGY,
-        sourceKind: 'BUILTIN',
+        sourceKind: 'USER_MD',
       })
     )
   );
@@ -138,11 +228,11 @@ test('SMD-02: matchRelevantSkills and auditCodeAgainstSkills enforce directives 
 
 test('SMD-03: Upgraded coding adapter generates skill-compliant TS REST API, React UI TSX, Python, and SQL artifacts', async () => {
   const installed = await Promise.all(
-    STARTER_MODERN_MD_SKILLS.map((s) =>
+    TEST_SKILL_FIXTURES.map((s) =>
       parseMarkdownSkill(s.markdown, {
         corpus: DEFAULT_LEXICON,
         ontology: DEFAULT_ARABIC_ONTOLOGY,
-        sourceKind: 'BUILTIN',
+        sourceKind: 'USER_MD',
       })
     )
   );
@@ -447,10 +537,10 @@ test('SMD-06: Real-world design SKILL.md (frontend-design) parses cleanly and au
 });
 
 test('SMD-07: Dialogue flow ingests real multi-line design SKILL.md, guides React UI synthesis cleanly, and halts /audit-code on design violations', async () => {
-  const strictStarter = await parseMarkdownSkill(STARTER_MODERN_MD_SKILLS[0].markdown, {
+  const strictStarter = await parseMarkdownSkill(TEST_SKILL_FIXTURES[0].markdown, {
     corpus: DEFAULT_LEXICON,
     ontology: DEFAULT_ARABIC_ONTOLOGY,
-    sourceKind: 'BUILTIN',
+    sourceKind: 'USER_MD',
   });
 
   const cache = new ProofCache();
