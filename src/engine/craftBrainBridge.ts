@@ -39,7 +39,9 @@ export type PerceptionTool =
   | 'vision.match_symbol' | 'vision.measure' | 'vision.lines'
   | 'vision.calibrate_3d' | 'vision.stereo_depth' | 'vision.inverse_fit'
   | 'vision.diff' | 'vision.audit'
-  | 'pdf.extract_tables' | 'pdf.extract_vectors' | 'solid3d.inspect';
+  | 'pdf.extract_tables' | 'pdf.extract_vectors' | 'solid3d.inspect'
+  | 'solve.lp' | 'solve.cpm' | 'solve.nest2d'
+  | 'sim.stability' | 'sim.truss2d';
 
 export interface PerceptionRecord {
   tool: PerceptionTool | string;
@@ -121,12 +123,28 @@ const num = (v: unknown): number | null =>
     : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v.replace(/,/g, '')))
       ? Number(v.replace(/,/g, '')) : null;
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+/** Exact rational string ("10/3") -> float for the atom value; the
+ *  exact string itself stays in the claim provenance. */
+const ratNum = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string' || !v.trim()) return null;
+  try {
+    const r = parseRational(v.trim());
+    return Number(r.num) / Number(r.den);
+  } catch { return null; }
+};
 
 const ROOT_OF: Record<string, string> = {
   count: 'ع-د-د', height: 'ر-ف-ع', width: 'ع-ر-ض', depth: 'ع-م-ق',
   length: 'ط-و-ل', area: 'م-س-ح', volume: 'ح-ج-م', surface_area: 'س-ط-ح',
   unit_price: 'س-ع-ر', total: 'ج-م-ع', watertight: 'ح-ك-م',
   euler_characteristic: 'ع-د-د', angle: 'ز-و-ي', distance: 'ب-ع-د',
+  objective: 'ح-س-ب', makespan: 'ز-م-ن', deadline_slack: 'ز-م-ن',
+  critical_task_count: 'ع-د-د', sheets: 'ع-د-د', utilization: 'ن-س-ب',
+  waste_area: 'م-س-ح', tipping_margin: 'ث-ب-ت', critical_tilt: 'م-ي-ل',
+  safety_factor: 'ح-ك-م', stable: 'ث-ب-ت', max_stress: 'ج-ه-د',
+  max_deflection: 'ح-ن-ي', structural_safe: 'ح-ك-م', on_time: 'ز-م-ن',
+  mass: 'ك-ت-ل',
 };
 const rootOf = (attr: string): string => ROOT_OF[attr] ?? soilRootOf(attr);
 
@@ -575,6 +593,122 @@ function compileRecord(sink: AtomSink, rec: PerceptionRecord): BoqRow[] {
     }
   } else if (tool === 'solid3d.inspect') {
     compileSolidInspect(sink, r, rec.entity ?? 'solid', source);
+  } else if (tool === 'solve.lp') {
+    const ent = rec.entity ?? 'objective';
+    const obj = ratNum(r.objective);
+    if (r.status === 'OPTIMAL' && obj !== null) {
+      sink.add({
+        entity: ent, attr: 'objective', value: obj, unit: '',
+        source, layer: 'solver_exact',
+        claim: `${tool}: exact optimum objective = ${r.objective} (${r.sense ?? 'max'}), strong duality c^T x == b^T y verified in BigInt rationals, exactMathVerified=${r.exactMathVerified}`,
+      });
+    }
+  } else if (tool === 'solve.cpm') {
+    const ent = rec.entity ?? 'project';
+    const unit = typeof r.unit === 'string' && r.unit ? r.unit : 'day';
+    const makespan = ratNum(r.makespan);
+    if (r.status === 'OK' && makespan !== null) {
+      sink.add({
+        entity: ent, attr: 'makespan', value: makespan, unit,
+        source, layer: 'solver_exact',
+        claim: `${tool}: exact makespan = ${r.makespan} ${unit}, critical path [${arr(r.criticalPath).join(' -> ')}]`,
+      });
+      sink.add({
+        entity: ent, attr: 'critical_task_count',
+        value: arr(r.criticalPath).length, unit: 'count', exactDiscrete: true,
+        source, layer: 'solver_exact',
+        claim: `${tool}: ${arr(r.criticalPath).length} critical task(s) with zero total float (exact)`,
+      });
+      const dc = isRec(r.deadlineCheck) ? r.deadlineCheck : null;
+      const slack = dc ? ratNum(dc.slack) : null;
+      if (dc && slack !== null) {
+        sink.add({
+          entity: ent, attr: 'deadline_slack', value: slack, unit,
+          source, layer: 'solver_exact',
+          claim: `${tool}: deadline ${dc.deadline} ${unit}, exact slack = ${dc.slack} ${unit} (${dc.status})`,
+        });
+        sink.property(ent, 'on_time', dc.status === 'ON_TIME', source,
+          `${tool}: schedule ${dc.status} vs deadline ${dc.deadline} ${unit} (exact slack ${dc.slack})`,
+          'solver_exact');
+      }
+    }
+  } else if (tool === 'solve.nest2d') {
+    const ent = rec.entity ?? 'nesting';
+    if (r.status === 'OK' && num(r.sheets) !== null) {
+      sink.add({
+        entity: ent, attr: 'sheets', value: num(r.sheets)!, unit: 'count',
+        exactDiscrete: true, source, layer: 'solver_exact',
+        claim: `${tool}: ${r.sheets} sheet(s) via ${r.heuristic ?? 'MaxRects'}, exact zero-overlap + containment certificate`,
+      });
+      const util = ratNum(r.utilization);
+      if (util !== null) {
+        sink.add({
+          entity: ent, attr: 'utilization', value: util * 100, unit: '%',
+          source, layer: 'solver_exact',
+          claim: `${tool}: exact utilization = ${r.utilization} (${r.utilizationPercent}%), waste area ${r.wasteArea}`,
+        });
+      }
+    }
+  } else if (tool === 'sim.stability') {
+    const ent = rec.entity ?? 'solid';
+    if (r.status === 'OK') {
+      if (num(r.marginMm) !== null) {
+        sink.add({
+          entity: ent, attr: 'tipping_margin', value: num(r.marginMm)!,
+          unit: 'mm', source, layer: 'sim_physics',
+          claim: `${tool}: CG projection tipping margin ${r.marginMm} mm inside support polygon (signed-tetrahedron CG)`,
+        });
+      }
+      if (num(r.criticalTiltDeg) !== null) {
+        sink.add({
+          entity: ent, attr: 'critical_tilt', value: num(r.criticalTiltDeg)!,
+          unit: 'deg', source, layer: 'sim_physics',
+          claim: `${tool}: critical tilt angle ${r.criticalTiltDeg} deg`,
+        });
+      }
+      if (num(r.safetyFactor) !== null) {
+        sink.add({
+          entity: ent, attr: 'safety_factor', value: num(r.safetyFactor)!,
+          unit: '', source, layer: 'sim_physics',
+          claim: `${tool}: overturning safety factor ${r.safetyFactor} under lateral load`,
+        });
+      }
+      if (num(r.massKg) !== null) {
+        sink.add({
+          entity: ent, attr: 'mass', value: num(r.massKg)!, unit: 'kg',
+          source, layer: 'sim_physics',
+          claim: `${tool}: mass ${r.massKg} kg from exact mesh volume x density`,
+        });
+      }
+      if (typeof r.stable === 'boolean') {
+        sink.property(ent, 'stable', r.stable, source,
+          `${tool}: stable=${r.stable}, margin ${r.marginMm} mm, CG [${arr(r.cgMm).join(', ')}] mm`,
+          'sim_physics');
+      }
+    }
+  } else if (tool === 'sim.truss2d') {
+    const ent = rec.entity ?? 'truss';
+    if (r.status === 'OK') {
+      if (num(r.maxStressMPa) !== null) {
+        sink.add({
+          entity: ent, attr: 'max_stress', value: num(r.maxStressMPa)!,
+          unit: 'mpa', source, layer: 'sim_physics',
+          claim: `${tool}: max member stress ${r.maxStressMPa} MPa (direct stiffness FEA, equilibrium residual ${isRec(r.equilibrium) ? r.equilibrium.maxResidual : '?'})`,
+        });
+      }
+      if (num(r.maxDeflectionMm) !== null) {
+        sink.add({
+          entity: ent, attr: 'max_deflection', value: num(r.maxDeflectionMm)!,
+          unit: 'mm', source, layer: 'sim_physics',
+          claim: `${tool}: max nodal deflection ${r.maxDeflectionMm} mm`,
+        });
+      }
+      if (typeof r.structuralSafe === 'boolean') {
+        sink.property(ent, 'structural_safe', r.structuralSafe, source,
+          `${tool}: structural_safe=${r.structuralSafe} (yieldChecked=${r.yieldChecked}, equilibrium ok=${isRec(r.equilibrium) ? r.equilibrium.ok : '?'})`,
+          'sim_physics');
+      }
+    }
   }
   return boq;
 }

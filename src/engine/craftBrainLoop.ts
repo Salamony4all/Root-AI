@@ -131,13 +131,13 @@ export function collectPerceivedAtoms(workspace: BrainLoopWorkspace): SoilAtom[]
 // ------------------------------------------------------------ query parse
 
 export interface BrainQuery {
-  kind: 'count' | 'attr' | 'constraint' | 'claim' | 'watertight'
+  kind: 'count' | 'attr' | 'constraint' | 'claim' | 'watertight' | 'stability'
     | 'arithmetic' | 'compare' | null;
   entity?: string;
   attr?: string;
   constraint?: CrossModalConstraint;
   /** Gap keywords that may justify autonomous perception. */
-  gap: Array<'table' | 'vectors' | 'solid' | 'lines' | 'image-audit' | 'compare'>;
+  gap: Array<'table' | 'vectors' | 'solid' | 'lines' | 'image-audit' | 'compare' | 'stability'>;
 }
 
 const ATTR_Q: Array<[RegExp, string]> = [
@@ -170,6 +170,8 @@ export function parseBrainQuery(input: string): BrainQuery {
     gap.push('image-audit');
   if (/\b(compare|against|match|matches|consistent)\b|قارن|يطابق|تطابق/i.test(text))
     gap.push('compare');
+  if (/\b(stable|stability|tip over|tipping|center of gravity|centre of gravity)\b|مستقر|الاستقرار|الانقلاب|مركز الثقل/i.test(text))
+    gap.push('stability');
 
   // Count question: "How many doors...?" / "كم عدد الأبواب؟"
   let m = text.match(/\bhow many\s+([a-z][a-z-]*?)\b/i);
@@ -210,6 +212,8 @@ export function parseBrainQuery(input: string): BrainQuery {
     };
   }
   if (watertight) return { kind: 'watertight', entity: 'solid', attr: 'volume', gap };
+  if (gap.includes('stability'))
+    return { kind: 'stability', entity: 'solid', attr: 'tipping_margin', gap };
   if (gap.includes('table') && /\b(check|audit|verify|arithmetic|correct)\b|دقق|تحقق|صحيح/i.test(text))
     return { kind: 'arithmetic', gap };
   if (gap.includes('compare')) return { kind: 'compare', attr, gap };
@@ -270,7 +274,14 @@ function dispatchCandidates<W extends BrainLoopWorkspace>(
     || (query.attr !== undefined && ['volume', 'width', 'height', 'depth'].includes(query.attr)
       && !hasAttr(query.attr))
     || query.gap.includes('solid');
+  if ((workspace.craftSolidState || solidArt) && query.gap.includes('stability')
+    && !hasAttr('tipping_margin'))
+    out.push({
+      tool: 'sim.stability', artifactId: solidArt?.id ?? 'solid3d-state',
+      reason: 'gap: stability/tipping margin not yet perceived from the active solid',
+    });
   if ((workspace.craftSolidState || solidArt) && solidMissing
+    && !query.gap.includes('stability')
     && !(hasAttr('volume') && perceived.some((a) => a.predicate === 'watertight')))
     out.push({
       tool: 'solid3d.inspect', artifactId: solidArt?.id ?? 'solid3d-state',
@@ -462,6 +473,10 @@ export async function tryResolveWithBrainLoop<W extends BrainLoopWorkspace>(
   if (query.kind === 'watertight') {
     const w = perceived.find((a) => a.predicate === 'watertight');
     if (w) lines.push(`watertight = ${w.polarity === 'POSITIVE'} [${w.provenance.source}]`);
+  }
+  if (query.kind === 'stability') {
+    const st = perceived.find((a) => a.predicate === 'stable');
+    if (st) lines.push(`stable = ${st.polarity === 'POSITIVE'} [${st.provenance.source}]`);
   }
   for (const c of audit.constraintChecks)
     lines.push(`${c.entity}.${c.attr} ${c.op} ${c.limit} ${c.unit}: ${c.verdict} — ${c.detail}`);

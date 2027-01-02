@@ -128,6 +128,12 @@ unit(['count', 'pcs', 'unit', 'units', 'ea', 'each', 'عدد', 'قطعة', 'قط
 unit(['px', 'pixel', 'pixels', 'بكسل'], 'px', 1);
 unit(['pt', 'point', 'points'], 'pt', 1);
 unit(['deg', 'degree', 'degrees', 'درجة', 'درجات'], 'deg', 1);
+// Structural sim units: stress/force keep their own dimension so a
+// MPa spec never coerces against a length or a bare ratio.
+unit(['mpa', 'megapascal', 'megapascals'], 'mpa', 1);
+unit(['pa', 'pascal', 'pascals'], 'mpa', 0.000001);
+unit(['n', 'newton', 'newtons', 'نيوتن'], 'n', 1);
+unit(['kn', 'kilonewton', 'kilonewtons'], 'n', 1000);
 /** Exact unit normalisation via exactAlgebraSolver.parseQuantity:
  *  compound/volume units share one dimension algebra, so
  *  2000 L == 2 m^3 and 36 km/h == 10 m/s exactly (BigInt rational,

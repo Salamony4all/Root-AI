@@ -557,6 +557,34 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
   if (/\b(?:auto[- ]?fix|self[- ]?heal|heal|fix)\b[\s\S]*\b(?:image|photo|render|contrast|exposure)\b|\b(?:improve|fix)\b[\s\S]*\bcontrast\b/i.test(cn) || /(?:اصلح|اصلاح)[\s\S]*تلقايي|تلقايي[\s\S]*(?:اصلح|اصلاح)|(?:حسن التباين|عالج الصورة)/.test(cn))
     return { title: 'Autonomous visual self-healing', pillar: 'HANDS', command: 'vision.auto_fix maxIters=4',
       rationale: 'Audit->repair->re-audit loop, monotonic objective rollback, before/after metrics, verified: false' };
+  // Drop 4 exact solvers + structural sim route BEFORE the audit /
+  // solid / scene rules that share their nouns (profit, schedule,
+  // sheet, stable solid, stress). Arabic on cn (أإآ->ا, ئ->ي).
+  if (/\b(?:linear\s*program(?:ming)?|simplex|optimi[sz]e|maximi[sz]e|minimi[sz]e)\b[\s\S]*\b(?:profit|cost|objective|production|lp)\b|\b(?:maximi[sz]e\s+profit|minimi[sz]e\s+cost)\b/i.test(cn)
+    || /(?:برمجة خطية|تعظيم الربح|تقليل التكلفة|البرمجة الخطية)/.test(cn))
+    return { title: 'Solve LP exactly (two-phase simplex)', pillar: 'LEGS',
+      command: `solve.lp spec="${escapeQuoted(c)}"`,
+      rationale: 'Exact BigInt rational simplex + Bland anti-cycling, strong-duality certificate c^T x == b^T y, verified: false' };
+  if (/\b(?:critical\s*path|cpm|gantt)\b|\b(?:project\s+schedule|scheduling)\b[\s\S]*\b(?:tasks?|deadline|float)\b/i.test(cn)
+    || /(?:المسار الحرج|جدولة المشروع|مخطط جانت|جدولة المهام)/.test(cn))
+    return { title: 'Critical path schedule (exact CPM)', pillar: 'LEGS',
+      command: `solve.cpm spec="${escapeQuoted(c)}"`,
+      rationale: 'Exact rational ES/EF/LS/LF/float + critical path + Gantt SVG, cycle HALT, verified: false' };
+  if (/\b(?:nest(?:ing)?|cutting\s*plan|cut\s*sheet|sheet\s*cutting|2d\s*packing|panel\s*cutting)\b/i.test(cn)
+    || /(?:تقطيع الالواح|تقطيع الألواح|تعشيش|خطة التقطيع)/.test(cn))
+    return { title: 'Nest parts on sheets (MaxRects)', pillar: 'LEGS',
+      command: `solve.nest2d spec="${escapeQuoted(c)}"`,
+      rationale: 'Deterministic MaxRects BSSF/BLSF/BAF + exact BigInt zero-overlap/containment certificate + cut-plan SVG' };
+  if (/\b(?:center\s*of\s*gravity|centre\s*of\s*gravity|tipping|tip\s*over|stability|is\s+(?:the\s+)?(?:solid|model)\s+stable)\b/i.test(cn)
+    || /(?:مركز الثقل|الاستقرار|الانقلاب|هل المجسم مستقر|مستقر)/.test(cn))
+    return { title: 'Stability / tipping analysis', pillar: 'EYES',
+      command: 'sim.stability',
+      rationale: 'Signed-tetrahedron CG + support-polygon tipping margin/tilt/safety factor, watertight HALT, verified: false' };
+  if (/\b(?:truss|structural\s*analysis|member\s*forces|fea)\b/i.test(cn)
+    || /(?:تحليل الجمالون|القوي الانشايية|القوى الإنشائية|اجهاد|إجهاد)/.test(cn))
+    return { title: 'Truss structural analysis (FEA)', pillar: 'EYES',
+      command: `sim.truss2d spec="${escapeQuoted(c)}"`,
+      rationale: 'Direct stiffness K u = F, reactions/member forces/stress + equilibrium certificate, mechanism HALT' };
   // Drop 3 eyes<->brain: link + cross-modal audit route BEFORE the
   // pdf/solid/scene/measure rules that share their nouns (blueprint,
   // BOQ, height limit). Arabic on cn (أإآ->ا, ئ->ي).

@@ -495,6 +495,20 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
           <button type="button" onClick={() => onRunCommand('/craft solid3d.blueprint')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Blueprint SVG</button>
           <button type="button" onClick={() => onRunCommand('/craft solid3d.render')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">PBR Render</button>
           <button type="button" onClick={() => onRunCommand('/craft vision.audit')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Vision Audit</button>
+          <button type="button" onClick={() => onRunCommand('/craft sim.stability')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Stability</button>
+        </div>
+      )}
+
+      {/* Drop 4 exact solvers + structural sim actions */}
+      {onRunCommand && (artifact.toolOrigin.startsWith('solve.') || artifact.toolOrigin.startsWith('sim.')) && (
+        <div data-testid="solver-sim-actions" className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 px-3.5 py-2 font-mono text-[11px] dark:border-slate-800">
+          <span className="text-slate-500 dark:text-slate-400">Exact solvers / sim (certificates, verified: false):</span>
+          <button type="button" onClick={() => onRunCommand('/craft solve.lp')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">LP</button>
+          <button type="button" onClick={() => onRunCommand('/craft solve.cpm')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">CPM Gantt</button>
+          <button type="button" onClick={() => onRunCommand('/craft solve.nest2d')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Nest Cut-Plan</button>
+          <button type="button" onClick={() => onRunCommand('/craft sim.stability')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Stability</button>
+          <button type="button" onClick={() => onRunCommand('/craft sim.truss2d')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Truss FEA</button>
+          <button type="button" onClick={() => onRunCommand('/craft audit.cross_modal')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Cross-Modal Audit</button>
         </div>
       )}
 

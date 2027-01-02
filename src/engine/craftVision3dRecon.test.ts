@@ -184,7 +184,7 @@ import { executeCraftVisionCommand } from './craftVision';
 
 test('Stage B wiring: registry 75, MCP compact+full, planner EN/AR', () => {
   const names = CRAFT_TOOL_REGISTRY.map((t) => t.name);
-  assert.equal(names.length, 75);
+  assert.equal(names.length, 80);
   for (const n of ['vision.stereo_depth', 'vision.inverse_fit'])
     assert.ok(names.includes(n), n);
   const compact = listMcpTools(CRAFT_TOOL_REGISTRY, { compact: true }).map((t) => t.name);

@@ -30,7 +30,7 @@ export interface GroundedCraftClaim {
   sourceFile: string;
   sourceLayer: 'svg_text' | 'ocr' | 'pdf_text' | 'docx_text' | 'table_stats' | 'metadata'
     | 'vision_metric' | 'vision_symbol' | 'vision_3d' | 'pdf_table' | 'pdf_vector'
-    | 'solid3d_metric';
+    | 'solid3d_metric' | 'solver_exact' | 'sim_physics';
   arabicRootAnchor: string;
   rawLine: string;
 }

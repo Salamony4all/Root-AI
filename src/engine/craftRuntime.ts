@@ -68,6 +68,8 @@ import {
 import {
   appendPerceivedAtoms, recordPerceptionAtoms,
 } from './craftBrainLoop';
+import { solveLpExact, solveCpmSchedule, solveNest2d } from './craftSolvers';
+import { simulateStability, simulateTruss2d } from './craftSim';
 import type { SoilAtom } from './soilIr';
 import type { Journal } from './craftJournal';
 import {
@@ -500,6 +502,11 @@ export const CRAFT_TOOL_REGISTRY: ReadonlyArray<CraftToolDef> = [
     ['solid3d.blueprint','EYES','Clean-room solid CAD','Orthographic Blueprint SVG','Dimensioned Top/Front/Side blueprint SVG returned directly as the artifact.','/craft solid3d.blueprint'],
     ['audit.cross_modal','EYES','Eyes-Brain Unification','Cross-Modal Audit (Tabayyun)','Vision/PDF/solid3d perception -> Arabic-root SoilAtoms + exact BOQ/constraint intervals -> MUHKAM/MUTASHABIH/TAARUD + Furqan + SVG scorecard, verified:false.','/craft audit.cross_modal spec="max height is 3 m"'],
     ['craft.link','LEGS','Eyes-Brain Unification','Link Workspace Nodes (Reactive DAG)','Journaled dependency DAG connecting perception/solid/audit nodes: Kahn topo sort, cycle HALT, atomic propagate with rollback, undo/redo.','/craft craft.link op=add_link from=blueprint to=audit'],
+    ['solve.lp','LEGS','Exact Rational Optimization','Solve LP Exactly (Simplex)','Two-phase simplex in exact BigInt rationals + Bland anti-cycling -> optimum, shadow prices, strong-duality certificate c^T x == b^T y, infeasible/unbounded witnesses, verified:false.','/craft solve.lp spec="max 5x+4y; x+y<=17/3; 2x+y<=9"'],
+    ['solve.cpm','LEGS','Exact Rational Optimization','Critical Path Schedule (CPM)','Exact rational ES/EF/LS/LF/total+free float, critical path, deadline slack, Gantt SVG; cyclic precedence HALTs with cycle path.','/craft solve.cpm spec="A:3; B:2 after A; C:4 after A; D:1 after B,C; deadline=9"'],
+    ['solve.nest2d','LEGS','Exact Rational Optimization','Nest Parts on Sheets (MaxRects)','Deterministic MaxRects BSSF/BLSF/BAF nesting with kerf/rotation + exact BigInt zero-overlap/containment certificate, utilization, cut-plan SVG.','/craft solve.nest2d spec="sheet 2440x1220 kerf=3; panel 800x400 qty=6 rotate; door 600x2100 qty=2"'],
+    ['sim.stability','EYES','Structural & Physics Sim','Stability / Tipping Analysis','Signed-tetrahedron CG + support-polygon tipping margin, critical tilt, lateral-load safety factor; non-watertight mesh HALTs, verified:false.','/craft sim.stability'],
+    ['sim.truss2d','EYES','Structural & Physics Sim','Truss Structural Analysis (FEA)','Direct stiffness K u = F -> displacements, reactions, member forces/stress/utilization + equilibrium certificate; mechanism HALTs, verified:false.','/craft sim.truss2d spec="{\"nodes\":[...],\"members\":[...]}"'],
     ['craft.undo','LEGS','ArtCraft journal','Undo Craft Edit','Command journal undo across code/motion/visual/cad with invariant re-check.','/craft craft.undo'],
     ['craft.redo','LEGS','ArtCraft journal','Redo Craft Edit','Command journal redo.','/craft craft.redo'],
     ['craft.history','EYES','ArtCraft journal','Craft Journal History','Inspect journal steps, diffs, rollback records.','/craft craft.history'],
@@ -779,7 +786,7 @@ export function parseCraftCommandIntent(
       const fn = body.replace(/^(?:craft\.)?inspect\s*/i, '').trim();
       return { kind: 'INSPECT', fileName: fn || undefined };
     }
-    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines|undistort|calibrate_3d|align_fft|stereo_depth|inverse_fit)|pdf\.(?:extract_tables|extract_vectors|extract|inspect)|solid3d\.(?:pipe|inspect|export|render|blueprint)|cad\.extrude|audit\.cross_modal|craft\.(?:undo|redo|history|link))(?:\s+([\s\S]+))?$/i);
+    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines|undistort|calibrate_3d|align_fft|stereo_depth|inverse_fit)|pdf\.(?:extract_tables|extract_vectors|extract|inspect)|solid3d\.(?:pipe|inspect|export|render|blueprint)|cad\.extrude|audit\.cross_modal|solve\.(?:lp|cpm|nest2d)|sim\.(?:stability|truss2d)|craft\.(?:undo|redo|history|link))(?:\s+([\s\S]+))?$/i);
     if (artMatch) {
       const command = artMatch[1].toLowerCase();
       const rest = (artMatch[2] ?? '').trim();
@@ -1276,6 +1283,81 @@ function parseCsvRowsSimple(text: string): Array<Record<string, string>> {
 /**
  * Execute any parsed Craft Eyes / Hands / Legs command deterministically.
  */
+
+// ---- Drop 4 solver/sim spec mini-parsers (structured MCP args and
+// JSON specs take precedence; these cover the /craft text surface).
+type SolverArgs = Record<string, unknown>;
+const solverInput = (args: SolverArgs): SolverArgs | null => {
+  if (args.input && typeof args.input === 'object' && !Array.isArray(args.input))
+    return args.input as SolverArgs;
+  const spec = typeof args.spec === 'string' ? args.spec.trim() : '';
+  if (spec.startsWith('{')) {
+    try { return JSON.parse(spec) as SolverArgs; } catch { return null; }
+  }
+  return null;
+};
+const parseLinearExpr = (expr: string): Record<string, string> | null => {
+  const out: Record<string, string> = {};
+  const terms = expr.replace(/\s+/g, '').match(/[+-]?[^+-]+/g);
+  if (!terms) return null;
+  for (const t of terms) {
+    const m = t.match(/^([+-]?(?:\d+(?:\.\d+)?(?:\/\d+)?)?)\*?([a-zA-Z_][a-zA-Z0-9_]*)$/);
+    if (!m) return null;
+    const coeff = m[1] === '' || m[1] === '+' ? '1' : m[1] === '-' ? '-1' : m[1].replace(/^\+/, '');
+    out[m[2]] = coeff;
+  }
+  return Object.keys(out).length ? out : null;
+};
+const parseLpSpec = (spec: string): SolverArgs | null => {
+  const segs = spec.split(';').map((x) => x.trim()).filter(Boolean);
+  if (segs.length < 2) return null;
+  const head = segs[0].match(/^(max|maximize|min|minimize)\b\s*(.+)$/i);
+  if (!head) return null;
+  const objective = parseLinearExpr(head[2]);
+  if (!objective) return null;
+  const constraints: SolverArgs[] = [];
+  for (const seg of segs.slice(1)) {
+    const m = seg.match(/^(.+?)(<=|>=|==|=)\s*(-?[\d./]+)$/);
+    if (!m) return null;
+    const coeffs = parseLinearExpr(m[1]);
+    if (!coeffs) return null;
+    constraints.push({ coeffs, op: m[2] === '=' ? '==' : m[2], rhs: m[3] });
+  }
+  return { sense: /^min/i.test(head[1]) ? 'min' : 'max', objective, constraints };
+};
+const parseCpmSpec = (spec: string): SolverArgs | null => {
+  const tasks: SolverArgs[] = [];
+  let deadline: string | undefined; let unit: string | undefined;
+  for (const seg of spec.split(';').map((x) => x.trim()).filter(Boolean)) {
+    const dl = seg.match(/^deadline\s*=\s*([\d./]+)$/i);
+    if (dl) { deadline = dl[1]; continue; }
+    const un = seg.match(/^unit\s*=\s*(\S+)$/i);
+    if (un) { unit = un[1]; continue; }
+    const m = seg.match(/^([A-Za-z0-9_-]+)\s*:\s*([\d./]+)(?:\s+after\s+([A-Za-z0-9_,\s-]+))?$/i);
+    if (!m) return null;
+    tasks.push({
+      id: m[1], duration: m[2],
+      deps: m[3] ? m[3].split(',').map((d) => d.trim()).filter(Boolean) : [],
+    });
+  }
+  return tasks.length ? { tasks, deadline, unit } : null;
+};
+const parseNestSpec = (spec: string): SolverArgs | null => {
+  let sheet: SolverArgs | null = null;
+  const parts: SolverArgs[] = [];
+  for (const seg of spec.split(';').map((x) => x.trim()).filter(Boolean)) {
+    const sh = seg.match(/^sheet\s+([\d.]+)\s*x\s*([\d.]+)(?:\s+kerf\s*=\s*([\d.]+))?$/i);
+    if (sh) { sheet = { width: sh[1], height: sh[2], kerf: sh[3] ?? 0 }; continue; }
+    const m = seg.match(/^([A-Za-z0-9_-]+)\s+([\d.]+)\s*x\s*([\d.]+)(?:\s+qty\s*=\s*(\d+))?(\s+rotate)?$/i);
+    if (!m) return null;
+    parts.push({
+      id: m[1], width: m[2], height: m[3],
+      qty: m[4] ? Number(m[4]) : 1, allowRotate: Boolean(m[5]),
+    });
+  }
+  return sheet && parts.length ? { sheet, parts } : null;
+};
+
 export async function executeCraftCommand(
   intent: ParsedCraftIntent,
   workspaceInput: CraftWorkspaceState,
@@ -1455,6 +1537,131 @@ export async function executeCraftCommand(
         }];
         ok = linked.ok;
         workspace.craftLastTrack = 'brain';
+      } else if (cmd.startsWith('solve.') || cmd.startsWith('sim.')) {
+        // Drop 4: exact solvers + structural sim. Structured args
+        // (MCP) > JSON spec > text mini-spec > active solid (stability).
+        const args = intent.args;
+        const specText = typeof args.spec === 'string' ? args.spec : '';
+        const structured: SolverArgs | null =
+          cmd === 'solve.lp' && args.objective ? args
+          : cmd === 'solve.cpm' && Array.isArray(args.tasks) ? args
+          : cmd === 'solve.nest2d' && args.sheet ? args
+          : cmd === 'sim.truss2d' && Array.isArray(args.nodes) ? args
+          : cmd === 'sim.stability' && (args.mesh || Array.isArray(args.bodies)) ? args
+          : null;
+        const input: SolverArgs | null = structured ?? solverInput(args)
+          ?? (cmd === 'solve.lp' ? parseLpSpec(specText)
+            : cmd === 'solve.cpm' ? parseCpmSpec(specText)
+            : cmd === 'solve.nest2d' ? parseNestSpec(specText)
+            : null);
+        const jsonArt = (name: string, data: unknown) => ({
+          fileName: name, mimeType: 'application/json',
+          bytes: new TextEncoder().encode(JSON.stringify(data, null, 2)),
+        });
+        const svgArt = (name: string, svg: string) => ({
+          fileName: name, mimeType: 'image/svg+xml',
+          bytes: new TextEncoder().encode(svg),
+        });
+        if (cmd === 'solve.lp') {
+          if (!input) {
+            ok = false;
+            summary = 'solve.lp HALT: provide structured {objective, constraints} or spec="max 5x+4y; x+y<=17/3; 2x+y<=9" (nothing fabricated)';
+            report = { ok: false, status: 'HALT', verified: false };
+          } else {
+            const r = solveLpExact(input as never);
+            report = r;
+            ok = r.status !== 'HALT';
+            summary = r.status === 'OPTIMAL'
+              ? `solve.lp OPTIMAL (${r.sense}): objective = ${r.objective} exact, variables ${JSON.stringify(r.variables)}, shadow prices ${JSON.stringify(r.shadowPrices)}, strong duality c^T x == b^T y = ${r.certificate?.dualObjective} (exact BigInt, ${r.iterations} iterations, verified: false)`
+              : r.status === 'INFEASIBLE'
+                ? `solve.lp INFEASIBLE (exact Phase-I witness): ${r.witness} (verified: false)`
+                : r.status === 'UNBOUNDED'
+                  ? `solve.lp UNBOUNDED (exact ray): ${JSON.stringify(r.ray)} (verified: false)`
+                  : `solve.lp HALT: ${r.haltReason}`;
+            arts = [jsonArt('solve-lp.json', r)];
+            if (r.status === 'OPTIMAL')
+              perception = { tool: cmd, source: cmd, result: r };
+          }
+        } else if (cmd === 'solve.cpm') {
+          if (!input) {
+            ok = false;
+            summary = 'solve.cpm HALT: provide structured {tasks:[{id,duration,deps}]} or spec="A:3; B:2 after A; deadline=9" (nothing fabricated)';
+            report = { ok: false, status: 'HALT', verified: false };
+          } else {
+            const r = solveCpmSchedule(input as never);
+            report = r;
+            ok = r.status === 'OK';
+            summary = ok
+              ? `solve.cpm: makespan = ${r.makespan} ${r.unit} exact, critical path [${r.criticalPath.join(' -> ')}]${r.deadlineCheck ? `, deadline ${r.deadlineCheck.deadline} slack ${r.deadlineCheck.slack} (${r.deadlineCheck.status})` : ''} (verified: false)`
+              : `solve.cpm HALT: ${r.haltReason}${r.cycle ? ` cycle [${r.cycle.join(' -> ')}]` : ''}`;
+            arts = ok
+              ? [jsonArt('solve-cpm.json', r), svgArt('solve-cpm-gantt.svg', r.ganttSvg)]
+              : [jsonArt('solve-cpm.json', r)];
+            if (ok) perception = { tool: cmd, source: cmd, result: r };
+          }
+        } else if (cmd === 'solve.nest2d') {
+          if (!input) {
+            ok = false;
+            summary = 'solve.nest2d HALT: provide structured {sheet, parts} or spec="sheet 2440x1220 kerf=3; panel 800x400 qty=6 rotate" (nothing fabricated)';
+            report = { ok: false, status: 'HALT', verified: false };
+          } else {
+            const r = solveNest2d(input as never);
+            report = r;
+            ok = r.status === 'OK';
+            summary = ok
+              ? `solve.nest2d: ${r.sheets} sheet(s), utilization ${r.utilization} (${r.utilizationPercent.toFixed(2)}%), waste ${r.wasteArea}, exact zero-overlap/containment certificate (${r.heuristic}, verified: false)`
+              : `solve.nest2d HALT: ${r.haltReason}`;
+            arts = ok
+              ? [jsonArt('solve-nest2d.json', r), svgArt('solve-nest2d-cutplan.svg', r.cutPlanSvg)]
+              : [jsonArt('solve-nest2d.json', r)];
+            if (ok) perception = { tool: cmd, source: cmd, result: r };
+          }
+        } else if (cmd === 'sim.stability') {
+          const mesh = (input?.mesh as never)
+            ?? workspace.craftSolidState?.doc?.mesh;
+          if (!input?.bodies && !mesh) {
+            ok = false;
+            summary = 'sim.stability HALT: no active solid3d mesh and no bodies supplied — build a solid first (solid3d.pipe / cad.extrude) or pass {bodies:[{id,massKg,cg,footprint}]} (nothing fabricated)';
+            report = { ok: false, status: 'HALT', verified: false };
+          } else {
+            const r = simulateStability({
+              ...(input ?? {}),
+              mesh: input?.bodies ? undefined : mesh,
+              densityKgPerM3: Number(args.density ?? input?.densityKgPerM3) || undefined,
+              lateralForce: (input?.lateralForce as never)
+                ?? (args.force !== undefined
+                  ? { forceN: Number(args.force), heightMm: Number(args.height ?? 0) }
+                  : undefined),
+            } as never);
+            report = r;
+            ok = r.status === 'OK';
+            summary = ok
+              ? `sim.stability: stable=${r.stable}, CG [${r.cgMm.map((v) => v.toFixed(2)).join(', ')}] mm, mass ${r.massKg.toFixed(3)} kg, tipping margin ${r.marginMm.toFixed(2)} mm, critical tilt ${r.criticalTiltDeg.toFixed(2)} deg${r.safetyFactor !== null ? `, safety factor ${r.safetyFactor.toFixed(3)}` : ''} (verified: false)`
+              : `sim.stability HALT: ${r.haltReason}`;
+            arts = ok
+              ? [jsonArt('sim-stability.json', r), svgArt('sim-stability.svg', r.stabilitySvg)]
+              : [jsonArt('sim-stability.json', r)];
+            if (ok) perception = { tool: cmd, source: cmd, entity: 'solid', result: r };
+          }
+        } else {
+          if (!input) {
+            ok = false;
+            summary = 'sim.truss2d HALT: provide structured {nodes:[{id,x,y,fixX,fixY,fx,fy}], members:[{id,from,to,E,A,yieldStressMPa}]} (JSON spec or MCP args; nothing fabricated)';
+            report = { ok: false, status: 'HALT', verified: false };
+          } else {
+            const r = simulateTruss2d(input as never);
+            report = r;
+            ok = r.status === 'OK';
+            summary = ok
+              ? `sim.truss2d: max stress ${r.maxStressMPa.toFixed(3)} MPa, max deflection ${r.maxDeflectionMm.toFixed(4)} mm, equilibrium residual ${r.equilibrium.maxResidual.toExponential(2)} (ok=${r.equilibrium.ok}), structural_safe=${r.structuralSafe} (verified: false)`
+              : `sim.truss2d HALT: ${r.haltReason}`;
+            arts = ok
+              ? [jsonArt('sim-truss2d.json', r), svgArt('sim-truss2d.svg', r.trussSvg)]
+              : [jsonArt('sim-truss2d.json', r)];
+            if (ok) perception = { tool: cmd, source: cmd, result: r };
+          }
+        }
+        workspace.craftLastTrack = cmd.split('.')[0];
       } else
       if (cmd.startsWith('vision.') || (cmd.startsWith('craft.') && lastTrack === 'vision' && workspace.craftVisionState?.image)) {
         const vargs: Record<string, unknown> = { ...intent.args };
@@ -3434,7 +3641,7 @@ function boolArg(val: unknown): boolean {
 }
 
 /**
- * Real deterministic executor binding ALL 75 Craft MCP tools (`[a-z0-9_]+`) directly
+ * Real deterministic executor binding ALL 80 Craft MCP tools (`[a-z0-9_]+`) directly
  * to `executeCraftCommand(...)` and the live `CraftWorkspaceState` (zero mocks).
  */
 export async function executeMcpToolCall(
@@ -3774,9 +3981,10 @@ export async function executeMcpToolCall(
     }
 
     default: {
-      const artCmd = mcpName.replace(/^(scene3d|solid3d|vision|code|motion|visual|cad|craft|pdf|audit)_/, '$1.');
+      const artCmd = mcpName.replace(/^(scene3d|solid3d|vision|code|motion|visual|cad|craft|pdf|audit|solve|sim)_/, '$1.');
       if (/^(code|motion|visual|cad)\.(generate|create|edit|verify|export|extrude)$/.test(artCmd) || /^scene3d\.(create|edit|render|export|inspect)$/.test(artCmd) || /^vision\.(create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines|undistort|calibrate_3d|align_fft|stereo_depth|inverse_fit)$/.test(artCmd) || /^pdf\.(extract|extract_tables|extract_vectors|inspect)$/.test(artCmd) || /^solid3d\.(pipe|inspect|export|render|blueprint)$/.test(artCmd) ||
-          /^craft\.(undo|redo|history|link)$/.test(artCmd) || /^audit\.cross_modal$/.test(artCmd)) {
+          /^craft\.(undo|redo|history|link)$/.test(artCmd) || /^audit\.cross_modal$/.test(artCmd) ||
+          /^solve\.(lp|cpm|nest2d)$/.test(artCmd) || /^sim\.(stability|truss2d)$/.test(artCmd)) {
         return runIntent({ kind: 'ARTCRAFT', command: artCmd, args });
       }
       return makeErr(`Unknown Craft MCP tool "${mcpName}".`, { unknown: true });
