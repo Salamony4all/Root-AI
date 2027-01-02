@@ -1051,7 +1051,7 @@ export function shadingCurvature(
   const { width: w, height: h } = img;
   const lum = luminance(img);
   const profileKappa = (samples: Array<[number, number]>): number | null => {
-    if (samples.length < 8) return null;
+    if (samples.length < 5) return null;
     let lo = Infinity, hi = -Infinity;
     for (const [, l] of samples) { lo = Math.min(lo, l); hi = Math.max(hi, l); }
     if (hi - lo < 8) return 1; // flat profile: planar
@@ -1081,9 +1081,13 @@ export function shadingCurvature(
   for (let y = 0; y < h; y++) {
     const xs: number[] = [];
     for (let x = 0; x < w; x++) if (mask[y * w + x]) xs.push(x);
-    if (xs.length < 10) continue;
-    const x0 = xs[0] + 2, x1 = xs[xs.length - 1] - 2;
-    if (x1 - x0 < 8) continue;
+    if (xs.length < 6) continue;
+    // Small silhouettes (a standard box is ~10px wide on the working
+    // grid) need a 1px inset or every profile is skipped and the
+    // curvature reads 0 — no evidence, misread as curved.
+    const inset = xs.length >= 14 ? 2 : 1;
+    const x0 = xs[0] + inset, x1 = xs[xs.length - 1] - inset;
+    if (x1 - x0 < 4) continue;
     const samples: Array<[number, number]> = [];
     for (let x = x0; x <= x1; x++)
       samples.push([(2 * (x - x0)) / (x1 - x0) - 1, lum[y * w + x]]);
@@ -1093,9 +1097,10 @@ export function shadingCurvature(
   for (let x = 0; x < w; x++) {
     const ys: number[] = [];
     for (let y = 0; y < h; y++) if (mask[y * w + x]) ys.push(y);
-    if (ys.length < 10) continue;
-    const y0 = ys[0] + 2, y1 = ys[ys.length - 1] - 2;
-    if (y1 - y0 < 8) continue;
+    if (ys.length < 6) continue;
+    const inset = ys.length >= 14 ? 2 : 1;
+    const y0 = ys[0] + inset, y1 = ys[ys.length - 1] - inset;
+    if (y1 - y0 < 4) continue;
     const samples: Array<[number, number]> = [];
     for (let y = y0; y <= y1; y++)
       samples.push([(2 * (y - y0)) / (y1 - y0) - 1, lum[y * w + x]]);
@@ -1111,6 +1116,14 @@ const EXPECTED_CURVATURE: Record<InverseKind, { horizontal: number; vertical: nu
   box: { horizontal: 0.7, vertical: 0.7 },
   cylinder: { horizontal: 0.25, vertical: 0.85 },
   sphere: { horizontal: 0.25, vertical: 0.25 },
+};
+
+/** Analytic silhouette rectangularity (mask area / bbox area):
+ *  sphere = pi/4, cylinder = rectangle + elliptical cap, box =
+ *  near-rectangle (rotation lowers it). Sharp-corner evidence that
+ *  separates a box from a sphere when IoU alone ties. */
+const EXPECTED_RECTANGULARITY: Record<InverseKind, number> = {
+  box: 0.88, cylinder: 0.9, sphere: Math.PI / 4,
 };
 
 /**
@@ -1220,6 +1233,13 @@ export function inverseFitVision(imgIn: VisionImage, opts: InverseFitOptions = {
 
   const kinds: InverseKind[] = kindOpt === 'auto' ? ['sphere', 'cylinder', 'box'] : [kindOpt];
   const curvature = shadingCurvature(work, seg.mask);
+  const rectangularity = (() => {
+    let area = 0;
+    for (const v of seg.mask) if (v) area++;
+    const [bx, by, bw, bh] = seg.bbox;
+    void bx; void by;
+    return bw > 0 && bh > 0 ? area / (bw * bh) : 0;
+  })();
   const curvatureResidualOf = (kind: InverseKind): number => {
     const exp = EXPECTED_CURVATURE[kind];
     return (Math.abs(curvature.horizontal - exp.horizontal)
@@ -1250,9 +1270,10 @@ export function inverseFitVision(imgIn: VisionImage, opts: InverseFitOptions = {
     fitted.push({
       kind, p: b.p, eval: b.eval, curvatureResidual,
       // MDL: fit loss + per-parameter complexity + shading-curvature
-      // residual (small weight: tips near-identical silhouettes,
-      // never overrides a clear silhouette win).
-      mdlScore: b.eval.loss + 0.004 * PARAM_COUNT[kind] + 0.01 * curvatureResidual,
+      // and silhouette-rectangularity residuals (small weights: tip
+      // near-identical silhouettes, never override a clear win).
+      mdlScore: b.eval.loss + 0.004 * PARAM_COUNT[kind] + 0.01 * curvatureResidual
+        + 0.15 * Math.abs(rectangularity - EXPECTED_RECTANGULARITY[kind]),
     });
   }
   fitted.sort((a, b) => a.mdlScore - b.mdlScore);

@@ -20,7 +20,9 @@ import {
   compileSoilClaims, normalizeSoilKey, soilRootOf,
   type SoilAtom,
 } from './soilIr';
-import { analyzeTabayyun, normalizeUnitExact, type TabayyunReport } from './tabayyun';
+import {
+  analyzeTabayyun, entityMatchKey, normalizeUnitExact, type TabayyunReport,
+} from './tabayyun';
 import {
   parseRational, addRational, subRational, mulRational, cmpRational,
   rationalToString, type Rational,
@@ -68,6 +70,10 @@ export interface AuditCrossModalInput {
   constraints?: CrossModalConstraint[];
   /** Pre-compiled atoms (e.g. from grounded workspace knowledge). */
   atoms?: SoilAtom[];
+  /** Bind a named-but-unmeasured constraint entity (crane / البرج) to
+   *  the unique measured entity for that attribute. Brain-loop only:
+   *  the workspace context makes the binding unambiguous. */
+  resolveUnambiguousEntity?: boolean;
 }
 
 export interface ArithmeticCheck {
@@ -640,11 +646,80 @@ export interface CompiledTextSpec {
   atoms: SoilAtom[]; constraints: CrossModalConstraint[];
 }
 
+/** Strip Arabic proclitic prefixes (ال، لـ، بـ، و) morphologically:
+ *  للارتفاع -> ارتفاع, والبرج -> برج, بالمخطط -> مخطط. Applied only
+ *  when a stem of >=2 letters remains. */
+export function stripArabicPrefixes(word: string): string {
+  let w = word.replace(/[\u064b-\u0652]/g, '');
+  // للـ (li + al) first: للارتفاع, للبرج
+  if (/^لل/.test(w) && w.length > 4) w = w.slice(2);
+  else if (/^[لبو]ال/.test(w) && w.length > 4) w = w.slice(3);
+  else if (/^ال/.test(w) && w.length > 3) w = w.slice(2);
+  else if (/^[لب]/.test(w) && w.length > 3 && !/^(باب|برج|بناء|لبن)/.test(w)) w = w.slice(1);
+  return w;
+}
+
+const AR_ATTR: Record<string, string> = {
+  'ارتفاع': 'height', 'عرض': 'width', 'عمق': 'depth',
+  'طول': 'length', 'مساحة': 'area', 'حجم': 'volume',
+};
+const EN_ATTR = 'height|width|depth|length|area|volume';
+const EN_STOP_ENTITY = new Set([
+  'the', 'a', 'an', 'max', 'maximum', 'min', 'minimum', 'limit', 'is', 'are',
+  'was', 'were', 'of', 'at', 'most', 'least', 'more', 'than', 'no', 'exceed',
+  'exceeds', 'under', 'over', 'below', 'above',
+]);
+
+/** Structural entity extraction — grammar, not a whitelist.
+ *  EN: "<attr> of (the) <entity>", "(the) <entity> <attr> is",
+ *  "<entity>'s <attr>", "(the) <entity> is <num> <unit> tall".
+ *  AR: iḍāfa "<attr> <entity>" with proclitic stripping
+ *  (ارتفاع البرج -> برج, لارتفاع الرافعة -> رافعة).
+ *  Falls back to 'subject' only when no entity noun is present;
+ *  auditCrossModal then binds 'subject' to the unique measured
+ *  entity for that attribute when unambiguous. */
+export function extractSpecEntity(claim: string, attr: string): string {
+  const arAttrWord = Object.keys(AR_ATTR).find((k) => AR_ATTR[k] === attr);
+  if (arAttrWord) {
+    // (الحد الأقصى|الأدنى)? لـ?<attr> <entity> — entity is the noun
+    // immediately after the attribute in construct state, unless the
+    // next token is a number/unit (no entity stated).
+    const re = new RegExp(
+      `(?:^|\\s)(?:ل|ب|و)?(?:ال)?${arAttrWord}\\s+([\\u0621-\\u064a]+)`);
+    const m = claim.match(re);
+    if (m) {
+      const ent = stripArabicPrefixes(m[1]);
+      if (ent && !AR_ATTR[ent] && !/^(متر|مم|سم|لتر|هو|هي)$/.test(ent)) return ent;
+    }
+  }
+  const clean = (phrase: string): string => {
+    const words = phrase.toLowerCase().replace(/[^a-z\s-]/g, ' ').split(/\s+/)
+      .filter((w) => w && !EN_STOP_ENTITY.has(w));
+    return words.length ? words.join('_') : 'subject';
+  };
+  let m = claim.match(new RegExp(
+    `\\b(?:${EN_ATTR})\\s+of\\s+(?:the\\s+)?([a-z][a-z\\s-]*?)(?:\\s+is\\b|\\s*=|\\s*:|\\s+\\d|$)`, 'i'));
+  if (m) return clean(m[1]);
+  m = claim.match(new RegExp(
+    `(?:^|\\bthe\\s+)([a-z][a-z\\s-]*?)'s\\s+(?:${EN_ATTR})\\b`, 'i'));
+  if (m) return clean(m[1]);
+  m = claim.match(new RegExp(
+    `(?:^|\\bthe\\s+)([a-z][a-z\\s-]*?)\\s+(?:${EN_ATTR})\\s*(?:is|=|:)`, 'i'));
+  if (m) return clean(m[1]);
+  if (attr === 'height') {
+    m = claim.match(/(?:^|\bthe\s+)([a-z][a-z\s-]*?)\s+is\s+(?:about\s+)?-?\d/i);
+    if (m && /\btall\b/i.test(claim)) return clean(m[1]);
+  }
+  return 'subject';
+}
+
 /** Compile EN/AR spec/contract text into atoms + constraints.
- *  "max height is 3 m" / "الحد الأقصى للارتفاع 3 متر" -> constraint;
- *  "door count is 9" / "عدد الأبواب 9" -> exact count atom;
- *  "the height is 4.20 m" -> measured-value atom; anything else goes
- *  through compileSoilClaims (USER tier). */
+ *  "max height of crane is 12 m" / "الحد الأقصى لارتفاع البرج 15 متر"
+ *  -> constraint on the structurally extracted entity;
+ *  "door count is 9" / "عدد المصابيح 14" -> exact count atom for ANY
+ *  noun; "the height is 4.20 m" -> subject atom (bound later to the
+ *  unique measured entity); anything else goes through
+ *  compileSoilClaims (USER tier). */
 export function compileTextSpec(text: string, source = 'user-spec'): CompiledTextSpec {
   const atoms: SoilAtom[] = [];
   const constraints: CrossModalConstraint[] = [];
@@ -652,29 +727,31 @@ export function compileTextSpec(text: string, source = 'user-spec'): CompiledTex
   const claim = text.trim();
   const isMax = /\b(max|maximum|at most|no more than|limit|ceiling)\b|الحد الأقصى|حد أقصى|لا يتجاوز|الأقصى/i.test(claim);
   const isMin = /\b(min|minimum|at least|no less than)\b|الحد الأدنى|حد أدنى|لا يقل/i.test(claim);
+  const pushCount = (entity: string, value: number): CompiledTextSpec => {
+    sink.add({
+      entity, attr: 'count', value, unit: 'count',
+      exactDiscrete: true, source, layer: 'metadata', claim,
+    });
+    sink.atoms[sink.atoms.length - 1].provenance.tier = 'USER';
+    return { atoms: sink.atoms, constraints };
+  };
 
-  // Count: "door count is 9", "count of doors is 9", "عدد الأبواب 9"
-  let m = claim.match(/\b(door|window|column|item|unit)s?\s+count\s*(?:is|=|:)?\s*(\d+)\b/i)
-    ?? claim.match(/\bcount\s+of\s+(door|window|column|item|unit)s?\s*(?:is|=|:)?\s*(\d+)\b/i);
+  // Count, any noun: "lamp count is 14", "count of lamps is 14",
+  // "the contract specifies 9 doors", "عدد <أي اسم> <رقم>".
+  let m = claim.match(/\b([a-z][a-z-]*?)s?\s+count\s*(?:is|=|:)?\s*(\d+)\b/i)
+    ?? claim.match(/\bcount\s+of\s+(?:the\s+)?([a-z][a-z-]*?)\s*(?:is|=|:)?\s*(\d+)\b/i);
+  if (m && !EN_STOP_ENTITY.has(m[1].toLowerCase()))
+    return pushCount(countEntity(m[1]), Number(m[2]));
+  m = claim.match(/عدد\s+([\u0621-\u064a]+)\s*(?:هو|=|:)?\s*(\d+)/);
   if (m) {
-    sink.add({
-      entity: countEntity(m[1]), attr: 'count', value: Number(m[2]), unit: 'count',
-      exactDiscrete: true, source, layer: 'metadata', claim,
-    });
-    // User-tier provenance: relabel the structured sink atom.
-    sink.atoms[sink.atoms.length - 1].provenance.tier = 'USER';
-    return { atoms: sink.atoms, constraints };
+    const noun = stripArabicPrefixes(m[1]);
+    // Mapped count concepts bridge to the English perception label
+    // (الأبواب -> doors); unmapped nouns stay Arabic (المصابيح).
+    const bridged = entityMatchKey(noun);
+    return pushCount(bridged === noun ? noun : bridged, Number(m[2]));
   }
-  m = claim.match(/عدد\s+(الأبواب|النوافذ|الأعمدة|العناصر)\s*(?:هو|=|:)?\s*(\d+)/);
-  if (m) {
-    const ent = { 'الأبواب': 'doors', 'النوافذ': 'windows', 'الأعمدة': 'columns', 'العناصر': 'items' }[m[1]] ?? m[1];
-    sink.add({
-      entity: ent, attr: 'count', value: Number(m[2]), unit: 'count',
-      exactDiscrete: true, source, layer: 'metadata', claim,
-    });
-    sink.atoms[sink.atoms.length - 1].provenance.tier = 'USER';
-    return { atoms: sink.atoms, constraints };
-  }
+  m = claim.match(/\b(?:specifies|specify|states|requires|lists|bills?|has|have|contains?)\s+(\d+)\s+([a-z][a-z-]*?)\b/i);
+  if (m) return pushCount(countEntity(m[2]), Number(m[1]));
 
   const attrEntry = ATTR_WORDS.find(([re]) => re.test(claim));
   const numUnit = claim.match(NUM_UNIT_RE);
@@ -683,16 +760,11 @@ export function compileTextSpec(text: string, source = 'user-spec'): CompiledTex
     const value = Number(numUnit[1]);
     const unit = UNIT_WORDS[numUnit[2].toLowerCase().replace(/\s+/g, ' ')]
       ?? UNIT_WORDS[numUnit[2]] ?? numUnit[2];
-    const entityMatch = claim.match(/\b(building|room|wall|solid|model|drawing|scene|door|window)\b/i);
-    const entity = entityMatch ? entityMatch[1].toLowerCase() : 'building';
+    const entity = extractSpecEntity(claim, attr);
     if (isMax || isMin) {
-      constraints.push({
-        entity, attr, op: isMax ? '<=' : '>=', value, unit, source,
-      });
+      constraints.push({ entity, attr, op: isMax ? '<=' : '>=', value, unit, source });
     } else {
-      sink.add({
-        entity, attr, value, unit, source, layer: 'metadata', claim,
-      });
+      sink.add({ entity, attr, value, unit, source, layer: 'metadata', claim });
       sink.atoms[sink.atoms.length - 1].provenance.tier = 'USER';
     }
     return { atoms: sink.atoms, constraints };
@@ -827,7 +899,7 @@ function checkConstraint(
     return { halt: `constraint value "${c.value}" is not numeric` };
   const limit = limitNorm?.rational ?? parseRational(String(c.value));
   const matches = atoms.filter((a) => a.attr
-    && normalizeSoilKey(a.args[0] ?? '') === base.entity
+    && entityMatchKey(a.args[0] ?? '') === entityMatchKey(base.entity)
     && normalizeSoilKey(a.attr.name) === base.attr);
   if (!matches.length) {
     return {
@@ -908,6 +980,44 @@ export function auditCrossModal(input: AuditCrossModalInput): CrossModalAudit {
     atoms.push(...spec.atoms);
     constraints.push(...spec.constraints);
   }
+
+  // Dedupe identical atoms (perceivedAtoms persisted across turns +
+  // the same perception record re-compiled must not double-count as
+  // two independent sources).
+  const seenAtoms = new Set<string>();
+  const dedupedAtoms = atoms.filter((a) => {
+    const key = `${a.provenance.source}|${a.predicate}|${a.args.join(',')}|${a.polarity}`
+      + `|${a.attr ? `${a.attr.value}${a.attr.unit}±${a.attr.uncertainty ?? 0}` : ''}`;
+    if (seenAtoms.has(key)) return false;
+    seenAtoms.add(key);
+    return true;
+  });
+  atoms.length = 0;
+  atoms.push(...dedupedAtoms);
+
+  // Bind 'subject' spec atoms/constraints (no entity noun stated) to
+  // the unique measured entity for that attribute; with the brain
+  // loop's unambiguous-workspace flag, also bind a named entity that
+  // has no measurement of its own. Ambiguous -> stays unbound and
+  // the constraint honestly reports INDETERMINATE.
+  const bindEntity = (entity: string, attr: string): string => {
+    const measured = [...new Set(atoms
+      .filter((a) => a.attr && normalizeSoilKey(a.attr.name) === normalizeSoilKey(attr)
+        && entityMatchKey(a.args[0] ?? '') !== 'subject')
+      .map((a) => a.args[0]))];
+    if (measured.length !== 1) return entity;
+    if (entity === 'subject') return measured[0];
+    if (input.resolveUnambiguousEntity
+      && !atoms.some((a) => a.attr && normalizeSoilKey(a.attr.name) === normalizeSoilKey(attr)
+        && entityMatchKey(a.args[0] ?? '') === entityMatchKey(entity)))
+      return measured[0];
+    return entity;
+  };
+  for (const a of atoms) {
+    if (a.attr && entityMatchKey(a.args[0] ?? '') === 'subject')
+      a.args[0] = bindEntity('subject', a.attr.name);
+  }
+  for (const c of constraints) c.entity = bindEntity(c.entity, c.attr);
 
   const arithmeticChecks = auditBoqArithmetic(compiled.boqRows);
   const constraintChecks: ConstraintCheck[] = [];

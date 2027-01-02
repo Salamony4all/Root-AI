@@ -63,8 +63,12 @@ import { createCraftSolidState, executeCraftSolidCommand, inspectSolid, type Cra
 import {
   auditCrossModal, craftLinkGraph, createCraftLinkState,
   type AuditCrossModalInput, type CraftLinkOp, type CraftLinkWorkspace,
-  type PerceptionRecord,
+  type CrossModalAudit, type PerceptionRecord,
 } from './craftBrainBridge';
+import {
+  appendPerceivedAtoms, recordPerceptionAtoms,
+} from './craftBrainLoop';
+import type { SoilAtom } from './soilIr';
 import type { Journal } from './craftJournal';
 import {
   countDistinctDocumentFamilies,
@@ -555,6 +559,10 @@ export interface CraftWorkspaceState {
   craftSolidState?: CraftSolidState | null;
   craftBrainState?: CraftBrainState | null;
   craftLastTrack?: string | null;
+  /** Drop 3B: perceived SoilAtoms persisted across turns
+   *  (verified:false, STRUCTURED) for brain-loop reasoning. */
+  perceivedAtoms?: SoilAtom[];
+  lastAudit?: CrossModalAudit | null;
 }
 
 export function createEmptyCraftWorkspace(): CraftWorkspaceState {
@@ -642,6 +650,7 @@ export async function ingestFileIntoCraftWorkspace(
   const nextArtifacts = [...workspace.artifacts.filter((a) => a.fileName !== artifact.fileName), artifact].slice(-8);
   return {
     workspace: {
+      ...workspace,
       artifacts: nextArtifacts,
       activeArtifactId: artifact.id,
       groundedKnowledge: workspace.groundedKnowledge ?? [],
@@ -1284,6 +1293,8 @@ export async function executeCraftCommand(
     craftSolidState: workspaceInput.craftSolidState ?? null,
     craftBrainState: workspaceInput.craftBrainState ?? null,
     craftLastTrack: workspaceInput.craftLastTrack ?? null,
+    perceivedAtoms: [...(workspaceInput.perceivedAtoms ?? [])],
+    lastAudit: workspaceInput.lastAudit ?? null,
   };
 
 
@@ -1338,12 +1349,18 @@ export async function executeCraftCommand(
             ...(Array.isArray(args.textClaims) ? args.textClaims as string[] : []),
           ],
           constraints,
-          atoms: (workspace.groundedKnowledge ?? []).flatMap((g) => g.soilAtoms ?? []),
+          atoms: [
+            ...(workspace.groundedKnowledge ?? []).flatMap((g) => g.soilAtoms ?? []),
+            ...(workspace.perceivedAtoms ?? []),
+          ],
         };
       };
       if (cmd === 'audit.cross_modal') {
         const audit = auditCrossModal(gatherAuditInput(intent.args));
         brainState().lastAuditVerdict = audit.verdict;
+        workspace.lastAudit = audit;
+        appendPerceivedAtoms(workspace,
+          audit.atoms.filter((a) => a.provenance.tier === 'STRUCTURED'));
         summary = `${audit.summaryEn}\n${audit.summaryAr}`;
         report = {
           ok: audit.verdict !== 'HALT', verdict: audit.verdict,
@@ -1635,16 +1652,18 @@ export async function executeCraftCommand(
       for (const a of arts) {
         const rgba = a.mimeType === 'image/png' ? decodePngRgba(a.bytes) ?? undefined : undefined;
         const ing = await ingestFileIntoCraftWorkspace(ws, a.fileName, a.bytes, cmd, rgba);
-        ws = { ...ing.workspace, craftArtState: workspace.craftArtState, craftCodeState: workspace.craftCodeState, craftScene3dState: workspace.craftScene3dState, craftVisionState: workspace.craftVisionState, craftPdfState: workspace.craftPdfState, craftSolidState: workspace.craftSolidState, craftBrainState: workspace.craftBrainState, craftLastTrack: workspace.craftLastTrack };
+        ws = { ...ing.workspace, craftArtState: workspace.craftArtState, craftCodeState: workspace.craftCodeState, craftScene3dState: workspace.craftScene3dState, craftVisionState: workspace.craftVisionState, craftPdfState: workspace.craftPdfState, craftSolidState: workspace.craftSolidState, craftBrainState: workspace.craftBrainState, craftLastTrack: workspace.craftLastTrack, perceivedAtoms: workspace.perceivedAtoms, lastAudit: workspace.lastAudit };
         last = ing.artifact;
       }
       if (perception) {
         if (last) last.perception = perception;
         const brain = brainState();
         brain.perception = [...brain.perception.filter((p) => p.tool !== perception!.tool), perception].slice(-12);
-        ws = { ...ws, craftBrainState: brain };
+        // Drop 3B: persist perceived SoilAtoms across turns.
+        recordPerceptionAtoms(workspace, perception);
+        ws = { ...ws, craftBrainState: brain, perceivedAtoms: workspace.perceivedAtoms, lastAudit: workspace.lastAudit };
       } else if (workspace.craftBrainState) {
-        ws = { ...ws, craftBrainState: workspace.craftBrainState };
+        ws = { ...ws, craftBrainState: workspace.craftBrainState, perceivedAtoms: workspace.perceivedAtoms, lastAudit: workspace.lastAudit };
       }
       const proofHash = last?.sha256 ?? await sha256Hex(`${cmd}:${summary}`);
       return {
@@ -3273,6 +3292,8 @@ export function serializeCraftWorkspaceForRpc(workspace: CraftWorkspaceState): R
     craftSolidState: workspace.craftSolidState ?? null,
     craftBrainState: workspace.craftBrainState ?? null,
     craftLastTrack: workspace.craftLastTrack ?? null,
+    perceivedAtoms: workspace.perceivedAtoms ?? [],
+    lastAudit: workspace.lastAudit ?? null,
   };
 }
 
@@ -3352,6 +3373,9 @@ export function hydrateCraftWorkspaceFromRpc(raw: unknown): CraftWorkspaceState 
     craftSolidState: (r.craftSolidState as CraftSolidState | null | undefined) ?? null,
     craftBrainState: (r.craftBrainState as CraftBrainState | null | undefined) ?? null,
     craftLastTrack: typeof r.craftLastTrack === 'string' ? r.craftLastTrack : null,
+    perceivedAtoms: Array.isArray(r.perceivedAtoms)
+      ? (r.perceivedAtoms as SoilAtom[]) : [],
+    lastAudit: (r.lastAudit as CrossModalAudit | null | undefined) ?? null,
   };
 }
 

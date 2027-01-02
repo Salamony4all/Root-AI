@@ -414,6 +414,7 @@ import {
   parseCraftCommandIntent,
 } from './craftRuntime';
 import { extractCandidateDatalogSentences } from './craftGrounder';
+import { tryResolveWithBrainLoop } from './craftBrainLoop';
 import {
   decomposeArabicParticipleCandidates,
   synthesizeMorphWord,
@@ -4636,6 +4637,33 @@ async function processDialogueTurnCore(
         },
         nextState,
       };
+    }
+
+    // Drop 3B brain->body: plain EN/AR follow-ups over persisted
+    // perceived atoms; gaps dispatch <=2 Craft tools; else null.
+    const brainLoop = await tryResolveWithBrainLoop(originalRawInput,
+      nextState.craftWorkspace ?? createEmptyCraftWorkspace(), async (tool, ws) => {
+        const intent = parseCraftCommandIntent(`/craft ${tool}`, ws);
+        if (!intent) return { workspace: ws, ok: false };
+        const out = await executeCraftCommand(intent, ws, params.craftExecFetcher ?? fetchCraftSandboxExec);
+        return { workspace: out.workspace, ok: out.status !== 'HALTED', summary: out.summaryText };
+      });
+    if (brainLoop) {
+      nextState = { ...nextState, craftWorkspace: brainLoop.workspace };
+      const h = brainLoop.audit?.proofSha256 ?? await sealDialogueTurn({ mode: 'BRAIN_LOOP', input: originalRawInput });
+      return { userMessage, nextState, assistantMessage: {
+        id: `A-${turnNum}-${now}`, role: 'assistant', text: brainLoop.answerEn,
+        arabicText: brainLoop.answerAr, speechAct: 'TOOL_COMMAND',
+        arabicIR: 'CRAFT_BRAIN_LOOP', proofHash: h, parentFactHashes,
+        status: brainLoop.verdict === 'HALT' ? 'HALTED' : 'OK',
+        thinkingTrace: buildToolThinkingTrace({ durationMs: elapsedMs(),
+          rawInput: originalRawInput, arabicIR: 'حَلْقَةُ الدِّمَاغِ وَالْجَسَدِ',
+          halted: brainLoop.verdict === 'HALT', toolName: 'craft.brain_loop',
+          guardSummary: `${brainLoop.verdict} · verified: false · autonomous [${brainLoop.autonomousTrace.map((t) => t.tool).join(', ') || 'none'}]`,
+          datalogSteps: brainLoop.autonomousTrace.map((t) => `${t.tool} on ${t.artifactId}: ${t.reason} -> ${t.atomCount} atom(s)`),
+          parentHashes: parentFactHashes, outputHash: h }),
+        durationMs: elapsedMs(), timestamp: Date.now(),
+      } };
     }
 
     // 0.0-GH LIVE GITHUB CONNECTOR & REACTIVE EXECUTION LOOP

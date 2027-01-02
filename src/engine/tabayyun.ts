@@ -57,10 +57,28 @@ const STATE_PRED = new Set(['status', 'state', 'phase', 'mode', 'حالة', 'و�
 const VAGUE = new Set(['it', 'this', 'that', 'they', 'he', 'she', 'unknown', 'something', 'هذا', 'هذه', 'ذلك', 'تلك', 'هو', 'هي', 'هم', 'شيء']);
 const VAGUE_PRED = new Set(['related_to', 'associated_with', 'linked_to', 'مرتبط', 'علاقة']);
 
+/** Cross-lingual concept bridge: Arabic entity nouns that name the
+ *  same concept as an English perception label canonicalise to that
+ *  label, so a spec about البرج / الأبواب compares against perception
+ *  atoms labelled tower / doors. Unmapped Arabic nouns stay Arabic —
+ *  honestly separate, never guessed. This is a concept equivalence
+ *  table, not an entity-extraction whitelist: extraction itself is
+ *  structural grammar (craftBrainBridge.compileTextSpec). */
+const ENTITY_BRIDGE: Record<string, string> = {
+  'أبواب': 'doors', 'ابواب': 'doors', 'نوافذ': 'windows', 'أعمدة': 'columns',
+  'اعمدة': 'columns', 'عناصر': 'items', 'برج': 'tower', 'مبنى': 'building',
+  'رافعة': 'crane', 'جدار': 'wall', 'غرفة': 'room', 'نموذج': 'model',
+  'مخطط': 'drawing', 'مجسم': 'solid', 'مشهد': 'scene', 'صورة': 'image',
+  'فاتورة': 'invoice', 'جدول': 'table',
+};
 export function canonEntity(s: string): string {
-  return normalizeSoilKey(s.replace(/[\u064b-\u0652]/g, ''))
+  const stripped = normalizeSoilKey(s.replace(/[\u064b-\u0652]/g, ''))
     .split('_').map((w) => (w.startsWith('ال') && w.length > 3 ? w.slice(2) : w)).join('_');
+  return ENTITY_BRIDGE[stripped] ?? stripped;
 }
+/** Shared cross-lingual entity match key (Arabic spec entity vs
+ *  English perception label). */
+export const entityMatchKey = canonEntity;
 export function canonPredicate(p: string): string {
   const k = normalizeSoilKey(p.replace(/[\u064b-\u0652]/g, ''));
   return PRED_ALIAS[k] ?? PRED_ALIAS[p.trim()] ?? k;
