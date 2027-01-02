@@ -374,7 +374,7 @@ export function WorkspaceDrawer({
                   Skills ({activeSkillCount} active)
                 </h3>
                 <p className="mb-3 text-sm text-slate-500 dark:text-slate-400">
-                  Uploaded SKILL.md and .mdc files are compiled into declarative directives and guards. Skill code is never executed.
+                  Uploaded SKILL.md and .mdc files are compiled into declarative directives and guards. Skill code is never executed. Skills that require tools grow pending branches in chat: install there, then /skill-tools approve all.
                 </p>
                 {installedSkills.length === 0 && learnedSkills.length === 0 ? (
                   <p className="text-sm text-slate-500 dark:text-slate-400">No skills installed. Search in chat with /skill-search &lt;topic&gt;, then explicitly install a candidate.</p>

@@ -45,8 +45,8 @@ import {
 } from './src/server/githubService';
 import { handleCraftJsonRpcRequest } from './src/engine/craftMcpBridge';
 import {
-  CRAFT_TOOL_REGISTRY,
   createEmptyCraftWorkspace,
+  getCraftToolRegistry,
   executeMcpToolCall,
   hydrateCraftWorkspaceFromRpc,
 } from './src/engine/craftRuntime';
@@ -160,9 +160,17 @@ async function startServer() {
     express.json({ limit: '4mb' }),
     async (req, res) => {
       try {
+        const rpcWorkspaceRaw =
+          (req.body as { params?: { _workspace?: unknown; workspace?: unknown } })
+            ?.params?._workspace ??
+          (req.body as { params?: { workspace?: unknown } })?.params?.workspace;
         const rpcRes = await handleCraftJsonRpcRequest(
           req.body,
-          CRAFT_TOOL_REGISTRY,
+          getCraftToolRegistry(
+            rpcWorkspaceRaw
+              ? hydrateCraftWorkspaceFromRpc(rpcWorkspaceRaw)
+              : createEmptyCraftWorkspace()
+          ),
           async (mcpName, args, ctx) => {
             const workspace = ctx?.workspace
               ? hydrateCraftWorkspaceFromRpc(ctx.workspace)

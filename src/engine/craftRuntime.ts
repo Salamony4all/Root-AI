@@ -72,6 +72,11 @@ import { solveLpExact, solveCpmSchedule, solveNest2d } from './craftSolvers';
 import { simulateStability, simulateTruss2d } from './craftSim';
 import { solveFinanceExact, simulateBeam, solveAssignmentExact } from './craftBranches';
 import { normalizeToMizanIR } from './irNormalizer';
+import {
+  renderBranchStepCommand, skillBranchToolDefs,
+  type SkillToolBranch,
+} from './skillToolBranches';
+export type { SkillToolBranch } from './skillToolBranches';
 import { DEFAULT_LEXICON } from './lexicon';
 import type { SoilAtom } from './soilIr';
 import type { Journal } from './craftJournal';
@@ -576,6 +581,20 @@ export interface CraftWorkspaceState {
    *  (verified:false, STRUCTURED) for brain-loop reasoning. */
   perceivedAtoms?: SoilAtom[];
   lastAudit?: CrossModalAudit | null;
+  /** Skill-grown branch tools (pending until user approval). */
+  skillToolBranches?: SkillToolBranch[];
+}
+
+/** Base primitive names a skill branch may compose. */
+export const CRAFT_PRIMITIVE_NAMES: ReadonlySet<string> = new Set(
+  CRAFT_TOOL_REGISTRY.map((t) => t.name)
+);
+
+/** Live registry: 83 base primitives + approved skill branches (dynamic). */
+export function getCraftToolRegistry(
+  workspace?: CraftWorkspaceState | null
+): CraftToolDef[] {
+  return [...CRAFT_TOOL_REGISTRY, ...skillBranchToolDefs(workspace?.skillToolBranches)];
 }
 
 export function createEmptyCraftWorkspace(): CraftWorkspaceState {
@@ -791,6 +810,15 @@ export function parseCraftCommandIntent(
     if (/^(?:craft\.)?inspect(?:\s|$)/i.test(body)) {
       const fn = body.replace(/^(?:craft\.)?inspect\s*/i, '').trim();
       return { kind: 'INSPECT', fileName: fn || undefined };
+    }
+    const branchHead = body.match(/^(skill\.[a-z0-9_-]+\.[a-z0-9_]+)(?:\s+([\s\S]+))?$/i);
+    if (branchHead && (workspace?.skillToolBranches ?? []).some(
+      (b) => b.name === branchHead[1].toLowerCase())) {
+      const rest = (branchHead[2] ?? '').trim();
+      const kv = parseKeyValues(rest);
+      const args: Record<string, unknown> = { ...kv };
+      if (!args.spec && rest && !/^\w+=/.test(rest)) args.spec = rest;
+      return { kind: 'ARTCRAFT', command: branchHead[1].toLowerCase(), args };
     }
     const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines|undistort|calibrate_3d|align_fft|stereo_depth|inverse_fit)|pdf\.(?:extract_tables|extract_vectors|extract|inspect)|solid3d\.(?:pipe|inspect|export|render|blueprint)|cad\.extrude|audit\.cross_modal|solve\.(?:lp|cpm|nest2d|finance|assign)|sim\.(?:stability|truss2d|beam)|craft\.(?:undo|redo|history|link))(?:\s+([\s\S]+))?$/i);
     if (artMatch) {
@@ -1465,8 +1493,58 @@ export async function executeCraftCommand(
     craftLastTrack: workspaceInput.craftLastTrack ?? null,
     perceivedAtoms: [...(workspaceInput.perceivedAtoms ?? [])],
     lastAudit: workspaceInput.lastAudit ?? null,
+    skillToolBranches: [...(workspaceInput.skillToolBranches ?? [])],
   };
 
+
+  // 0. ARTCRAFT tracks: code / motion / visual / cad / journal
+  if (intent.kind === 'ARTCRAFT' && intent.command.startsWith('skill.')) {
+    const branch = (workspace.skillToolBranches ?? []).find(
+      (b) => b.name === intent.command);
+    if (!branch || branch.status !== 'approved') {
+      const proofHash = await sha256Hex(`skill-branch-halt:${intent.command}`);
+      return {
+        status: 'HALTED',
+        summaryText: branch
+          ? `Skill branch ${branch.name} is pending approval (skill ${branch.skillSlug}, source ${branch.source}). Approve it first: /skill-tools approve ${branch.name}`
+          : `Unknown skill branch ${intent.command}. Install a skill that requires it, then approve with /skill-tools approve <name>.`,
+        arabicHeadline: 'فَرْعُ مَهَارَةٍ بِانْتِظَارِ الْمُوَافَقَةِ',
+        toolName: intent.command,
+        workspace,
+        suggestedActions: [{ label: 'List skill tools', prompt: '/skill-tools' }],
+        proofHash,
+      };
+    }
+    const spec = typeof intent.args.spec === 'string' ? intent.args.spec : '';
+    let ws = workspace;
+    const stepLines: string[] = [];
+    let lastArtifact: CraftArtifact | undefined;
+    let halted = false;
+    for (const step of branch.steps) {
+      const rendered = renderBranchStepCommand(step, spec);
+      const stepIntent = parseCraftCommandIntent(`/craft ${rendered}`, ws);
+      if (!stepIntent || stepIntent.kind === 'EXEC_JS') { halted = true;
+        stepLines.push(`• ${step.tool}: HALTED (unparseable step)`); break; }
+      const out = await executeCraftCommand(stepIntent, ws, execFetcher);
+      ws = out.workspace;
+      if (out.artifact) lastArtifact = out.artifact;
+      stepLines.push(`• ${step.tool}: ${out.status} — ${out.summaryText.split('\n')[0]}`);
+      if (out.status !== 'VERIFIED') { halted = true; break; }
+    }
+    const proofHash = await sha256Hex(
+      `skill-branch:${branch.branchSha256}:${spec}:${stepLines.join('|')}`);
+    return {
+      status: halted ? 'HALTED' : 'VERIFIED',
+      summaryText:
+        `Skill branch ${branch.name} (${branch.origin}, skill ${branch.skillSlug} sha ${branch.skillSha256.slice(0, 12)}…, source ${branch.source}, verified: false):\n${stepLines.join('\n')}`,
+      arabicHeadline: 'فَرْعُ أَدَاةٍ مِنْ مَهَارَةٍ',
+      toolName: branch.name,
+      workspace: ws,
+      artifact: lastArtifact,
+      suggestedActions: [{ label: 'List skill tools', prompt: '/skill-tools' }],
+      proofHash,
+    };
+  }
 
   // 0. ARTCRAFT tracks: code / motion / visual / cad / journal
   if (intent.kind === 'ARTCRAFT') {
@@ -2072,15 +2150,16 @@ export async function executeCraftCommand(
   // 1. TOOLS REGISTRY
   if (intent.kind === 'TOOLS') {
     const q = intent.query?.toLowerCase() ?? '';
+    const registry = getCraftToolRegistry(workspace);
     const filtered = q
-      ? CRAFT_TOOL_REGISTRY.filter(
+      ? registry.filter(
           (t) =>
             t.name.toLowerCase().includes(q) ||
             t.description.toLowerCase().includes(q) ||
             t.pillar.toLowerCase().includes(q) ||
             t.inspiredBy.toLowerCase().includes(q)
         )
-      : [...CRAFT_TOOL_REGISTRY];
+      : [...registry];
 
     const byPillar: Record<'EYES' | 'HANDS' | 'LEGS', CraftToolDef[]> = {
       EYES: [],
@@ -2859,7 +2938,7 @@ export async function executeCraftCommand(
 
   // 10F. MCP.BRIDGE (LEGS — Storytold Best-Practice MCP / JSON-RPC 2.0 Connector)
   if (intent.kind === 'MCP_BRIDGE') {
-    let rpcTools = listMcpTools(CRAFT_TOOL_REGISTRY, { compact: intent.compact });
+    let rpcTools = listMcpTools(getCraftToolRegistry(workspace), { compact: intent.compact });
     let liveEndpointStatus = 'local-in-process';
     let rpcDigest = await sha256Hex(rpcTools.map((t) => t.name).join(','));
 
@@ -3157,6 +3236,7 @@ export async function executeCraftCommand(
           } else {
             const merged = [...workspace.artifacts.filter((a) => a.fileName !== producedArtifact!.fileName), producedArtifact].slice(-8);
             nextWorkspace = {
+              ...workspace,
               artifacts: merged,
               activeArtifactId: producedArtifact.id,
               groundedKnowledge: workspace.groundedKnowledge ?? [],
@@ -3684,6 +3764,7 @@ export function serializeCraftWorkspaceForRpc(workspace: CraftWorkspaceState): R
     craftLastTrack: workspace.craftLastTrack ?? null,
     perceivedAtoms: workspace.perceivedAtoms ?? [],
     lastAudit: workspace.lastAudit ?? null,
+    skillToolBranches: workspace.skillToolBranches ?? [],
   };
 }
 
@@ -3766,6 +3847,8 @@ export function hydrateCraftWorkspaceFromRpc(raw: unknown): CraftWorkspaceState 
     perceivedAtoms: Array.isArray(r.perceivedAtoms)
       ? (r.perceivedAtoms as SoilAtom[]) : [],
     lastAudit: (r.lastAudit as CrossModalAudit | null | undefined) ?? null,
+    skillToolBranches: Array.isArray(r.skillToolBranches)
+      ? (r.skillToolBranches as SkillToolBranch[]) : [],
   };
 }
 
@@ -4164,6 +4247,12 @@ export async function executeMcpToolCall(
     }
 
     default: {
+      const branch = (workingWs.skillToolBranches ?? []).find(
+        (b) => b.status === 'approved' &&
+          b.name.toLowerCase().replace(/[^a-z0-9]+/g, '_') === mcpName);
+      if (branch) {
+        return runIntent({ kind: 'ARTCRAFT', command: branch.name, args });
+      }
       const artCmd = mcpName.replace(/^(scene3d|solid3d|vision|code|motion|visual|cad|craft|pdf|audit|solve|sim)_/, '$1.');
       if (/^(code|motion|visual|cad)\.(generate|create|edit|verify|export|extrude)$/.test(artCmd) || /^scene3d\.(create|edit|render|export|inspect)$/.test(artCmd) || /^vision\.(create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines|undistort|calibrate_3d|align_fft|stereo_depth|inverse_fit)$/.test(artCmd) || /^pdf\.(extract|extract_tables|extract_vectors|inspect)$/.test(artCmd) || /^solid3d\.(pipe|inspect|export|render|blueprint)$/.test(artCmd) ||
           /^craft\.(undo|redo|history|link)$/.test(artCmd) || /^audit\.cross_modal$/.test(artCmd) ||

@@ -32,6 +32,13 @@ export interface GithubRepoInspectPayload {
     content: string;
     sha256: string;
   };
+  /** Nested skill files under skills folders and .mdc files, ranked. */
+  discoveredSkillFiles?: Array<{
+    path: string;
+    rawUrl: string;
+    content: string;
+    sha256: string;
+  }>;
   readmeExcerpt?: string;
 }
 
@@ -164,6 +171,46 @@ export async function fetchAllowlistedGithubUrl(
   };
 }
 
+export interface GithubTreeEntry { path: string; type: string; size?: number }
+
+/**
+ * Rank nested skill/instruction files from a recursive git tree.
+ * Root priority files first, then skills/ folders, then shallowest path.
+ * Pure + deterministic; caps depth/size and skips vendored trees.
+ */
+export function selectNestedSkillPaths(
+  entries: GithubTreeEntry[],
+  cap = 8
+): string[] {
+  const rank = (path: string): number => {
+    const base = path.split('/').pop()?.toLowerCase() ?? '';
+    const depth = path.split('/').length - 1;
+    let score = depth * 10;
+    if (depth === 0) score -= 100;
+    if (/(^|\/)skills?\//i.test(path)) score -= 40;
+    if (base === 'skill.md') score -= 30;
+    else if (base === 'agents.md') score -= 25;
+    else if (base.endsWith('.mdc')) score -= 15;
+    else if (base === 'claude.md') score -= 10;
+    return score;
+  };
+  return entries
+    .filter((e) => e.type === 'blob' || e.type === 'file')
+    .filter((e) => {
+      const base = e.path.split('/').pop()?.toLowerCase() ?? '';
+      const isSkill =
+        base === 'skill.md' || base === 'agents.md' || base === 'claude.md' ||
+        base.endsWith('.mdc');
+      const depth = e.path.split('/').length - 1;
+      return isSkill && depth <= 6 &&
+        !/(^|\/)(node_modules|vendor|\.git|dist|build)\//i.test(e.path) &&
+        (e.size === undefined || (e.size >= 80 && e.size <= 60_000));
+    })
+    .sort((a, b) => rank(a.path) - rank(b.path) || a.path.localeCompare(b.path))
+    .slice(0, cap)
+    .map((e) => e.path);
+}
+
 export async function inspectGithubRepository(
   owner: string,
   repo: string,
@@ -221,22 +268,50 @@ export async function inspectGithubRepository(
   const fileNamesLower = new Map(
     rootFiles.filter((f) => f.type === 'file').map((f) => [f.name.toLowerCase(), f])
   );
-  let discoveredSkillFile: GithubRepoInspectPayload['discoveredSkillFile'];
-  for (const candidate of PRIORITY_INSTRUCTION_FILES) {
-    const found = fileNamesLower.get(candidate.toLowerCase());
-    if (!found || found.size < 80) continue;
-    const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(defaultBranch)}/${found.path}`;
+  type SkillFile = NonNullable<GithubRepoInspectPayload['discoveredSkillFile']>;
+  const fetchSkillFile = async (path: string): Promise<SkillFile | undefined> => {
+    const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(defaultBranch)}/${path.split('/').map(encodeURIComponent).join('/')}`;
     const rawOut = await fetchAllowlistedGithubUrl(rawUrl);
     if (rawOut.ok && rawOut.bodyText.trim().length >= 80) {
-      discoveredSkillFile = {
-        path: found.path,
+      return {
+        path,
         rawUrl: rawOut.finalUrl,
         content: rawOut.bodyText,
         sha256: computeServerSha256(rawOut.bodyText),
       };
-      break;
+    }
+    return undefined;
+  };
+
+  // Nested discovery: recursive git tree finds skills/*/SKILL.md etc.
+  let discoveredSkillFiles: SkillFile[] = [];
+  const treeOut = await fetchAllowlistedGithubUrl(
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(defaultBranch)}?recursive=1`
+  );
+  if (treeOut.ok) {
+    try {
+      const tree = JSON.parse(treeOut.bodyText) as { tree?: GithubTreeEntry[] };
+      const paths = selectNestedSkillPaths(tree.tree ?? []);
+      for (const path of paths) {
+        const file = await fetchSkillFile(path);
+        if (file) discoveredSkillFiles.push(file);
+      }
+    } catch {
+      // Fall through to root-only discovery below.
     }
   }
+  if (discoveredSkillFiles.length === 0) {
+    for (const candidate of PRIORITY_INSTRUCTION_FILES) {
+      const found = fileNamesLower.get(candidate.toLowerCase());
+      if (!found || found.size < 80) continue;
+      const file = await fetchSkillFile(found.path);
+      if (file) {
+        discoveredSkillFiles = [file];
+        break;
+      }
+    }
+  }
+  const discoveredSkillFile = discoveredSkillFiles[0];
 
   let readmeExcerpt: string | undefined;
   const readmeEntry = fileNamesLower.get('readme.md');
@@ -266,6 +341,7 @@ export async function inspectGithubRepository(
       topics: topicsRaw.slice(0, 8),
       rootFiles: rootFiles.slice(0, 40),
       discoveredSkillFile,
+      discoveredSkillFiles,
       readmeExcerpt,
     },
   };

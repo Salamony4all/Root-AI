@@ -414,7 +414,15 @@ import {
   fetchCraftSandboxExec,
   ingestFileIntoCraftWorkspace,
   parseCraftCommandIntent,
+  CRAFT_PRIMITIVE_NAMES,
+  getCraftToolRegistry,
 } from './craftRuntime';
+import {
+  approveSkillBranches,
+  compileSkillToolBranches,
+  rollbackSkillBranches,
+  upsertSkillBranches,
+} from './skillToolBranches';
 import { extractCandidateDatalogSentences } from './craftGrounder';
 import { appendPerceivedAtoms, tryResolveWithBrainLoop } from './craftBrainLoop';
 import {
@@ -4659,7 +4667,7 @@ async function processDialogueTurnCore(
 
     // Drop 3B brain->body: plain EN/AR follow-ups over persisted
     // perceived atoms; gaps dispatch <=2 Craft tools; else null.
-    const brainLoop = isSpineDirectSolver
+    const brainLoop = isSpineDirectSolver || originalRawInput.trim().startsWith('/')
       ? null
       : await tryResolveWithBrainLoop(originalRawInput,
           nextState.craftWorkspace ?? createEmptyCraftWorkspace(), async (tool, ws) => {
@@ -4726,11 +4734,24 @@ async function processDialogueTurnCore(
             tags: Array.from(new Set([...parsedSkill.frontmatter.tags, ...extraTags])),
           },
         };
+        const currentSkills = nextState.installedSkills ?? existingSkills;
         const updated = [
-          ...existingSkills.filter((s) => s.slug !== enrichedSkill.slug),
+          ...currentSkills.filter((s) => s.slug !== enrichedSkill.slug),
           enrichedSkill,
         ];
-        nextState = { ...nextState, installedSkills: updated };
+        const compiled = await compileSkillToolBranches(
+          enrichedSkill, CRAFT_PRIMITIVE_NAMES,
+          `${opts.owner}/${opts.repo}`);
+        const ws = nextState.craftWorkspace ?? createEmptyCraftWorkspace();
+        nextState = {
+          ...nextState,
+          installedSkills: updated,
+          craftWorkspace: {
+            ...ws,
+            skillToolBranches: upsertSkillBranches(
+              ws.skillToolBranches, compiled.branches),
+          },
+        };
         return enrichedSkill;
       };
 
@@ -5194,15 +5215,23 @@ async function processDialogueTurnCore(
       // ORG_OR_USER or REPO response
       const activeRepoData = resp.activeRepo;
       let compiledSkill: InstalledMarkdownSkill | undefined;
-      if (activeRepoData?.discoveredSkillFile) {
-        compiledSkill = await upsertRepoSkill({
-          markdown: activeRepoData.discoveredSkillFile.content,
-          fallbackName: `${activeRepoData.repo} ${activeRepoData.discoveredSkillFile.path}`,
-          owner: activeRepoData.owner,
-          repo: activeRepoData.repo,
-          language: activeRepoData.language,
-          topics: activeRepoData.topics,
+      const nestedSkillFiles = activeRepoData?.discoveredSkillFiles?.length
+        ? activeRepoData.discoveredSkillFiles
+        : activeRepoData?.discoveredSkillFile
+          ? [activeRepoData.discoveredSkillFile]
+          : [];
+      const nestedInstalled: InstalledMarkdownSkill[] = [];
+      for (const skillFile of nestedSkillFiles.slice(0, 8)) {
+        const installed = await upsertRepoSkill({
+          markdown: skillFile.content,
+          fallbackName: `${activeRepoData!.repo} ${skillFile.path}`,
+          owner: activeRepoData!.owner,
+          repo: activeRepoData!.repo,
+          language: activeRepoData!.language,
+          topics: activeRepoData!.topics,
         });
+        nestedInstalled.push(installed);
+        if (!compiledSkill) compiledSkill = installed;
       }
 
       // Preserve org-level repository catalog when drilling into a child repository of the same owner
@@ -5261,8 +5290,10 @@ async function processDialogueTurnCore(
           ? `Connected live GitHub connector to ${resp.kind === 'ORG_OR_USER' ? resp.profileName : resp.owner} (${resp.canonicalUrl}) — indexed ${resp.repos.length} public repositor${resp.repos.length === 1 ? 'y' : 'ies'}.`
           : `Connected live GitHub repository ${activeRepoData.fullName} (${activeRepoData.language}, ★${activeRepoData.stars.toLocaleString()}, branch ${activeRepoData.defaultBranch}).`;
 
+      const pendingBranches = (nextState.craftWorkspace?.skillToolBranches ?? [])
+        .filter((b) => b.status === 'pending');
       const skillSection = compiledSkill
-        ? `\n\nAuto-discovered ${activeRepoData?.discoveredSkillFile?.path} in ${activeRepoData?.fullName} → compiled into active skill ${compiledSkill.slug} (${compiledSkill.directives.length} rule(s), ${compiledSkill.compiledGuards?.length ?? 0} executable guard(s), ${compiledSkill.workflowSteps.length} workflow step(s)).`
+        ? `\n\nAuto-discovered ${nestedSkillFiles.length} skill file(s) in ${activeRepoData?.fullName} (${nestedSkillFiles.map((f) => f.path).join(', ')}) → compiled into active skill(s) ${nestedInstalled.map((sk) => sk.slug).join(', ')} (${compiledSkill.directives.length} rule(s), ${compiledSkill.compiledGuards?.length ?? 0} executable guard(s)).${pendingBranches.length ? ` Skill-required tool branch(es) pending your approval: ${pendingBranches.map((b) => `${b.name} [${b.steps.map((st) => st.tool).join(' -> ')}]`).join('; ')}. Approve with /skill-tools approve all — branches compose existing primitives only, no skill code runs.` : ''}`
         : '';
 
       const reposSection =
@@ -5956,6 +5987,52 @@ async function processDialogueTurnCore(
   // ==========================================================================
   if (!params._isParagraphChild) {
     const activeInstalledSkills = params.state.installedSkills ?? [];
+    const skillToolsCmd = originalRawInput.trim().match(
+      /^\/skill-tools(?:\s+(approve|rollback|list)(?:\s+(\S+))?)?\s*$/i);
+    if (skillToolsCmd) {
+      const action = (skillToolsCmd[1] ?? 'list').toLowerCase();
+      const target = skillToolsCmd[2] ?? 'all';
+      const ws = nextState.craftWorkspace ?? createEmptyCraftWorkspace();
+      const isAr = isArabicText(originalRawInput);
+      let branches = ws.skillToolBranches ?? [];
+      let note = '';
+      if (action === 'approve') {
+        const res = approveSkillBranches(branches, target);
+        branches = res.branches;
+        note = res.approved.length
+          ? `Approved ${res.approved.length} skill branch(es): ${res.approved.map((b) => b.name).join(', ')}. Live tool count is now ${getCraftToolRegistry({ ...ws, skillToolBranches: branches }).length} (83 base + approved branches), synced to MCP. Use one with /craft <name> spec="...".`
+          : `No pending skill branch matched "${target}".`;
+      } else if (action === 'rollback') {
+        const res = rollbackSkillBranches(branches, target);
+        branches = res.branches;
+        note = res.removed.length
+          ? `Rolled back ${res.removed.length} skill branch(es): ${res.removed.map((b) => b.name).join(', ')}. Live tool count is now ${getCraftToolRegistry({ ...ws, skillToolBranches: branches }).length}.`
+          : `No skill branch matched "${target}".`;
+      }
+      nextState = { ...nextState, craftWorkspace: { ...ws, skillToolBranches: branches } };
+      const lines = branches.map((b) =>
+        `• ${b.name} [${b.status}] ${b.steps.map((st) => st.tool).join(' -> ')} · skill ${b.skillSlug} · source ${b.source} · sha ${b.branchSha256.slice(0, 12)}…`);
+      const h = await sealDialogueTurn({
+        mode: 'SKILL_TOOLS', action, target,
+        branches: branches.map((b) => `${b.name}:${b.status}`),
+      });
+      return {
+        userMessage,
+        assistantMessage: {
+          id: `A-${turnNum}-${now}`, role: 'assistant',
+          text: (note ? note + '\n\n' : '') + (branches.length
+            ? `${isAr ? 'فروع أدوات المهارات' : 'Skill tool branches'} (${branches.filter((b) => b.status === 'approved').length} approved / ${branches.length} total; live tools ${getCraftToolRegistry(nextState.craftWorkspace).length}):\n${lines.join('\n')}\n\nApprove: /skill-tools approve <name|all> · Rollback: /skill-tools rollback <slug|name>. Branches compose existing primitives only; no skill code or shell ever runs.`
+            : 'No skill tool branches yet. Install a skill that declares required tools (mizan-tools block, "- tool name: a -> b" line, or a workflow naming existing tools), then approve here.'),
+          speechAct: 'TOOL_COMMAND', arabicIR: 'SKILL_TOOLS', proofHash: h,
+          parentFactHashes, status: 'DEDUCED',
+          suggestedActions: branches.some((b) => b.status === 'pending')
+            ? [{ label: 'Approve all skill branches', prompt: '/skill-tools approve all' }]
+            : [],
+          durationMs: elapsedMs(), timestamp: Date.now(),
+        },
+        nextState,
+      };
+    }
     const skillCmd = parseSkillRegistryCommand(originalRawInput);
     if (skillCmd) {
       if (skillCmd.kind === 'INSTALL') {
@@ -5968,12 +6045,25 @@ async function processDialogueTurnCore(
           ...activeInstalledSkills.filter((s) => s.slug !== parsedSkill.slug),
           parsedSkill,
         ];
+        const compiledBranches = await compileSkillToolBranches(
+          parsedSkill, CRAFT_PRIMITIVE_NAMES, 'chat');
+        const wsForBranches = nextState.craftWorkspace ?? createEmptyCraftWorkspace();
         nextState = {
           ...nextState,
           installedSkills: updatedSkills,
+          craftWorkspace: {
+            ...wsForBranches,
+            skillToolBranches: upsertSkillBranches(
+              wsForBranches.skillToolBranches, compiledBranches.branches),
+          },
         };
         const ms = elapsedMs();
-        const text = `Installed Markdown skill "${parsedSkill.name}" (slug: ${parsedSkill.slug}, format: ${parsedSkill.format}) with ${parsedSkill.directives.length} rule directive(s) (${parsedSkill.directives.filter((d) => d.polarity === 'NEVER').length} NEVER, ${parsedSkill.directives.filter((d) => d.polarity === 'MUST').length} MUST), ${parsedSkill.checklistItems.length} checklist item(s), and ${parsedSkill.activeRoots.length} grounded Arabic root(s)${parsedSkill.activeRoots.length > 0 ? ` (${parsedSkill.activeRoots.join(', ')})` : ''}. Now ${updatedSkills.filter((s) => s.enabled).length} skill(s) are active across code generation, /audit-code, and /loop develop.`;
+        const branchNote = compiledBranches.branches.length
+          ? ` Skill-required tool branch(es) pending approval: ${compiledBranches.branches.map((b) => `${b.name} [${b.steps.map((st) => st.tool).join(' -> ')}]`).join('; ')}. Approve with /skill-tools approve all (compositions of existing primitives only; no skill code runs).`
+          : compiledBranches.rejected.length
+            ? ` Tool requirement(s) rejected: ${compiledBranches.rejected.map((r) => `${r.declaration}: ${r.reason}`).join('; ')}.`
+            : '';
+        const text = `Installed Markdown skill "${parsedSkill.name}" (slug: ${parsedSkill.slug}, format: ${parsedSkill.format}) with ${parsedSkill.directives.length} rule directive(s) (${parsedSkill.directives.filter((d) => d.polarity === 'NEVER').length} NEVER, ${parsedSkill.directives.filter((d) => d.polarity === 'MUST').length} MUST), ${parsedSkill.checklistItems.length} checklist item(s), and ${parsedSkill.activeRoots.length} grounded Arabic root(s)${parsedSkill.activeRoots.length > 0 ? ` (${parsedSkill.activeRoots.join(', ')})` : ''}. Now ${updatedSkills.filter((s) => s.enabled).length} skill(s) are active across code generation, /audit-code, and /loop develop.${branchNote}`;
         const trace = buildToolThinkingTrace({
           durationMs: ms,
           rawInput: originalRawInput,
@@ -6098,7 +6188,18 @@ async function processDialogueTurnCore(
             : activeInstalledSkills.map((s) =>
                 s.slug === skillCmd.slug ? { ...s, enabled: skillCmd.kind === 'ENABLE' } : s
               );
-        nextState = { ...nextState, installedSkills: updatedSkills };
+        const wsForRollback = nextState.craftWorkspace ?? createEmptyCraftWorkspace();
+        const rolledBack = skillCmd.kind === 'REMOVE'
+          ? rollbackSkillBranches(wsForRollback.skillToolBranches, skillCmd.slug)
+          : { branches: (wsForRollback.skillToolBranches ?? []).map((b) =>
+              b.skillSlug === skillCmd.slug && skillCmd.kind === 'DISABLE'
+                ? { ...b, status: 'pending' as const } : b),
+              removed: [] as typeof wsForRollback.skillToolBranches };
+        nextState = {
+          ...nextState,
+          installedSkills: updatedSkills,
+          craftWorkspace: { ...wsForRollback, skillToolBranches: rolledBack.branches },
+        };
         const actHash = await sha256Hex(
           canonicalStringify({ mode: skillCmd.kind, slug: skillCmd.slug, count: updatedSkills.length })
         );

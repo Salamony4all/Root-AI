@@ -45,6 +45,7 @@ export interface GithubRepoInspectData {
   topics: string[];
   rootFiles: GithubRootFileEntry[];
   discoveredSkillFile?: GithubFetchedFilePayload;
+  discoveredSkillFiles?: GithubFetchedFilePayload[];
   readmeExcerpt?: string;
 }
 
