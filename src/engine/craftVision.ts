@@ -34,8 +34,11 @@ import { detectLines, CraftVisionLinesHalt } from './craftVisionLines';
 import {
   alignFftVision, calibrate3dVision, undistortVision, CraftVisionGeometryHalt,
 } from './craftVisionGeometry';
+import {
+  inverseFitVision, stereoDepthVision, CraftVision3dReconHalt,
+} from './craftVision3dRecon';
 import type { Scene3DIR } from './craftScene3d';
-import type { SolidMesh } from './craftSolid3d';
+import { exportStl, type SolidMesh } from './craftSolid3d';
 
 export class CraftVisionHalt extends Error { readonly halt = true; constructor(m: string) { super(m); this.name = 'CraftVisionHalt'; } }
 const halt = (m: string): never => { throw new CraftVisionHalt(m); };
@@ -849,7 +852,7 @@ export function parseVisionSpec(spec: string): VisionImage {
 // ----------------------------------------------------------------- command
 const artifact = (name: string, ext: string, bytes: Uint8Array | string): Artifact => ({
   fileName: `${name.replace(/[^\w-]+/g, '-').slice(0, 48) || 'vision'}.${ext}`,
-  mimeType: ext === 'png' ? 'image/png' : ext === 'svg' ? 'image/svg+xml' : 'application/json',
+  mimeType: ext === 'png' ? 'image/png' : ext === 'svg' ? 'image/svg+xml' : ext === 'stl' ? 'model/stl' : 'application/json',
   bytes: typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes,
 });
 const pngOf = (img: VisionImage) => encodeRgbaToPng(new Uint8Array(img.rgba), img.width, img.height);
@@ -1316,6 +1319,71 @@ export function executeCraftVisionCommand(
           data);
       } catch (e) {
         if (e instanceof CraftVisionGeometryHalt) return halt(e.message);
+        throw e;
+      }
+    }
+    case 'vision.stereo_depth': {
+      const img = needImage();
+      let right = imageArg(args.right ?? args.rightimage ?? args.rightImage ?? args.target,
+        args.rightpngbase64 ?? args.rightPngBase64 ?? args.targetpngbase64, command);
+      if (!right && String(args.compare ?? '') === 'previous') {
+        right = state.journal.past[state.journal.past.length - 1]?.before.image ?? null;
+        if (!right) halt('vision.stereo_depth compare=previous: no previous journal image');
+      }
+      if (!right) return halt('vision.stereo_depth needs a right image (right={width,height,rgba}, rightPngBase64=, compare=previous, or a second workspace PNG)');
+      try {
+        const rectifiedRaw = String(args.rectified ?? 'true').toLowerCase();
+        const result = stereoDepthVision(img, right, {
+          focalPx: (args.focalpx ?? args.focalPx) !== undefined ? num(args.focalpx ?? args.focalPx, NaN) : undefined,
+          baselineMm: (args.baselinemm ?? args.baselineMm) !== undefined ? num(args.baselinemm ?? args.baselineMm, NaN) : undefined,
+          maxDisparity: Math.floor(num(args.maxdisparity ?? args.maxDisparity, 32)),
+          rectified: rectifiedRaw === 'auto' ? 'auto' : rectifiedRaw !== 'false',
+          exportMesh: !(String(args.exportmesh ?? args.exportMesh ?? 'true').toLowerCase() === 'false' || args.exportMesh === false),
+          seed: Math.round(num(args.seed, 1337)),
+        });
+        const next = commitVision(state, result.heatmap, 'vision.stereo_depth');
+        const { disparity: _d, depth: _z, valid: _v, heatmap: _hm, mesh, ...rest } = result;
+        const data = { ...rest, mesh };
+        return done(next,
+          `vision stereo_depth (Census+SGM): valid ${(result.validFraction * 100).toFixed(1)}%, ` +
+          `occluded ${(result.occludedFraction * 100).toFixed(1)}%, median disparity ${result.medianDisparityPx}px, ` +
+          `median depth ${result.depthStats.median}±${result.depthStats.uncertaintyAtMedian}${result.scaleUnit === 'mm' ? 'mm' : ' (relative)'}` +
+          (result.epipolar.mode === 'auto-fundamental'
+            ? `, epipolar mean error ${result.epipolar.meanErrorPx}px (${result.epipolar.inliers} inliers)` : '') +
+          (result.meshInspection
+            ? `, relief mesh watertight ${result.meshInspection.watertight} Euler ${result.meshInspection.eulerCharacteristic}` : '') +
+          ', verified: false',
+          [artifact(`${name}-depth`, 'png', pngOf(result.heatmap)),
+           artifact(`${name}-stereo-depth`, 'json', JSON.stringify(rest, null, 2)),
+           ...(mesh ? [artifact(`${name}-relief`, 'stl', exportStl(mesh, `${name}-relief`))] : [])],
+          data);
+      } catch (e) {
+        if (e instanceof CraftVision3dReconHalt) return halt(e.message);
+        throw e;
+      }
+    }
+    case 'vision.inverse_fit': {
+      const img = needImage();
+      try {
+        const result = inverseFitVision(img, {
+          kind: String(args.kind ?? 'auto').toLowerCase() as 'auto' | 'box' | 'sphere' | 'cylinder',
+          fovDeg: (args.fovdeg ?? args.fovDeg ?? args.fov) !== undefined
+            ? num(args.fovdeg ?? args.fovDeg ?? args.fov, NaN) : undefined,
+          focalPx: (args.focalpx ?? args.focalPx) !== undefined ? num(args.focalpx ?? args.focalPx, NaN) : undefined,
+          seed: Math.round(num(args.seed, 1337)),
+        });
+        const next = commitVision(state, result.image, 'vision.inverse_fit');
+        const { image: _side, fittedImage: _fit, scene, ...rest } = result;
+        const data = { ...rest, scene };
+        return done(next,
+          `vision inverse_fit: ${result.kind} silhouette IoU ${result.silhouetteIoU}, ` +
+          `edge Chamfer ${result.edgeChamferPx}px, RGB RMSE ${result.rgbRmse} (PSNR ${result.psnrDb} dB), ` +
+          `MDL ${result.mdlScore}, ${result.candidatesTried} candidate(s) tried, verified: false`,
+          [artifact(`${name}-inverse-fit`, 'png', pngOf(result.image)),
+           artifact(`${name}-inverse-fit`, 'json', JSON.stringify(rest, null, 2))],
+          data);
+      } catch (e) {
+        if (e instanceof CraftVision3dReconHalt) return halt(e.message);
         throw e;
       }
     }

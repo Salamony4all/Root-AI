@@ -278,9 +278,9 @@ import { listMcpTools } from './craftMcpBridge';
 import { planNaturalLanguageCraftGoal } from './craftPlanner';
 import { createCraftVisionState, executeCraftVisionCommand } from './craftVision';
 
-test('Drop2B wiring: registry 71, MCP compact+full, planner EN/AR, dispatch + diff align=fft', async () => {
+test('Drop2B wiring: registry 73, MCP compact+full, planner EN/AR, dispatch + diff align=fft', async () => {
   const names = CRAFT_TOOL_REGISTRY.map((t) => t.name);
-  assert.equal(names.length, 71);
+  assert.equal(names.length, 73);
   for (const n of ['vision.undistort', 'vision.calibrate_3d', 'vision.align_fft'])
     assert.ok(names.includes(n), n);
   const compact = listMcpTools(CRAFT_TOOL_REGISTRY, { compact: true }).map((t) => t.name);

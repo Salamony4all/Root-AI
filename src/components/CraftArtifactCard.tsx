@@ -473,6 +473,8 @@ export function CraftArtifactCard({ artifact, onRunCommand }: CraftArtifactCardP
           <button type="button" onClick={() => onRunCommand('/craft vision.undistort auto=true')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Undistort</button>
           <button type="button" onClick={() => onRunCommand('/craft vision.calibrate_3d')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Calibrate 3D</button>
           <button type="button" onClick={() => onRunCommand('/craft vision.align_fft compare=previous')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Align FFT</button>
+          <button type="button" onClick={() => onRunCommand('/craft vision.stereo_depth compare=previous')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Stereo Depth</button>
+          <button type="button" onClick={() => onRunCommand('/craft vision.inverse_fit kind=auto')} className="rounded border border-slate-200 px-1.5 py-0.5 dark:border-slate-700">Inverse Fit 3D</button>
         </div>
       )}
 

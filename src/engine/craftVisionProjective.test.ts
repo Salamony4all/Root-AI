@@ -202,7 +202,7 @@ test('smoke: solid3d.blueprint artifact inline; registry/planner/MCP wiring EN+A
   const names = CRAFT_TOOL_REGISTRY.map((t) => t.name);
   for (const n of ['vision.rectify', 'vision.measure', 'vision.align', 'vision.diff', 'solid3d.blueprint'])
     assert.ok(names.includes(n), `registry has ${n}`);
-  assert.equal(names.length, 71);
+  assert.equal(names.length, 73);
   const mcp = listMcpTools(CRAFT_TOOL_REGISTRY, { compact: true }).map((t) => t.name);
   for (const n of ['vision_rectify', 'vision_measure', 'vision_align', 'vision_diff', 'solid3d_blueprint'])
     assert.ok(mcp.includes(n), `compact MCP has ${n}`);

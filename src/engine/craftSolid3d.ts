@@ -1189,6 +1189,16 @@ export function executeCraftSolidCommand(
   };
   switch (command) {
     case 'solid3d.pipe': case 'solid3d.create': {
+      // Mesh handoff (vision.stereo_depth relief): install a validated
+      // watertight mesh directly as the active solid document.
+      if (args.mesh && typeof args.mesh === 'object') {
+        const mesh = args.mesh as SolidMesh;
+        assertSolid(mesh, 'solid3d.pipe mesh import');
+        return created({
+          mesh, spec: String(args.spec ?? 'imported mesh'),
+          base: { kind: 'imported_mesh', params: {} }, ops: [], selectors: [],
+        }, 'solid3d.pipe');
+      }
       const spec = String(args.spec ?? args.pipe ?? '');
       if (!spec.trim()) halt('solid3d.pipe needs args.spec');
       return created(parseSolidPipe(spec), 'solid3d.pipe');

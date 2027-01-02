@@ -541,6 +541,12 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
   if (/\b(?:auto[- ]?fix|self[- ]?heal|heal|fix)\b[\s\S]*\b(?:image|photo|render|contrast|exposure)\b|\b(?:improve|fix)\b[\s\S]*\bcontrast\b/i.test(cn) || /(?:اصلح|اصلاح)[\s\S]*تلقايي|تلقايي[\s\S]*(?:اصلح|اصلاح)|(?:حسن التباين|عالج الصورة)/.test(cn))
     return { title: 'Autonomous visual self-healing', pillar: 'HANDS', command: 'vision.auto_fix maxIters=4',
       rationale: 'Audit->repair->re-audit loop, monotonic objective rollback, before/after metrics, verified: false' };
+  if (/\b(?:stereo\s*depth|depth\s*map|disparity|stereo\s*(?:matching|vision))\b/i.test(cn) || /(?:عمق ستيريو|خريطة العمق|عمق مجسم)/.test(cn))
+    return { title: 'Stereo depth (Census + SGM)', pillar: 'EYES', command: 'vision.stereo_depth compare=previous',
+      rationale: 'Census cost + semi-global matching disparity/depth, LR occlusion mask, watertight relief mesh, verified: false' };
+  if (/\b(?:inverse\s*fit|photo\s*to\s*3d|fit\s*(?:a\s*)?(?:box|sphere|cylinder|primitive)|extract\s*(?:the\s*)?3d\s*(?:model|object))\b/i.test(cn) || /(?:استخراج ثلاثي|مطابقة عكسية|نموذج من صورة)/.test(cn))
+    return { title: 'Inverse fit photo to 3D primitive', pillar: 'HANDS', command: 'vision.inverse_fit kind=auto',
+      rationale: 'Analysis-by-synthesis Nelder-Mead silhouette/Chamfer fit, MDL primitive selection, editable scene3d/solid3d, verified: false' };
   // 0. ArtCraft tracks: code / motion / visual / CAD / journal (EN + AR)
   if (/^(?:undo|تراجع)$/i.test(c)) return { title: 'Undo last Craft edit', pillar: 'LEGS', command: 'craft.undo', rationale: 'Command journal undo with invariant re-check' };
   if (/^(?:redo|إعادة)$/i.test(c)) return { title: 'Redo Craft edit', pillar: 'LEGS', command: 'craft.redo', rationale: 'Command journal redo with invariant re-check' };
@@ -567,7 +573,7 @@ function parseSingleGoalClause(clause: string): Omit<CraftGoalStep, 'id'> | null
     return { title: 'Undistort lens (plumb-line division model)', pillar: 'HANDS', command: 'vision.undistort auto=true', rationale: 'Fitzgibbon division model, auto lambda by ED-chain straightness, RMSE before/after, verified: false' };
   if (/\b(?:calibrate\s*(?:the\s*)?(?:camera|3d)|camera\s*calibration|vanishing\s*points?|focal\s*length)\b/i.test(cn) || /(?:معايرة الكاميرا|نقاط التلاشي|البعد البؤري)/.test(cn))
     return { title: 'Calibrate 3D camera (vanishing points)', pillar: 'EYES', command: 'vision.calibrate_3d', rationale: 'Manhattan VP RANSAC -> IAC focal/K/R/FOV + cross-ratio height metrology, verified: false' };
-  if (/\b(?:fourier[- ]?mellin|fft\s*align|align\s*(?:by\s*)?fft|phase\s*correlation)\b/i.test(cn) || /(?:محاذاة فورييه|ارتباط الطور)/.test(cn))
+  if (/\b(?:fourier[- ]?mellin|fft\s*align|align\s*(?:by\s*)?fft|phase\s*correlation)\b/i.test(cn) || /(?:محاذاة فورييه|محاذاة فورير|محاذاة بالتردد|ارتباط الطور)/.test(cn))
     return { title: 'Align images (Fourier-Mellin FFT)', pillar: 'HANDS', command: 'vision.align_fft compare=previous', rationale: 'Log-polar phase correlation rotation/scale/translation for periodic/low-corner images, peak SNR reported' };
   if (/\b(?:rectify|deskew|unwarp|perspective\s*(?:correct|rectif)|straighten)\b/i.test(cn) || /(?:تصحيح المنظور|إزالة الانحراف|تقويم الصورة)/.test(cn))
     return { title: 'Rectify perspective (DLT homography)', pillar: 'HANDS', command: 'vision.rectify', rationale: 'Explicit/auto quad DLT + bilinear warp, condition + reprojection RMSE, verified: false' };

@@ -530,7 +530,7 @@ test('FLU-11: Self-grounding & capability queries ("what is your abilities?", "i
   state = t1.nextState;
   assert.equal(t1.assistantMessage.status, 'VERIFIED');
   assert.match(t1.assistantMessage.text, /self-grounded Classical Arabic algebraic reasoning engine/i);
-  assert.match(t1.assistantMessage.text, /71 Craft tools/i);
+  assert.match(t1.assistantMessage.text, /73 Craft tools/i);
   assert.doesNotMatch(t1.assistantMessage.text, /Multiplicity/i);
   assert.doesNotMatch(t1.assistantMessage.arabicText ?? '', /[a-zA-Z]/);
   assert.ok((t1.assistantMessage.thinkingTrace?.fluencyLoop?.finalScore ?? 0) >= 95);
@@ -548,7 +548,7 @@ test('FLU-11: Self-grounding & capability queries ("what is your abilities?", "i
   });
   assert.equal(t2.assistantMessage.status, 'VERIFIED');
   assert.match(t2.assistantMessage.text, /^Yes, I am self-grounded directly in my live Classical Arabic/i);
-  assert.match(t2.assistantMessage.text, /71 deterministic Craft Eyes, Hands, and Legs tools/i);
+  assert.match(t2.assistantMessage.text, /73 deterministic Craft Eyes, Hands, and Legs tools/i);
   assert.doesNotMatch(t2.assistantMessage.arabicText ?? '', /[a-zA-Z]/);
   assert.ok((t2.assistantMessage.thinkingTrace?.fluencyLoop?.finalScore ?? 0) >= 95);
 });

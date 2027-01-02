@@ -476,6 +476,8 @@ export const CRAFT_TOOL_REGISTRY: ReadonlyArray<CraftToolDef> = [
     ['vision.undistort','HANDS','Projective & Harmonic Vision','Undistort Lens (Plumb-Line)','Fitzgibbon division-model radial undistortion; explicit lambda or auto plumb-line straightness search over ED chains, RMSE before/after.','/craft vision.undistort auto=true'],
     ['vision.calibrate_3d','EYES','Projective & Harmonic Vision','Calibrate 3D Camera (Vanishing Points)','Manhattan VP RANSAC -> IAC focal length K/R/FOV/pitch-roll-yaw + cross-ratio single-view height metrology ± uncertainty + SVG.','/craft vision.calibrate_3d refBase=80,200 refTop=80,120 refMm=2000 queryBase=220,205 queryTop=220,80'],
     ['vision.align_fft','HANDS','Projective & Harmonic Vision','Align Images (Fourier-Mellin)','Radix-2 FFT log-polar phase correlation recovers rotation/scale/translation on periodic/low-corner images; peak SNR reported.','/craft vision.align_fft compare=previous'],
+    ['vision.stereo_depth','EYES','Photo-to-3D Vision','Stereo Depth (Census + SGM)','Two-view Census cost + semi-global matching -> disparity/depth heatmap, LR-consistency occlusion mask, watertight relief solid3d mesh (Euler 2), verified:false.','/craft vision.stereo_depth compare=previous baselineMm=60 maxDisparity=32'],
+    ['vision.inverse_fit','HANDS','Photo-to-3D Vision','Inverse Fit Photo to 3D Primitive','Analysis-by-synthesis: segmentation + Nelder-Mead silhouette/Chamfer fit of box/sphere/cylinder (MDL auto), PBR appearance fit, editable scene3d/solid3d handoff, verified:false.','/craft vision.inverse_fit kind=auto'],
     ['pdf.extract','EYES','Deep PDF','Extract PDF Metadata + Text','Pure-TS FlateDecode/ToUnicode/Arabic shaping -> metadata + positioned segments JSON.','/craft pdf.extract'],
     ['pdf.extract_tables','EYES','Deep PDF','Extract PDF Tables','Geometric + spatial-grid tables, exact BigInt reconciliation -> JSON+CSV+claims.','/craft pdf.extract_tables'],
     ['pdf.extract_vectors','EYES','Deep PDF','Extract PDF Vectors','Path operators + scale + wall topology -> CadIR/SVG/DXF.','/craft pdf.extract_vectors'],
@@ -750,7 +752,7 @@ export function parseCraftCommandIntent(
       const fn = body.replace(/^(?:craft\.)?inspect\s*/i, '').trim();
       return { kind: 'INSPECT', fileName: fn || undefined };
     }
-    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines)|pdf\.(?:extract_tables|extract_vectors|extract|inspect)|solid3d\.(?:pipe|inspect|export|render|blueprint)|cad\.extrude|craft\.(?:undo|redo|history))(?:\s+([\s\S]+))?$/i);
+    const artMatch = body.match(/^((?:code|motion|visual|cad)\.(?:generate|create|edit|verify|export)|scene3d\.(?:create|edit|render|export|inspect)|vision\.(?:create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines|undistort|calibrate_3d|align_fft|stereo_depth|inverse_fit)|pdf\.(?:extract_tables|extract_vectors|extract|inspect)|solid3d\.(?:pipe|inspect|export|render|blueprint)|cad\.extrude|craft\.(?:undo|redo|history))(?:\s+([\s\S]+))?$/i);
     if (artMatch) {
       const command = artMatch[1].toLowerCase();
       const rest = (artMatch[2] ?? '').trim();
@@ -1305,6 +1307,11 @@ export async function executeCraftCommand(
             vargs.pngBase64 = active.base64Data;
           }
         }
+        if (cmd === 'vision.stereo_depth' && !vargs.right && !vargs.rightpngbase64 && !vargs.compare) {
+          const pngs = workspace.artifacts.filter((a) => a.mimeType === 'image/png');
+          const second = [...pngs].reverse().find((a) => a.id !== activePng?.id);
+          if (second) vargs.rightpngbase64 = second.base64Data;
+        }
         if ((cmd === 'vision.align' || cmd === 'vision.align_fft' || cmd === 'vision.diff') && !vargs.target && !vargs.targetpngbase64 && !vargs.compare) {
           const pngs = workspace.artifacts.filter((a) => a.mimeType === 'image/png');
           const second = [...pngs].reverse().find((a) => a.id !== activePng?.id);
@@ -1323,6 +1330,35 @@ export async function executeCraftCommand(
         const r = executeCraftVisionCommand(cmd, vargs, workspace.craftVisionState ?? createCraftVisionState());
         workspace.craftVisionState = r.state; summary = r.summary; report = r.report; arts = r.artifacts; ok = r.report.ok;
         workspace.craftLastTrack = 'vision';
+        // Photo-to-3D handoff: stereo relief mesh / inverse-fit scene+solid
+        // become the active editable solid3d/scene3d documents.
+        if (ok && cmd === 'vision.stereo_depth') {
+          const mesh = (r.data as { mesh?: unknown } | undefined)?.mesh;
+          if (mesh) {
+            const sr = executeCraftSolidCommand('solid3d.pipe',
+              { mesh, spec: 'vision.stereo_depth relief' },
+              workspace.craftSolidState ?? createCraftSolidState());
+            workspace.craftSolidState = sr.state;
+            summary += '; relief mesh installed as active solid3d (solid3d.export/render ready)';
+          }
+        }
+        if (ok && cmd === 'vision.inverse_fit') {
+          const data = r.data as { scene?: unknown; solidSpec?: string | null } | undefined;
+          if (data?.scene) {
+            const sr = executeCraftScene3dCommand('scene3d.create',
+              { scene: data.scene },
+              workspace.craftScene3dState ?? createCraftScene3dState());
+            workspace.craftScene3dState = sr.state;
+            summary += '; fitted model installed as active scene3d (orbit/edit/export ready)';
+          }
+          if (data?.solidSpec) {
+            const sr = executeCraftSolidCommand('solid3d.pipe',
+              { spec: data.solidSpec },
+              workspace.craftSolidState ?? createCraftSolidState());
+            workspace.craftSolidState = sr.state;
+            summary += '; fitted box installed as active solid3d (STL/OBJ export ready)';
+          }
+        }
         // Optional layout self-healing on the active visual artifact.
         if (ok && cmd === 'vision.auto_fix' && String(vargs.layout ?? '').toLowerCase() === 'true'
           && workspace.craftArtState?.visual) {
@@ -3165,7 +3201,7 @@ function boolArg(val: unknown): boolean {
 }
 
 /**
- * Real deterministic executor binding ALL 71 Craft MCP tools (`[a-z0-9_]+`) directly
+ * Real deterministic executor binding ALL 73 Craft MCP tools (`[a-z0-9_]+`) directly
  * to `executeCraftCommand(...)` and the live `CraftWorkspaceState` (zero mocks).
  */
 export async function executeMcpToolCall(
@@ -3506,7 +3542,7 @@ export async function executeMcpToolCall(
 
     default: {
       const artCmd = mcpName.replace(/^(scene3d|solid3d|vision|code|motion|visual|cad|craft|pdf)_/, '$1.');
-      if (/^(code|motion|visual|cad)\.(generate|create|edit|verify|export|extrude)$/.test(artCmd) || /^scene3d\.(create|edit|render|export|inspect)$/.test(artCmd) || /^vision\.(create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines|undistort|calibrate_3d|align_fft)$/.test(artCmd) || /^pdf\.(extract|extract_tables|extract_vectors|inspect)$/.test(artCmd) || /^solid3d\.(pipe|inspect|export|render|blueprint)$/.test(artCmd) ||
+      if (/^(code|motion|visual|cad)\.(generate|create|edit|verify|export|extrude)$/.test(artCmd) || /^scene3d\.(create|edit|render|export|inspect)$/.test(artCmd) || /^vision\.(create|decompose|edit|audit|export|rectify|measure|align|diff|match_symbol|composite_3d|auto_fix|lines|undistort|calibrate_3d|align_fft|stereo_depth|inverse_fit)$/.test(artCmd) || /^pdf\.(extract|extract_tables|extract_vectors|inspect)$/.test(artCmd) || /^solid3d\.(pipe|inspect|export|render|blueprint)$/.test(artCmd) ||
           /^craft\.(undo|redo|history)$/.test(artCmd)) {
         return runIntent({ kind: 'ARTCRAFT', command: artCmd, args });
       }

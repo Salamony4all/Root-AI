@@ -98,7 +98,7 @@ export function listMcpTools(
       'photo_filter',
       'pdf_create',
       'exec_js',
-      'craft_pipeline', 'code_generate', 'motion_create', 'visual_create', 'cad_create', 'scene3d_create', 'scene3d_render', 'vision_create', 'vision_decompose', 'vision_audit', 'vision_rectify', 'vision_measure', 'vision_align', 'vision_diff', 'vision_match_symbol', 'vision_composite_3d', 'vision_auto_fix', 'vision_lines', 'vision_undistort', 'vision_calibrate_3d', 'vision_align_fft', 'solid3d_blueprint', 'pdf_extract', 'pdf_extract_tables', 'pdf_extract_vectors', 'solid3d_pipe', 'cad_extrude', 'solid3d_export', 'craft_undo', 'craft_redo', 'craft_history',
+      'craft_pipeline', 'code_generate', 'motion_create', 'visual_create', 'cad_create', 'scene3d_create', 'scene3d_render', 'vision_create', 'vision_decompose', 'vision_audit', 'vision_rectify', 'vision_measure', 'vision_align', 'vision_diff', 'vision_match_symbol', 'vision_composite_3d', 'vision_auto_fix', 'vision_lines', 'vision_undistort', 'vision_calibrate_3d', 'vision_align_fft', 'vision_stereo_depth', 'vision_inverse_fit', 'solid3d_blueprint', 'pdf_extract', 'pdf_extract_tables', 'pdf_extract_vectors', 'solid3d_pipe', 'cad_extrude', 'solid3d_export', 'craft_undo', 'craft_redo', 'craft_history',
     ]);
     return all.filter((t) => core.has(t.name));
   }
